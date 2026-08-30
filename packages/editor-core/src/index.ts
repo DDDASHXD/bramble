@@ -11,3 +11,4 @@ export * from "./plugins";
 export * from "./media";
 export * from "./jobs";
 export * from "./import-export";
+export * from "./keyframes";

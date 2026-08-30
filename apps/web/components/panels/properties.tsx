@@ -1,8 +1,14 @@
 "use client";
 import React from "react";
 import {
+  evaluateTimelineItem,
+  secondsToTime,
   selectActiveSequence,
   selectFocusedItem,
+  timeToSeconds,
+  type JsonValue,
+  type KeyframeEasing,
+  type ProjectCommand,
   type TimelineItem,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
@@ -12,6 +18,13 @@ import { PcColor, PcField, PcNumber } from "../pcui-fields";
 import { Button } from "@workspace/ui/components/button";
 import { CollapsiblePanel } from "@workspace/ui/components/collapsible-panel";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select";
+import {
   AlignCenterHorizontalIcon,
   AlignCenterVerticalIcon,
   AlignEndHorizontalIcon,
@@ -20,16 +33,129 @@ import {
   AlignStartVerticalIcon,
   Volume2Icon,
   VolumeXIcon,
+  AudioLinesIcon,
+  DiamondIcon,
 } from "lucide-react";
+import { useMediaWorkflow } from "../media-workflow";
+
+const EASINGS: Array<{ value: KeyframeEasing; label: string }> = [
+  { value: "linear", label: "Linear" },
+  { value: "ease", label: "Ease" },
+  { value: "ease-in", label: "Ease in" },
+  { value: "ease-out", label: "Ease out" },
+  { value: "ease-in-out", label: "Ease in out" },
+  { value: "hold", label: "Hold" },
+  { value: "spring", label: "Spring" },
+  { value: "spring-gentle", label: "Spring gentle" },
+  { value: "spring-bouncy", label: "Spring bouncy" },
+];
+
+const KeyframeFieldContext = React.createContext<{
+  enabled: boolean;
+  localTime: number;
+  keyframes: TimelineItem["keyframes"];
+  put(path: string, value: JsonValue): void;
+} | null>(null);
+
+const KeyframeField = ({
+  label,
+  path,
+  value,
+  children,
+}: {
+  label: string;
+  path: string;
+  value: JsonValue;
+  children: React.ReactNode;
+}) => {
+  const context = React.useContext(KeyframeFieldContext);
+  return (
+    <PcField
+      label={label}
+      action={
+        context?.enabled ? (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant={
+              context.keyframes?.[path]?.some(
+                (frame) =>
+                  Math.abs(timeToSeconds(frame.time) - context.localTime) < 0.0005,
+              )
+                ? "secondary"
+                : "ghost"
+            }
+            aria-label={`Add ${label} keyframe`}
+            title={`Add ${label} keyframe at playhead`}
+            onClick={() => context.put(path, value)}
+          >
+            <DiamondIcon />
+          </Button>
+        ) : undefined
+      }
+    >
+      {children}
+    </PcField>
+  );
+};
 
 export default function Properties() {
   const store = useEditorStore();
+  const { assets, separateAudio } = useMediaWorkflow();
   const item = useEditorSelector(selectFocusedItem);
   const sequence = useEditorSelector(selectActiveSequence);
   const projectAssets = useEditorSelector((state) => state.project?.assets);
   const track = sequence?.tracks.find((candidate) =>
     candidate.items.some((entry) => entry.id === item?.id),
   );
+  const playhead = useEditorSelector((state) => timeToSeconds(state.session.playhead));
+  const selectedKeyframeIds = useEditorSelector(
+    (state) => state.session.selectedKeyframeIds,
+  );
+  const setSelectedEasing = (easing: KeyframeEasing) => {
+    if (!sequence || !selectedKeyframeIds.length) return;
+    const selected = new Set(selectedKeyframeIds);
+    const commands: ProjectCommand[] = [];
+    for (const candidateTrack of sequence.tracks)
+      for (const candidateItem of candidateTrack.items) {
+        let changed = false;
+        const keyframes = Object.fromEntries(
+          Object.entries(candidateItem.keyframes ?? {}).map(([path, frames]) => {
+            const selectedTimes = frames
+              .filter((frame) =>
+                selected.has(
+                  `${candidateItem.id}|${path}|${timeToSeconds(frame.time)}`,
+                ),
+              )
+              .map((frame) => timeToSeconds(frame.time));
+            if (!selectedTimes.length) return [path, frames];
+            const minimum = Math.min(...selectedTimes);
+            const maximum = Math.max(...selectedTimes);
+            const next = frames.map((frame) => {
+              const time = timeToSeconds(frame.time);
+              const inSelectedInterval =
+                selectedTimes.length > 1
+                  ? time >= minimum && time < maximum
+                  : selectedTimes.includes(time);
+              if (!inSelectedInterval) return frame;
+              changed = true;
+              return { ...frame, easing };
+            });
+            return [path, next];
+          }),
+        );
+        if (changed)
+          commands.push({
+            type: "item/update",
+            sequenceId: sequence.id,
+            trackId: candidateTrack.id,
+            itemId: candidateItem.id,
+            patch: { keyframes },
+          });
+      }
+    if (commands.length)
+      store.transaction(commands, { label: "Change keyframe easing" });
+  };
   const patch = (next: Partial<Omit<TimelineItem, "id">>) => {
     if (item && sequence && track)
       store.dispatch(
@@ -52,6 +178,73 @@ export default function Properties() {
         </div>
       </AppPane>
     );
+  const selectedItemTarget = [...selectedKeyframeIds]
+    .reverse()
+    .map((key) => key.split("|"))
+    .find(([selectedItemId]) => selectedItemId === item.id);
+  const selectedItemTime = selectedItemTarget
+    ? Number(selectedItemTarget[2])
+    : Number.NaN;
+  const localTime = Number.isFinite(selectedItemTime)
+    ? selectedItemTime
+    : Math.max(
+        0,
+        Math.min(
+          timeToSeconds(item.range.duration),
+          playhead - timeToSeconds(item.range.start),
+        ),
+      );
+  const displayedItem = evaluateTimelineItem(
+    item,
+    timeToSeconds(item.range.start) + localTime,
+  );
+  const selectedKeyframeSet = new Set(selectedKeyframeIds);
+  const selectedEasings = [
+    ...new Set(
+      sequence?.tracks.flatMap((candidateTrack) =>
+        candidateTrack.items.flatMap((candidateItem) =>
+          Object.entries(candidateItem.keyframes ?? {}).flatMap(([path, frames]) =>
+            frames.flatMap((frame) =>
+              selectedKeyframeSet.has(
+                `${candidateItem.id}|${path}|${timeToSeconds(frame.time)}`,
+              )
+                ? [frame.easing]
+                : [],
+            ),
+          ),
+        ),
+      ) ?? [],
+    ),
+  ];
+  const putKeyframe = (path: string, value: JsonValue) => {
+    if (!sequence || !track?.keyframesEnabled) return;
+    const selectedTarget = [...selectedKeyframeIds]
+      .reverse()
+      .map((key) => key.split("|"))
+      .find(
+        ([selectedItemId, selectedPath]) =>
+          selectedItemId === item.id && selectedPath === path,
+      );
+    const selectedTime = selectedTarget ? Number(selectedTarget[2]) : Number.NaN;
+    const targetTime = Number.isFinite(selectedTime) ? selectedTime : localTime;
+    const frames = [...(item.keyframes?.[path] ?? [])];
+    const existing = frames.findIndex(
+      (frame) => Math.abs(timeToSeconds(frame.time) - targetTime) < 0.0005,
+    );
+    const frame = { time: secondsToTime(targetTime), value, easing: "linear" as const };
+    if (existing >= 0) frames[existing] = { ...frames[existing]!, value };
+    else frames.push(frame);
+    frames.sort((a, b) => timeToSeconds(a.time) - timeToSeconds(b.time));
+    patch({ keyframes: { ...item.keyframes, [path]: frames } });
+  };
+  const keyframedPatch = (
+    path: string,
+    value: JsonValue,
+    next: Partial<Omit<TimelineItem, "id">>,
+  ) => {
+    patch(next);
+    if (track?.keyframesEnabled) putKeyframe(path, value);
+  };
   const focusedAsset = item.assetId
     ? projectAssets?.find((asset) => asset.id === item.assetId)
     : undefined;
@@ -59,7 +252,12 @@ export default function Properties() {
     item.kind === "clip" &&
     focusedAsset?.kind === "media" &&
     focusedAsset.mediaKind === "audio";
-  const transform = item.transform;
+  const canSeparateAudio =
+    item.kind === "clip" &&
+    focusedAsset?.kind === "media" &&
+    focusedAsset.mediaKind === "video" &&
+    Boolean(item.assetId && assets.get(item.assetId)?.waveform);
+  const transform = displayedItem.transform;
   const clipWidth =
     focusedAsset?.kind === "media" ? (focusedAsset.metadata?.width ?? 400) : 400;
   const clipHeight =
@@ -96,14 +294,14 @@ export default function Properties() {
       },
     });
   };
-  const crop = (item.masks.find((mask) => mask.id === "crop")?.data ?? {
+  const crop = (displayedItem.masks.find((mask) => mask.id === "crop")?.data ?? {
     left: 0,
     top: 0,
     right: 0,
     bottom: 0,
   }) as { left: number; top: number; right: number; bottom: number };
   const patchCrop = (key: keyof typeof crop, value: number) =>
-    patch({
+    keyframedPatch(`crop.${key}`, value, {
       masks: [
         ...item.masks.filter((mask) => mask.id !== "crop"),
         {
@@ -115,7 +313,7 @@ export default function Properties() {
         },
       ],
     });
-  const shapeData = item.shape?.data as
+  const shapeData = displayedItem.shape?.data as
     | {
         width?: number;
         height?: number;
@@ -126,309 +324,459 @@ export default function Properties() {
       }
     | undefined;
   return (
-    <AppPane className="h-full gap-3 overflow-y-auto p-3">
-      <div>
-        <p className="text-xs font-semibold text-foreground">{item.name}</p>
-        <p className="text-[10px] uppercase text-muted-foreground">{item.kind}</p>
-      </div>
-      {item.kind === "text" && item.text && (
-        <CollapsiblePanel title="Text">
-          <div className="px-2 py-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
-            <TextAreaInput
-              value={item.text.content}
-              keyChange
-              onChange={(content) =>
-                patch({ text: { ...item.text!, content: String(content) } })
-              }
-            />
-          </div>
-          <PcField label="Font size">
-            <PcNumber
-              min={1}
-              value={item.text.style.fontSize}
-              onChange={(fontSize) =>
-                patch({
-                  text: { ...item.text!, style: { ...item.text!.style, fontSize } },
-                })
-              }
-            />
-          </PcField>
-          <PcField label="Color">
-            <PcColor
-              value={item.text.style.color}
-              onChange={(color) =>
-                patch({
-                  text: { ...item.text!, style: { ...item.text!.style, color } },
-                })
-              }
-            />
-          </PcField>
-        </CollapsiblePanel>
-      )}
-      {item.kind === "shape" && item.shape && shapeData && (
-        <CollapsiblePanel title="Shape">
-          <PcField label="Width">
-            <PcNumber
-              min={1}
-              value={shapeData.width ?? 340}
-              onChange={(width) =>
-                patch({ shape: { ...item.shape!, data: { ...shapeData, width } } })
-              }
-            />
-          </PcField>
-          <PcField label="Height">
-            <PcNumber
-              min={1}
-              value={shapeData.height ?? 340}
-              onChange={(height) =>
-                patch({ shape: { ...item.shape!, data: { ...shapeData, height } } })
-              }
-            />
-          </PcField>
-          {item.shape.kind === "polygon" && (
-            <PcField label="Sides">
+    <KeyframeFieldContext.Provider
+      value={{
+        enabled: Boolean(track?.keyframesEnabled),
+        localTime,
+        keyframes: item.keyframes,
+        put: putKeyframe,
+      }}
+    >
+      <AppPane className="h-full gap-3 overflow-y-auto p-3">
+        <div>
+          <p className="text-xs font-semibold text-foreground">{item.name}</p>
+          <p className="text-[10px] uppercase text-muted-foreground">{item.kind}</p>
+        </div>
+        {selectedKeyframeIds.length > 0 && (
+          <CollapsiblePanel title="Keyframes">
+            <PcField label="Easing">
+              <Select
+                value={selectedEasings.length === 1 ? selectedEasings[0] : null}
+                onValueChange={(value) =>
+                  value && setSelectedEasing(value as KeyframeEasing)
+                }
+              >
+                <SelectTrigger size="sm" className="w-full text-[11px]">
+                  <SelectValue
+                    placeholder={selectedEasings.length > 1 ? "Mixed" : "Choose easing"}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {EASINGS.map((easing) => (
+                    <SelectItem key={easing.value} value={easing.value}>
+                      {easing.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </PcField>
+          </CollapsiblePanel>
+        )}
+        {item.kind === "text" && item.text && (
+          <CollapsiblePanel title="Text">
+            <div className="px-2 py-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
+              <TextAreaInput
+                value={item.text.content}
+                keyChange
+                onChange={(content) =>
+                  patch({ text: { ...item.text!, content: String(content) } })
+                }
+              />
+            </div>
+            <KeyframeField
+              label="Font size"
+              path="text.style.fontSize"
+              value={displayedItem.text?.style.fontSize ?? item.text.style.fontSize}
+            >
               <PcNumber
-                min={3}
-                max={24}
+                min={1}
+                value={displayedItem.text?.style.fontSize ?? item.text.style.fontSize}
+                onChange={(fontSize) =>
+                  keyframedPatch("text.style.fontSize", fontSize, {
+                    text: { ...item.text!, style: { ...item.text!.style, fontSize } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Color"
+              path="text.style.color"
+              value={displayedItem.text?.style.color ?? item.text.style.color}
+            >
+              <PcColor
+                value={displayedItem.text?.style.color ?? item.text.style.color}
+                onChange={(color) =>
+                  keyframedPatch("text.style.color", color, {
+                    text: { ...item.text!, style: { ...item.text!.style, color } },
+                  })
+                }
+              />
+            </KeyframeField>
+          </CollapsiblePanel>
+        )}
+        {item.kind === "shape" && item.shape && shapeData && (
+          <CollapsiblePanel title="Shape">
+            <KeyframeField
+              label="Width"
+              path="shape.data.width"
+              value={shapeData.width ?? 340}
+            >
+              <PcNumber
+                min={1}
+                value={shapeData.width ?? 340}
+                onChange={(width) =>
+                  keyframedPatch("shape.data.width", width, {
+                    shape: { ...item.shape!, data: { ...shapeData, width } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Height"
+              path="shape.data.height"
+              value={shapeData.height ?? 340}
+            >
+              <PcNumber
+                min={1}
+                value={shapeData.height ?? 340}
+                onChange={(height) =>
+                  keyframedPatch("shape.data.height", height, {
+                    shape: { ...item.shape!, data: { ...shapeData, height } },
+                  })
+                }
+              />
+            </KeyframeField>
+            {item.shape.kind === "polygon" && (
+              <KeyframeField
+                label="Sides"
+                path="shape.data.sides"
                 value={shapeData.sides ?? 5}
-                onChange={(sides) =>
-                  patch({
-                    shape: {
-                      ...item.shape!,
-                      data: { ...shapeData, sides: Math.round(sides) },
+              >
+                <PcNumber
+                  min={3}
+                  max={24}
+                  value={shapeData.sides ?? 5}
+                  onChange={(sides) =>
+                    keyframedPatch("shape.data.sides", Math.round(sides), {
+                      shape: {
+                        ...item.shape!,
+                        data: { ...shapeData, sides: Math.round(sides) },
+                      },
+                    })
+                  }
+                />
+              </KeyframeField>
+            )}
+            {item.shape.kind !== "line" && (
+              <KeyframeField
+                label="Fill"
+                path="shape.data.fill"
+                value={shapeData.fill ?? "#ffffff"}
+              >
+                <PcColor
+                  value={shapeData.fill ?? "#ffffff"}
+                  onChange={(fill) =>
+                    keyframedPatch("shape.data.fill", fill, {
+                      shape: { ...item.shape!, data: { ...shapeData, fill } },
+                    })
+                  }
+                />
+              </KeyframeField>
+            )}
+            <KeyframeField
+              label="Outline"
+              path="shape.data.stroke"
+              value={shapeData.stroke ?? "#000000"}
+            >
+              <PcColor
+                value={shapeData.stroke ?? "#000000"}
+                onChange={(stroke) =>
+                  keyframedPatch("shape.data.stroke", stroke, {
+                    shape: { ...item.shape!, data: { ...shapeData, stroke } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Outline width"
+              path="shape.data.strokeWidth"
+              value={shapeData.strokeWidth ?? 0}
+            >
+              <PcNumber
+                min={0}
+                value={shapeData.strokeWidth ?? 0}
+                onChange={(strokeWidth) =>
+                  keyframedPatch("shape.data.strokeWidth", strokeWidth, {
+                    shape: { ...item.shape!, data: { ...shapeData, strokeWidth } },
+                  })
+                }
+              />
+            </KeyframeField>
+          </CollapsiblePanel>
+        )}
+        {item.kind === "drawing" && item.drawing && (
+          <CollapsiblePanel title="Drawing">
+            <KeyframeField
+              label="Color"
+              path="drawing.color"
+              value={displayedItem.drawing?.color ?? "#ffffff"}
+            >
+              <PcColor
+                value={displayedItem.drawing?.color ?? "#ffffff"}
+                onChange={(color) =>
+                  keyframedPatch("drawing.color", color, {
+                    drawing: { ...item.drawing!, color },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Width"
+              path="drawing.width"
+              value={displayedItem.drawing?.width ?? 8}
+            >
+              <PcNumber
+                min={1}
+                max={200}
+                value={displayedItem.drawing?.width ?? 8}
+                onChange={(width) =>
+                  keyframedPatch("drawing.width", width, {
+                    drawing: { ...item.drawing!, width },
+                  })
+                }
+              />
+            </KeyframeField>
+          </CollapsiblePanel>
+        )}
+        {item.kind === "clip" && (
+          <CollapsiblePanel title="Audio">
+            {canSeparateAudio && (
+              <div className="px-2 py-1">
+                <Button
+                  className="w-full"
+                  variant="secondary"
+                  onClick={() =>
+                    separateAudio(item.id).catch((error) =>
+                      window.alert(
+                        error instanceof Error
+                          ? error.message
+                          : "Could not separate audio.",
+                      ),
+                    )
+                  }
+                >
+                  <AudioLinesIcon /> Separate audio
+                </Button>
+              </div>
+            )}
+            <KeyframeField
+              label="Volume (%)"
+              path="audio.volume"
+              value={displayedItem.audio?.volume ?? 1}
+            >
+              <PcNumber
+                min={0}
+                max={200}
+                step={1}
+                value={(displayedItem.audio?.volume ?? 1) * 100}
+                onChange={(volume) =>
+                  keyframedPatch("audio.volume", volume / 100, {
+                    audio: {
+                      volume: volume / 100,
+                      muted: item.audio?.muted ?? false,
+                      pan: item.audio?.pan ?? 0,
                     },
                   })
                 }
               />
-            </PcField>
-          )}
-          {item.shape.kind !== "line" && (
-            <PcField label="Fill">
-              <PcColor
-                value={shapeData.fill ?? "#ffffff"}
-                onChange={(fill) =>
-                  patch({ shape: { ...item.shape!, data: { ...shapeData, fill } } })
+            </KeyframeField>
+            <KeyframeField
+              label="Pan"
+              path="audio.pan"
+              value={displayedItem.audio?.pan ?? 0}
+            >
+              <PcNumber
+                min={-1}
+                max={1}
+                step={0.05}
+                value={displayedItem.audio?.pan ?? 0}
+                onChange={(pan) =>
+                  keyframedPatch("audio.pan", pan, {
+                    audio: {
+                      volume: item.audio?.volume ?? 1,
+                      muted: item.audio?.muted ?? false,
+                      pan,
+                    },
+                  })
                 }
               />
-            </PcField>
-          )}
-          <PcField label="Outline">
-            <PcColor
-              value={shapeData.stroke ?? "#000000"}
-              onChange={(stroke) =>
-                patch({ shape: { ...item.shape!, data: { ...shapeData, stroke } } })
-              }
-            />
-          </PcField>
-          <PcField label="Outline width">
-            <PcNumber
-              min={0}
-              value={shapeData.strokeWidth ?? 0}
-              onChange={(strokeWidth) =>
-                patch({
-                  shape: { ...item.shape!, data: { ...shapeData, strokeWidth } },
-                })
-              }
-            />
-          </PcField>
-        </CollapsiblePanel>
-      )}
-      {item.kind === "drawing" && item.drawing && (
-        <CollapsiblePanel title="Drawing">
-          <PcField label="Color">
-            <PcColor
-              value={item.drawing.color ?? "#ffffff"}
-              onChange={(color) => patch({ drawing: { ...item.drawing!, color } })}
-            />
-          </PcField>
-          <PcField label="Width">
-            <PcNumber
-              min={1}
-              max={200}
-              value={item.drawing.width ?? 8}
-              onChange={(width) => patch({ drawing: { ...item.drawing!, width } })}
-            />
-          </PcField>
-        </CollapsiblePanel>
-      )}
-      {item.kind === "clip" && (
-        <CollapsiblePanel title="Audio">
-          <PcField label="Volume (%)">
-            <PcNumber
-              min={0}
-              max={200}
-              step={1}
-              value={(item.audio?.volume ?? 1) * 100}
-              onChange={(volume) =>
-                patch({
-                  audio: {
-                    volume: volume / 100,
-                    muted: item.audio?.muted ?? false,
-                    pan: item.audio?.pan ?? 0,
-                  },
-                })
-              }
-            />
-          </PcField>
-          <PcField label="Pan">
-            <PcNumber
-              min={-1}
-              max={1}
-              step={0.05}
-              value={item.audio?.pan ?? 0}
-              onChange={(pan) =>
-                patch({
-                  audio: {
-                    volume: item.audio?.volume ?? 1,
-                    muted: item.audio?.muted ?? false,
-                    pan,
-                  },
-                })
-              }
-            />
-          </PcField>
-          <div className="flex items-center justify-between px-2 py-1">
-            <span className="text-[11px] text-muted-foreground">Mute</span>
-            <Button
-              size="icon-sm"
-              variant={item.audio?.muted ? "secondary" : "ghost"}
-              aria-label={item.audio?.muted ? "Unmute clip" : "Mute clip"}
-              onClick={() =>
-                patch({
-                  audio: {
-                    volume: item.audio?.volume ?? 1,
-                    muted: !(item.audio?.muted ?? false),
-                    pan: item.audio?.pan ?? 0,
-                  },
-                })
-              }
-            >
-              {item.audio?.muted ? <VolumeXIcon /> : <Volume2Icon />}
-            </Button>
-          </div>
-        </CollapsiblePanel>
-      )}
-      {item.kind === "clip" && !isAudioOnly && (
-        <CollapsiblePanel title="Alignment">
-          <div className="flex gap-3 px-2 py-2">
-            <div className="flex overflow-hidden rounded-lg bg-muted">
-              {(
-                [
-                  ["start", "Align left", AlignStartVerticalIcon],
-                  ["center", "Align horizontal center", AlignCenterVerticalIcon],
-                  ["end", "Align right", AlignEndVerticalIcon],
-                ] as const
-              ).map(([alignment, label, Icon], index) => (
-                <Button
-                  key={alignment}
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  className={index ? "rounded-none border-l" : "rounded-none"}
-                  aria-label={label}
-                  title={label}
-                  onClick={() => alignClip("horizontal", alignment)}
-                >
-                  <Icon />
-                </Button>
-              ))}
+            </KeyframeField>
+            <div className="flex items-center justify-between px-2 py-1">
+              <span className="text-[11px] text-muted-foreground">Mute</span>
+              <Button
+                size="icon-sm"
+                variant={item.audio?.muted ? "secondary" : "ghost"}
+                aria-label={item.audio?.muted ? "Unmute clip" : "Mute clip"}
+                onClick={() =>
+                  patch({
+                    audio: {
+                      volume: item.audio?.volume ?? 1,
+                      muted: !(item.audio?.muted ?? false),
+                      pan: item.audio?.pan ?? 0,
+                    },
+                  })
+                }
+              >
+                {item.audio?.muted ? <VolumeXIcon /> : <Volume2Icon />}
+              </Button>
             </div>
-            <div className="flex overflow-hidden rounded-lg bg-muted">
-              {(
-                [
-                  ["start", "Align top", AlignStartHorizontalIcon],
-                  ["center", "Align vertical center", AlignCenterHorizontalIcon],
-                  ["end", "Align bottom", AlignEndHorizontalIcon],
-                ] as const
-              ).map(([alignment, label, Icon], index) => (
-                <Button
-                  key={alignment}
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  className={index ? "rounded-none border-l" : "rounded-none"}
-                  aria-label={label}
-                  title={label}
-                  onClick={() => alignClip("vertical", alignment)}
-                >
-                  <Icon />
-                </Button>
-              ))}
+          </CollapsiblePanel>
+        )}
+        {item.kind === "clip" && !isAudioOnly && (
+          <CollapsiblePanel title="Alignment">
+            <div className="flex gap-3 px-2 py-2">
+              <div className="flex overflow-hidden rounded-lg bg-muted">
+                {(
+                  [
+                    ["start", "Align left", AlignStartVerticalIcon],
+                    ["center", "Align horizontal center", AlignCenterVerticalIcon],
+                    ["end", "Align right", AlignEndVerticalIcon],
+                  ] as const
+                ).map(([alignment, label, Icon], index) => (
+                  <Button
+                    key={alignment}
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    className={index ? "rounded-none border-l" : "rounded-none"}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => alignClip("horizontal", alignment)}
+                  >
+                    <Icon />
+                  </Button>
+                ))}
+              </div>
+              <div className="flex overflow-hidden rounded-lg bg-muted">
+                {(
+                  [
+                    ["start", "Align top", AlignStartHorizontalIcon],
+                    ["center", "Align vertical center", AlignCenterHorizontalIcon],
+                    ["end", "Align bottom", AlignEndHorizontalIcon],
+                  ] as const
+                ).map(([alignment, label, Icon], index) => (
+                  <Button
+                    key={alignment}
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    className={index ? "rounded-none border-l" : "rounded-none"}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => alignClip("vertical", alignment)}
+                  >
+                    <Icon />
+                  </Button>
+                ))}
+              </div>
             </div>
-          </div>
-        </CollapsiblePanel>
-      )}
-      {!isAudioOnly && (
-        <CollapsiblePanel key={item.id} title="Transform">
-          <PcField label="Position X">
-            <PcNumber
+          </CollapsiblePanel>
+        )}
+        {!isAudioOnly && (
+          <CollapsiblePanel key={item.id} title="Transform">
+            <KeyframeField
+              label="Position X"
+              path="transform.position.x"
               value={transform.position.x}
-              onChange={(x) =>
-                patch({
-                  transform: { ...transform, position: { ...transform.position, x } },
-                })
-              }
-            />
-          </PcField>
-          <PcField label="Position Y">
-            <PcNumber
+            >
+              <PcNumber
+                value={transform.position.x}
+                onChange={(x) =>
+                  keyframedPatch("transform.position.x", x, {
+                    transform: { ...transform, position: { ...transform.position, x } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Position Y"
+              path="transform.position.y"
               value={transform.position.y}
-              onChange={(y) =>
-                patch({
-                  transform: { ...transform, position: { ...transform.position, y } },
-                })
-              }
-            />
-          </PcField>
-          <PcField label="Scale X">
-            <PcNumber
-              step={0.05}
+            >
+              <PcNumber
+                value={transform.position.y}
+                onChange={(y) =>
+                  keyframedPatch("transform.position.y", y, {
+                    transform: { ...transform, position: { ...transform.position, y } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Scale X"
+              path="transform.scale.x"
               value={transform.scale.x}
-              onChange={(x) =>
-                patch({ transform: { ...transform, scale: { ...transform.scale, x } } })
-              }
-            />
-          </PcField>
-          <PcField label="Scale Y">
-            <PcNumber
-              step={0.05}
+            >
+              <PcNumber
+                step={0.05}
+                value={transform.scale.x}
+                onChange={(x) =>
+                  keyframedPatch("transform.scale.x", x, {
+                    transform: { ...transform, scale: { ...transform.scale, x } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Scale Y"
+              path="transform.scale.y"
               value={transform.scale.y}
-              onChange={(y) =>
-                patch({ transform: { ...transform, scale: { ...transform.scale, y } } })
-              }
-            />
-          </PcField>
-          <PcField label="Rotation">
-            <PcNumber
+            >
+              <PcNumber
+                step={0.05}
+                value={transform.scale.y}
+                onChange={(y) =>
+                  keyframedPatch("transform.scale.y", y, {
+                    transform: { ...transform, scale: { ...transform.scale, y } },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField
+              label="Rotation"
+              path="transform.rotation"
               value={transform.rotation}
-              onChange={(rotation) => patch({ transform: { ...transform, rotation } })}
-            />
-          </PcField>
-          <PcField label="Opacity">
-            <PcNumber
-              min={0}
-              max={1}
-              step={0.05}
-              value={item.opacity}
-              onChange={(opacity) => patch({ opacity })}
-            />
-          </PcField>
-        </CollapsiblePanel>
-      )}
-      {item.kind === "clip" && !isAudioOnly && (
-        <CollapsiblePanel title="Crop (%)">
-          {(["left", "top", "right", "bottom"] as const).map((key) => (
-            <PcField key={key} label={key[0]!.toUpperCase() + key.slice(1)}>
+            >
+              <PcNumber
+                value={transform.rotation}
+                onChange={(rotation) =>
+                  keyframedPatch("transform.rotation", rotation, {
+                    transform: { ...transform, rotation },
+                  })
+                }
+              />
+            </KeyframeField>
+            <KeyframeField label="Opacity" path="opacity" value={displayedItem.opacity}>
               <PcNumber
                 min={0}
-                max={90}
-                value={crop[key]}
-                onChange={(value) => patchCrop(key, value)}
+                max={1}
+                step={0.05}
+                value={displayedItem.opacity}
+                onChange={(opacity) => keyframedPatch("opacity", opacity, { opacity })}
               />
-            </PcField>
-          ))}
-        </CollapsiblePanel>
-      )}
-    </AppPane>
+            </KeyframeField>
+          </CollapsiblePanel>
+        )}
+        {item.kind === "clip" && !isAudioOnly && (
+          <CollapsiblePanel title="Crop (%)">
+            {(["left", "top", "right", "bottom"] as const).map((key) => (
+              <KeyframeField
+                key={key}
+                label={key[0]!.toUpperCase() + key.slice(1)}
+                path={`crop.${key}`}
+                value={crop[key]}
+              >
+                <PcNumber
+                  min={0}
+                  max={90}
+                  value={crop[key]}
+                  onChange={(value) => patchCrop(key, value)}
+                />
+              </KeyframeField>
+            ))}
+          </CollapsiblePanel>
+        )}
+      </AppPane>
+    </KeyframeFieldContext.Provider>
   );
 }

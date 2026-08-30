@@ -7,15 +7,20 @@ import { MoveHorizontalIcon } from "lucide-react";
 export const PcField = ({
   label,
   children,
+  action,
 }: {
   label: string;
   children: React.ReactNode;
+  action?: React.ReactNode;
 }) => (
-  <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-2 py-1 text-[11px]">
+  <div
+    className={`grid ${action ? "grid-cols-[92px_1fr_28px]" : "grid-cols-[92px_1fr]"} items-center gap-2 px-2 py-1 text-[11px]`}
+  >
     <span className="text-muted-foreground">{label}</span>
     <div className="min-w-0 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
       {children}
     </div>
+    {action}
   </div>
 );
 

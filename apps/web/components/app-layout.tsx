@@ -13,9 +13,17 @@ import {
 } from "@workspace/editor-core/react";
 import { MediaWorkflowProvider } from "./media-workflow";
 import ExportProgressOverlay from "./export-progress-overlay";
-import { AboutOverlay, ExportSettingsOverlay, KeyboardShortcutsOverlay, NewProjectOverlay, ProjectSettingsOverlay, type OverlayKind } from "./editor-overlays";
+import {
+  AboutOverlay,
+  ExportSettingsOverlay,
+  KeyboardShortcutsOverlay,
+  NewProjectOverlay,
+  ProjectSettingsOverlay,
+  type OverlayKind,
+} from "./editor-overlays";
 import { makeProject } from "./project-utils";
 import { useMediaWorkflow } from "./media-workflow";
+import { secondsToTime, timeToSeconds } from "@workspace/editor-core";
 
 const STORAGE_KEY = "skxedit:panel-layout:v1";
 const HANDLE_SIZE = 4;
@@ -121,7 +129,9 @@ const AppLayoutWorkspace = () => {
   }, [setLayout]);
 
   React.useEffect(() => {
-    const timer = window.setTimeout(() => { if (!store.getState().project) setOverlay("new"); }, 0);
+    const timer = window.setTimeout(() => {
+      if (!store.getState().project) setOverlay("new");
+    }, 0);
     return () => window.clearTimeout(timer);
   }, [store]);
 
@@ -256,23 +266,56 @@ const AppLayoutWorkspace = () => {
           <Timeline />
         </div>
       </div>
-      {overlay === "new" && <NewProjectOverlay onClose={project ? () => setOverlay(null) : undefined} onCreate={(draft, files) => { void createProject(makeProject(draft), files); setOverlay(null); }} />}
-      {overlay === "settings" && project && <ProjectSettingsOverlay settings={project.settings} name={project.name} onClose={() => setOverlay(null)} onApply={(draft) => {
-        const settings = {
-          width: draft.width,
-          height: draft.height,
-          frameRate: draft.frameRate,
-          sampleRate: draft.sampleRate,
-          colorSpace: draft.colorSpace,
-          background: draft.background,
-          snapping: draft.snapping,
-        };
-        store.dispatch({ type: "project/settings", patch: settings });
-        store.updateSession({ snapping: settings.snapping });
-        setOverlay(null);
-      }} />}
-      {overlay === "export" && project && <ExportSettingsOverlay settings={project.settings} name={project.name} onClose={() => setOverlay(null)} onExport={(settings) => { setOverlay(null); void exportProject(settings); }} />}
-      {overlay === "shortcuts" && <KeyboardShortcutsOverlay onClose={() => setOverlay(null)} />}
+      {overlay === "new" && (
+        <NewProjectOverlay
+          onClose={project ? () => setOverlay(null) : undefined}
+          onCreate={(draft, files) => {
+            void createProject(makeProject(draft), files);
+            setOverlay(null);
+          }}
+        />
+      )}
+      {overlay === "settings" && project && (
+        <ProjectSettingsOverlay
+          settings={project.settings}
+          name={project.name}
+          onClose={() => setOverlay(null)}
+          onApply={(draft) => {
+            const settings = {
+              width: draft.width,
+              height: draft.height,
+              frameRate: draft.frameRate,
+              sampleRate: draft.sampleRate,
+              colorSpace: draft.colorSpace,
+              background: draft.background,
+              snapping: draft.snapping,
+            };
+            store.dispatch({ type: "project/settings", patch: settings });
+            const fps = settings.frameRate.numerator / settings.frameRate.denominator;
+            const playhead = timeToSeconds(store.getState().session.playhead);
+            store.updateSession({
+              snapping: settings.snapping,
+              playing: false,
+              playhead: secondsToTime(Math.round(playhead * fps) / fps),
+            });
+            setOverlay(null);
+          }}
+        />
+      )}
+      {overlay === "export" && project && (
+        <ExportSettingsOverlay
+          settings={project.settings}
+          name={project.name}
+          onClose={() => setOverlay(null)}
+          onExport={(settings) => {
+            setOverlay(null);
+            void exportProject(settings);
+          }}
+        />
+      )}
+      {overlay === "shortcuts" && (
+        <KeyboardShortcutsOverlay onClose={() => setOverlay(null)} />
+      )}
       {overlay === "about" && <AboutOverlay onClose={() => setOverlay(null)} />}
     </div>
   );

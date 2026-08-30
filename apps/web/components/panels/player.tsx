@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select";
 import {
+  evaluateTimelineItem,
   selectActiveSequence,
   selectFocusedItem,
   createId,
@@ -33,6 +34,7 @@ import {
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
 import { useMediaWorkflow } from "../media-workflow";
+import { transitionProgress } from "@/lib/transitions";
 
 const format = (seconds: number, fps = 25) => {
   const safe = Math.max(0, seconds);
@@ -140,6 +142,12 @@ export default function Player() {
     ) ?? [0]),
   );
   const playhead = timeToSeconds(session.playhead);
+  const sequenceFrameRate = sequence
+    ? sequence.frameRate.numerator / sequence.frameRate.denominator
+    : 25;
+  const focusedAtPlayhead = focused
+    ? evaluateTimelineItem(focused, playhead)
+    : undefined;
   const togglePlayback = React.useCallback(() => {
     const current = store.getState().session;
     if (!current.playing && timeToSeconds(current.playhead) >= duration)
@@ -150,7 +158,8 @@ export default function Player() {
     const activeIds = new Set<string>();
     if (session.playing && sequence) {
       for (const track of sequence.tracks)
-        for (const item of track.items) {
+        for (const sourceItem of track.items) {
+          const item = evaluateTimelineItem(sourceItem, playhead);
           if (!item.assetId || !item.enabled || !activeAt(item, playhead)) continue;
           const runtime = assets.get(item.assetId);
           if (
@@ -171,7 +180,12 @@ export default function Player() {
             (playhead - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
           if (Math.abs(element.currentTime - sourceOffset) > 0.2)
             element.currentTime = Math.max(0, sourceOffset);
-          element.volume = Math.max(0, Math.min(1, item.audio?.volume ?? 1));
+          const transition = transitionProgress(item, playhead);
+          element.volume = Math.max(
+            0,
+            Math.min(1, item.audio?.volume ?? 1) *
+              Math.min(transition.incoming, transition.outgoing),
+          );
           element.muted = track.muted || (item.audio?.muted ?? false);
           element.playbackRate = Math.max(0.05, Math.min(16, item.playbackRate ?? 1));
           if (element.paused) void element.play().catch(() => undefined);
@@ -376,13 +390,46 @@ export default function Player() {
       .sort((a, b) => b.order - a.order)
       .filter((t) => t.visible && t.kind !== "audio");
     for (const track of tracks)
-      for (const item of track.items) {
+      for (const sourceItem of [...track.items].sort(
+        (a, b) => timeToSeconds(a.range.start) - timeToSeconds(b.range.start),
+      )) {
+        const item = evaluateTimelineItem(sourceItem, playhead);
         if (!item.enabled || !activeAt(item, playhead)) continue;
         ctx.save();
-        ctx.globalAlpha = item.opacity;
+        const transition = transitionProgress(item, playhead);
+        const transitionId =
+          item.transitionIn?.definitionId ?? item.transitionOut?.definitionId;
+        let transitionOpacity = Math.min(transition.incoming, transition.outgoing);
+        if (transitionId === "wipe-left") {
+          transitionOpacity = item.transitionOut ? 1 : transitionOpacity;
+          if (item.transitionIn) {
+            ctx.beginPath();
+            ctx.rect(
+              target.width * (1 - transition.incoming),
+              0,
+              target.width * transition.incoming,
+              target.height,
+            );
+            ctx.clip();
+          }
+        } else if (transitionId === "dip-to-black") {
+          transitionOpacity = Math.min(
+            item.transitionIn ? Math.max(0, transition.incoming * 2 - 1) : 1,
+            item.transitionOut ? Math.max(0, transition.outgoing * 2 - 1) : 1,
+          );
+        }
+        ctx.globalAlpha = item.opacity * transitionOpacity;
         ctx.globalCompositeOperation = item.blendMode as GlobalCompositeOperation;
         const { x, y } = itemCenter(item, target.width, target.height);
-        ctx.translate(x, y);
+        const slideOffset =
+          transitionId === "slide-left"
+            ? item.transitionIn
+              ? target.width * (1 - transition.incoming)
+              : item.transitionOut
+                ? -target.width * (1 - transition.outgoing)
+                : 0
+            : 0;
+        ctx.translate(x + slideOffset, y);
         ctx.rotate((item.transform.rotation * Math.PI) / 180);
         ctx.scale(item.transform.scale.x, item.transform.scale.y);
         if (item.kind === "text" && item.text) {
@@ -590,20 +637,26 @@ export default function Player() {
     handle: ResizeHandle | null;
   } | null>(null);
   const resizeHandleAt = (clientX: number, clientY: number) => {
-    if (!focused || isAudioOnly(focused) || !canvas.current || !sequence) return null;
+    if (
+      !focusedAtPlayhead ||
+      isAudioOnly(focusedAtPlayhead) ||
+      !canvas.current ||
+      !sequence
+    )
+      return null;
     const rect = canvas.current.getBoundingClientRect();
     const x = ((clientX - rect.left) * sequence.width) / rect.width,
       y = ((clientY - rect.top) * sequence.height) / rect.height,
-      px = focused.transform.position.x || sequence.width / 2,
-      py = focused.transform.position.y || sequence.height / 2,
-      { width, height } = itemSize(focused),
-      angle = (focused.transform.rotation * Math.PI) / 180,
+      px = focusedAtPlayhead.transform.position.x || sequence.width / 2,
+      py = focusedAtPlayhead.transform.position.y || sequence.height / 2,
+      { width, height } = itemSize(focusedAtPlayhead),
+      angle = (focusedAtPlayhead.transform.rotation * Math.PI) / 180,
       cos = Math.cos(angle),
       sin = Math.sin(angle),
       radius = (12 * sequence.width) / rect.width;
     for (const handle of resizeHandles) {
-      const localX = (handle.x * width * focused.transform.scale.x) / 2,
-        localY = (handle.y * height * focused.transform.scale.y) / 2,
+      const localX = (handle.x * width * focusedAtPlayhead.transform.scale.x) / 2,
+        localY = (handle.y * height * focusedAtPlayhead.transform.scale.y) / 2,
         handleX = px + localX * cos - localY * sin,
         handleY = py + localX * sin + localY * cos;
       if (Math.hypot(x - handleX, y - handleY) <= radius) return handle;
@@ -621,9 +674,15 @@ export default function Player() {
 
     for (const track of tracks) {
       for (let index = track.items.length - 1; index >= 0; index -= 1) {
-        const item = track.items[index];
-        if (!item || !item.enabled || isAudioOnly(item) || !activeAt(item, playhead))
+        const sourceItem = track.items[index];
+        if (
+          !sourceItem ||
+          !sourceItem.enabled ||
+          isAudioOnly(sourceItem) ||
+          !activeAt(sourceItem, playhead)
+        )
           continue;
+        const item = evaluateTimelineItem(sourceItem, playhead);
         const center = itemCenter(item, sequence.width, sequence.height);
         const angle = (-item.transform.rotation * Math.PI) / 180;
         const cos = Math.cos(angle);
@@ -657,9 +716,11 @@ export default function Player() {
   ) => {
     const state = store.getState();
     const currentSequence = selectActiveSequence(state);
-    const currentItem = selectFocusedItem(state);
-    if (!currentItem || isAudioOnly(currentItem) || !canvas.current || !currentSequence)
+    const sourceItem = selectFocusedItem(state);
+    if (!sourceItem || isAudioOnly(sourceItem) || !canvas.current || !currentSequence)
       return;
+    const currentPlayhead = timeToSeconds(state.session.playhead);
+    const currentItem = evaluateTimelineItem(sourceItem, currentPlayhead);
     const track = currentSequence.tracks.find((candidate) =>
       candidate.items.some((item) => item.id === currentItem.id),
     );
@@ -874,15 +935,16 @@ export default function Player() {
               !activeAt(item, currentPlayhead)
             )
               continue;
+            const evaluatedItem = evaluateTimelineItem(item, currentPlayhead);
             const center = itemCenter(
-              item,
+              evaluatedItem,
               currentSequence.width,
               currentSequence.height,
             );
             const bounds = itemBounds(
-              itemSize(item),
-              item.transform.scale,
-              item.transform.rotation,
+              itemSize(evaluatedItem),
+              evaluatedItem.transform.scale,
+              evaluatedItem.transform.rotation,
             );
             verticalGuides.push(
               center.x - bounds.width / 2,
@@ -1017,13 +1079,61 @@ export default function Player() {
         };
       }
     }
+    const state = store.getState();
+    const currentSequence = state.project?.sequences.find(
+      (candidate) => candidate.id === g.sequenceId,
+    );
+    const currentTrack = currentSequence?.tracks.find(
+      (candidate) => candidate.id === g.trackId,
+    );
+    const currentItem = currentTrack?.items.find(
+      (candidate) => candidate.id === g.itemId,
+    );
+    let keyframes = currentItem?.keyframes;
+    if (currentTrack?.keyframesEnabled && currentItem) {
+      const localTime = Math.max(
+        0,
+        timeToSeconds(state.session.playhead) - timeToSeconds(currentItem.range.start),
+      );
+      const values: Array<[string, number]> = [
+        ["transform.position.x", transform.position.x],
+        ["transform.position.y", transform.position.y],
+      ];
+      if (g.handle) {
+        values.push(
+          ["transform.scale.x", transform.scale.x],
+          ["transform.scale.y", transform.scale.y],
+        );
+      }
+      keyframes = { ...currentItem.keyframes };
+      for (const [path, value] of values) {
+        const frames = [...(keyframes[path] ?? [])];
+        const existing = frames.findIndex(
+          (frame) => Math.abs(timeToSeconds(frame.time) - localTime) < 0.0005,
+        );
+        if (existing >= 0) frames[existing] = { ...frames[existing]!, value };
+        else
+          frames.push({
+            time: secondsToTime(localTime),
+            value,
+            easing: "linear",
+          });
+        frames.sort(
+          (first, second) => timeToSeconds(first.time) - timeToSeconds(second.time),
+        );
+        keyframes[path] = frames;
+      }
+    }
     store.dispatch(
       {
         type: "item/update",
         sequenceId: g.sequenceId,
         trackId: g.trackId,
         itemId: g.itemId,
-        patch: { transform },
+        patch: {
+          transform,
+          ...(currentTrack?.keyframesEnabled ? { keyframes } : {}),
+        },
       },
       { mergeKey: `canvas:${g.itemId}` },
     );
@@ -1070,16 +1180,16 @@ export default function Player() {
                 if (!beginDrawing(event)) pointerDown(event, null);
               }}
             />
-            {focused &&
-              !isAudioOnly(focused) &&
+            {focusedAtPlayhead &&
+              !isAudioOnly(focusedAtPlayhead) &&
               sequence &&
               canvasBounds &&
               session.activeTool !== "pen" &&
-              activeAt(focused, playhead) &&
+              activeAt(focusedAtPlayhead, playhead) &&
               (() => {
-                const { width, height } = itemSize(focused);
-                const x = focused.transform.position.x || sequence.width / 2;
-                const y = focused.transform.position.y || sequence.height / 2;
+                const { width, height } = itemSize(focusedAtPlayhead);
+                const x = focusedAtPlayhead.transform.position.x || sequence.width / 2;
+                const y = focusedAtPlayhead.transform.position.y || sequence.height / 2;
                 return (
                   <div
                     className="absolute z-20 touch-none cursor-move border border-primary"
@@ -1089,12 +1199,14 @@ export default function Player() {
                       top:
                         canvasBounds.top + (y / sequence.height) * canvasBounds.height,
                       width:
-                        ((width * focused.transform.scale.x) / sequence.width) *
+                        ((width * focusedAtPlayhead.transform.scale.x) /
+                          sequence.width) *
                         canvasBounds.width,
                       height:
-                        ((height * focused.transform.scale.y) / sequence.height) *
+                        ((height * focusedAtPlayhead.transform.scale.y) /
+                          sequence.height) *
                         canvasBounds.height,
-                      transform: `translate(-50%, -50%) rotate(${focused.transform.rotation}deg)`,
+                      transform: `translate(-50%, -50%) rotate(${focusedAtPlayhead.transform.rotation}deg)`,
                     }}
                     onMouseDown={(event) => mouseDown(event, null)}
                     onPointerDown={(event) => pointerDown(event, null)}
@@ -1126,7 +1238,7 @@ export default function Player() {
           </AppPane>
           <AppPane className="z-20 flex h-11 w-full flex-row items-center justify-between gap-3 px-3 py-1">
             <p className="w-full font-mono text-[11px] text-primary">
-              {format(playhead)}
+              {format(playhead, sequenceFrameRate)}
             </p>
             <div className="flex w-full flex-1 items-center justify-center gap-1">
               <Button
@@ -1151,7 +1263,8 @@ export default function Player() {
             </div>
             <div className="flex w-full items-center justify-end gap-2">
               <span className="font-mono text-[10px] text-muted-foreground">
-                {format(duration)}
+                {format(duration, sequenceFrameRate)} ·{" "}
+                {sequenceFrameRate.toFixed(3).replace(/\.0+$/, "")} fps
               </span>
               <Select
                 value={String(session.playbackResolution)}

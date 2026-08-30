@@ -32,6 +32,8 @@ import { matchesShortcut, shortcutLabel } from "@/lib/keyboard-shortcuts";
 import { useTheme } from "next-themes";
 import { APP_THEMES } from "./theme-provider";
 
+const AUTO_TRANSITION_KEY = "bramble:auto-transition:v1";
+
 const download = (name: string, blob: Blob) => {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -62,10 +64,17 @@ export default function AppMenu({
     openProjectPackage,
     recentProjects,
     openRecentProject,
+    assets,
+    separateAudio,
+    mergeAudioAndVideo,
   } = useMediaWorkflow();
   const mediaInput = React.useRef<HTMLInputElement>(null);
   const projectInput = React.useRef<HTMLInputElement>(null);
   const [clipboard, setClipboard] = React.useState<TimelineItem[]>([]);
+  React.useEffect(() => {
+    const saved = localStorage.getItem(AUTO_TRANSITION_KEY);
+    if (saved !== null) store.updatePreferences({ autoTransition: saved === "true" });
+  }, [store]);
   const project = state.project;
   const sequence = project?.sequences.find(
     (item) => item.id === state.session.activeSequenceId,
@@ -77,6 +86,22 @@ export default function AppMenu({
       ) ?? [],
     [sequence, state.session.selectedItemIds],
   );
+  const selectedMediaKinds = selected.map((item) => {
+    const asset = item.assetId
+      ? project?.assets.find((candidate) => candidate.id === item.assetId)
+      : undefined;
+    return asset?.kind === "media" ? asset.mediaKind : undefined;
+  });
+  const canSeparateAudio =
+    selected.length === 1 &&
+    selectedMediaKinds[0] === "video" &&
+    Boolean(selected[0]?.assetId && assets.get(selected[0].assetId)?.waveform);
+  const canMergeAudioAndVideo =
+    selected.length === 2 &&
+    selectedMediaKinds.includes("video") &&
+    selectedMediaKinds.includes("audio");
+  const reportMediaError = (fallback: string) => (error: unknown) =>
+    window.alert(error instanceof Error ? error.message : fallback);
 
   const saveProject = React.useCallback(async () => {
     const current = store.getState().project;
@@ -464,6 +489,25 @@ export default function AppMenu({
             <MenubarItem disabled={!selected.length} onClick={toggleEnabled}>
               Enable / Disable Clip
             </MenubarItem>
+            <MenubarSeparator />
+            <MenubarItem
+              disabled={!canSeparateAudio}
+              onClick={() =>
+                separateAudio().catch(reportMediaError("Could not separate audio."))
+              }
+            >
+              Separate Audio
+            </MenubarItem>
+            <MenubarItem
+              disabled={!canMergeAudioAndVideo}
+              onClick={() =>
+                mergeAudioAndVideo().catch(
+                  reportMediaError("Could not merge audio and video."),
+                )
+              }
+            >
+              Merge Audio and Video
+            </MenubarItem>
           </MenubarContent>
         </MenubarMenu>
         <MenubarMenu>
@@ -474,6 +518,16 @@ export default function AppMenu({
               <MenubarShortcut>{shortcutLabel("track.addVideo")}</MenubarShortcut>
             </MenubarItem>
             <MenubarItem onClick={deleteEmptyTracks}>Delete Empty Tracks</MenubarItem>
+            <MenubarSeparator />
+            <MenubarCheckboxItem
+              checked={state.preferences.autoTransition}
+              onCheckedChange={(checked) => {
+                store.updatePreferences({ autoTransition: checked });
+                localStorage.setItem(AUTO_TRANSITION_KEY, String(checked));
+              }}
+            >
+              Auto Transition
+            </MenubarCheckboxItem>
           </MenubarContent>
         </MenubarMenu>
         <MenubarMenu>

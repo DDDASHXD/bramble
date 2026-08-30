@@ -94,6 +94,12 @@ overlays; and export progress. Pane sizes are saved independently in `localStora
 settings, a flat asset list, sequences with tracks/items/markers, and plugin references.
 Schema version is `1`.
 
+Tracks optionally persist `keyframesEnabled`. Timeline items optionally persist property
+paths mapped to clip-relative keyframes. Each point stores a `MediaTime`, JSON value,
+and the easing used for the following interval. Supported easings are linear, hold,
+ease, ease-in, ease-out, ease-in-out, and three damped spring presets. Numeric values
+and six-digit hex colors interpolate; other JSON values hold until the next point.
+
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
 sequence with two mixed-media tracks. The UI currently creates root-level media assets
 and clip, text, shape, and drawing items.
@@ -110,7 +116,7 @@ numeric invariants. Archive input is therefore only partially validated.
 `EditorState` contains the project plus:
 
 - `session`: active sequence, selection/focus, tool, playhead, zoom/scroll, snapping,
-  gesture preview, playback state and resolution;
+  gesture preview, selected keyframe IDs, playback state and resolution;
 - `runtime`: hydration/dirty/capabilities/storage/engine/jobs/errors/notifications;
 - `preferences`: shortcuts, layout, browser mode and recents; and
 - `canUndo`/`canRedo`.
@@ -118,6 +124,12 @@ numeric invariants. Archive input is therefore only partially validated.
 Only project commands are undoable. `updateSession`, `updateRuntime`, and
 `updatePreferences` are immediate shallow patches. The app does not persist the store's
 runtime/preferences objects; panel layout has its own storage path.
+
+Applying Project Settings writes width, height, frame rate, and sample rate to both the
+project defaults and every sequence. A frame-rate change stops playback and quantizes
+the current playhead to the nearest frame at the new rational rate. Player timecodes and
+the visible transport FPS label read the active sequence rate rather than assuming 25
+FPS; frame stepping, playback quantization, and export use that same value.
 
 ### Runtime media
 
@@ -234,6 +246,11 @@ the media. Renaming uses an editable application dialog. Deletion uses an applic
 alert dialog and removes every timeline clip that references the asset in the same
 undoable transaction. Model assets without recovered runtime files are absent.
 
+The browser pane has Media and Transitions tabs. The transition library contains Cross
+Dissolve, Dip to Black, Wipe Left, and Slide Left. Clicking one applies it to exactly
+two selected, overlapping clips on the same track; their overlap defines its duration.
+Cross-track and non-overlapping selections are rejected with an explanatory alert.
+
 ### Timeline
 
 Renders ordered mixed-media tracks/items on a seconds ruler and handles playhead
@@ -253,24 +270,56 @@ timeline pane uses a focus border at its viewport boundary so sticky and positio
 timeline content cannot obscure its focused state. Dropping at the top creates a new
 first track. Holding a drag for 250 ms in a gap reveals a compact primary-colored
 `New track` insertion target; dropping creates the track at that order. New tracks are
-inserted by their visible index, and browser-media
-drops preserve the horizontal drop time rather than placing clips at zero. The same track
-boundary targets accept clips already being pointer-dragged in the timeline: releasing
-creates a track at that order and moves the dragged selection into it while preserving
-relative timeline offsets. Track reordering uses `dnd-kit`'s sortable pointer and
-keyboard sensors, closest-center collision detection, and vertical sorting transforms. A
-modifier locks the active row to the vertical axis. The dragged full row follows the
-pointer vertically while neighboring rows animate out of its way before the normalized
-order is committed; there are no separate reorder buttons or displayed track-order
-numbers. Clip cards keep thumbnails at the left of their labels. Right-clicking a
-specific clip selects it and opens a context menu for splitting at the playhead,
-duplicating after itself, enabling/disabling, muting/unmuting when it has audio
-controls, or deleting it. Audio and video assets with a decodable audio track show a
-waveform made from the actual decoded channel peaks at 100 samples per second. The
-waveform maps through the clip source range and playback rate, and redraws immediately
-when clip volume or mute changes. Normal trims cannot expose source time before zero or
-after the asset duration. Holding Shift while trimming fixes the source range and
-derives a playback rate from the new timeline duration.
+inserted by their visible index, and browser-media drops preserve the horizontal drop
+time rather than placing clips at zero. The same track boundary targets accept clips
+already being pointer-dragged in the timeline: releasing creates a track at that order
+and moves the dragged selection into it while preserving relative timeline offsets.
+Track reordering uses `dnd-kit`'s sortable pointer and keyboard sensors, closest-center
+collision detection, and vertical sorting transforms. A modifier locks the active row to
+the vertical axis. The dragged full row follows the pointer vertically while neighboring
+rows animate out of its way before the normalized order is committed; there are no
+separate reorder buttons or displayed track-order numbers. Clip cards keep thumbnails at
+the left of their labels. Right-clicking a specific clip selects it and opens a context
+menu for splitting at the playhead, duplicating after itself, enabling/disabling,
+muting/unmuting when it has audio controls, separating embedded audio, merging a
+selected video/audio pair, or deleting it. Right-clicking an already-selected clip
+preserves the current multi-selection so pair operations remain available. Audio and
+video assets with a decodable audio track show a waveform made from the actual decoded
+channel peaks at 100 samples per second. The waveform maps through the clip source range
+and playback rate, and redraws immediately when clip volume or mute changes. Each
+waveform column evaluates the clip's volume curve at that local timeline time, including
+the selected easing, so keyed fades and spring changes are visible directly in the
+waveform amplitude. Normal trims cannot expose source time before zero or after the
+asset duration. Holding Shift while trimming fixes the source range and derives a
+playback rate from the new timeline duration.
+
+Transitioned overlaps display opposing curved envelopes over clip thumbnails and audio
+waveforms. Sequence > Auto Transition defaults on and creates a Cross Dissolve across
+the full overlap when clips on one track are moved together; moving them apart removes
+automatically-created transitions. The toggle is stored in `bramble:auto-transition:v1`.
+Disabling it affects future moves and does not remove manual transitions. Transitions
+never connect clips on different tracks.
+
+Each track header has a persisted diamond toggle for keyframe mode. Enabled tracks show
+their item keyframes as timeline diamonds. Clicking selects one; Shift-click adds or
+removes points from the selection. Dragging a point retimes it within its clip. Dragging
+any point in a Shift-selected group moves every selected point by the same delta while
+preserving their spacing and clamping the group so no point leaves its clip. Shift-drag
+from empty timeline space draws an additive marquee; every keyframe diamond touched by
+the rectangle joins the selection, including points across clips and tracks. When points
+are selected, Properties shows a clearly labeled `Keyframe easing` shadcn Select. With
+two or more points selected on one property, the easing change applies to intervals from
+the earliest selected point up to the latest selected point; a single selection changes
+that point's following interval. Selections containing different easing values show a
+`Mixed` placeholder while keeping the Select controlled. Delete/Backspace and the
+timeline trash action delete selected keyframes before falling back to selected clip
+deletion. Empty property curves are removed automatically.
+
+Selecting a timeline keyframe also focuses its item and moves the playhead to that
+point. Keyframe selection is session state shared with Properties: while a property has
+a selected point, edits to that property update the selected point even if another
+playhead-based target would otherwise be inferred. Seeking on the ruler clears keyframe
+selection.
 
 ### Properties
 
@@ -283,6 +332,17 @@ top/middle/bottom alignment buttons. Alignment uses the clip's scaled, rotated b
 place it against the active sequence canvas. Property groups use the shared custom
 `CollapsiblePanel`; its header, indicator, hover, focus, and content colors use semantic
 theme tokens rather than PCUI's fixed palette.
+
+Selected-keyframe easing uses a standard `Keyframes` CollapsiblePanel with an `Easing`
+PcField row, matching the structure, spacing, label column, and styling of the other
+Properties sections.
+
+When the focused item's track has keyframe mode enabled, animatable property inputs show
+a diamond action. The action creates or replaces a point at the playhead using
+clip-relative time. Editing one of those inputs in keyframe mode also creates or updates
+the current point. The panel displays the evaluated value at the playhead. Playback,
+canvas compositing, exact-frame rendering/export, and live audio volume evaluate the
+same property curves.
 
 ### Player/compositor
 
@@ -307,12 +367,25 @@ Video uses Mediabunny through `VideoFrameSource`; animated images use
 `AnimatedImageFrameSource`; ordinary images use cached `HTMLImageElement`s. Decoder
 caches are bounded and prefetch nearby frames.
 
+Transition rendering is shared by playback and exact-frame export: Cross Dissolve blends
+opacity, Dip to Black fades both sides through the sequence background, Wipe Left
+reveals the incoming picture, and Slide Left pushes the pair across the frame. Every
+transition crossfades clip audio too, including embedded video audio. MP4 export adds
+matching FFmpeg fades; separated audio participates when its own clips overlap and have
+a transition.
+
 Playback uses `requestAnimationFrame`, quantized to sequence frame rate, with loop and
 resolution in session state. The stage also selects, moves, resizes, rotates, and draws,
 committing via commands. This Canvas renderer drives interactive preview and exported
 frames; the core `RenderPlan` pipeline is not used. The Play button and Space shortcut
 share the same toggle: starting playback at the sequence end first returns the playhead
 to zero.
+
+Canvas transform bounds, resize handles, hit testing, gesture origins, and snapping use
+the same playhead-evaluated transform as the compositor. Animated items therefore keep
+their controls attached to the rendered position, scale, and rotation instead of using
+the stored endpoint transform. Moving or resizing through those controls while keyframe
+mode is enabled creates or updates the corresponding transform points at the playhead.
 
 Playback resolution uses the shared shadcn Select and semantic theme tokens instead of
 PCUI's `SelectInput`; its trigger maps stored scale values to the visible labels Full,
@@ -356,6 +429,23 @@ non-audio track.
 
 Tool-rack tooltips show their registered shortcuts and use arrows to identify the
 corresponding controls. The pointer tool's `V` binding is handled by the timeline panel.
+
+### Separate and merge audio
+
+Video clips with a decodable embedded audio stream expose `Separate audio` in the
+properties Audio section, the Clip menubar, and the clip context menu. The workflow uses
+the browser FFmpeg worker to create a persistent AAC `.m4a` media asset, adds it to the
+media browser, inserts an audio track immediately below the source track, and adds an
+aligned audio-only clip that preserves the source range, timing, playback rate, and
+audio controls. The source video clip is muted to prevent doubled playback. Timeline and
+asset changes commit as one undoable transaction after extraction succeeds.
+
+Selecting exactly one video clip and one overlapping audio-only clip enables
+`Merge Audio and Video` in the Clip menubar and timeline context menu. FFmpeg trims and
+retimes both selected sources to their timeline overlap, creates a persistent MP4 media
+asset, replaces the video clip source while preserving its timeline range, and removes
+the selected audio clip in one undoable transaction. Media extraction and merging share
+the export progress overlay and cannot run concurrently with another FFmpeg operation.
 
 When changing a shortcut, update the registry, handlers and menu/overlay display. Check
 for duplicate handling across menu, player, and timeline listeners.

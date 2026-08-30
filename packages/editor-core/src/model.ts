@@ -67,7 +67,16 @@ export interface Transform2D {
 export interface Keyframe<T extends JsonValue = JsonValue> {
   time: MediaTime;
   value: T;
-  easing: "linear" | "hold" | "ease-in" | "ease-out" | "ease-in-out";
+  easing:
+    | "linear"
+    | "hold"
+    | "ease"
+    | "ease-in"
+    | "ease-out"
+    | "ease-in-out"
+    | "spring"
+    | "spring-gentle"
+    | "spring-bouncy";
 }
 export type ParameterValue = JsonValue;
 export interface EffectInstance {
@@ -129,6 +138,8 @@ export interface TimelineItem {
   text?: { content: string; style: TextStyle };
   shape?: ShapeGeometry;
   drawing?: PenPath;
+  /** Property paths map to clip-relative keyframes. */
+  keyframes?: Record<string, Keyframe[]>;
 }
 export interface Track {
   id: TrackId;
@@ -141,6 +152,7 @@ export interface Track {
   locked: boolean;
   height: number;
   color?: string;
+  keyframesEnabled?: boolean;
   items: TimelineItem[];
 }
 export interface Marker {
