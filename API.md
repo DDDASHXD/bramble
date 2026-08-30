@@ -1,0 +1,459 @@
+# Bramble implementation guide
+
+This is a verified map of how the repository works today. Despite the historical
+filename, it is not an HTTP API reference. Use it to find the right change point and to
+avoid confusing implemented core contracts with behavior that is wired into the app.
+
+Verified against the source on 2026-08-30 with `pnpm test`, `pnpm typecheck`, and
+`pnpm lint`.
+
+## The key architectural fact
+
+There are two related but currently separate layers:
+
+1. The shipping app in `apps/web` uses the editor-core model, commands, store,
+   selectors, and React provider, but implements its own persistence, media decoding,
+   preview, packaging, and export orchestration.
+2. `packages/editor-core` also contains repository, OPFS, autosave, media-engine, job,
+   plugin, and package contracts. Most are not instantiated by the shipping app.
+
+Trace imports from `apps/web` before calling a core facility part of current app
+behavior. There is no server API, route handler, authentication, cloud storage, or
+collaboration system. Bramble is a client-side, local-first editor.
+
+## Repository map
+
+```text
+apps/web/app/
+  layout.tsx                   CSS, theme and metadata
+  page.tsx                     Renders AppLayout
+apps/web/components/
+  app-layout.tsx               Providers, panes, resizing and overlays
+  app-menu.tsx                 Menus, file inputs and global shortcuts
+  media-workflow.tsx           Projects, media, packages, edit actions and export
+  editor-overlays.tsx          New/settings/export/shortcuts/about dialogs
+  project-utils.ts             Initial project construction
+  panels/browser.tsx           Media bin and import/drop UI
+  panels/player.tsx            Canvas compositor, playback and stage gestures
+  panels/timeline.tsx          Tracks, clips, snapping and timeline gestures
+  panels/properties.tsx        Focused-item editing
+  pcui-fields.tsx              PCUI wrappers and number/color controls
+apps/web/lib/
+  video-frame-source.ts        Mediabunny video decoder/cache
+  animated-image-frame-source.ts  Animated-image decoder/cache
+  ffmpeg-client.ts             Promise client for the FFmpeg worker
+  keyboard-shortcuts.ts        Shortcut registry and matching
+apps/web/public/ffmpeg-worker.js  @ffmpeg/ffmpeg module worker
+
+packages/editor-core/src/
+  types.ts                     IDs, Result/Error and time helpers
+  model.ts                     Persisted editor document and validation
+  commands.ts                  Commands and immutable transformations
+  store.ts                     State, history, transactions and previews
+  selectors.ts                 Derived reads
+  react.tsx                    EditorProvider and hooks
+  services.ts                  Service and migration contracts
+  memory.ts                    In-memory adapters
+  browser/                     IndexedDB, OPFS, repository/browser adapters
+  autosave.ts                  Journal/checkpoint coordinator
+  media.ts                     Engine/render/worker contracts
+  jobs.ts                      Priority scheduler
+  plugins.ts                   Trusted plugin registry
+  import-export.ts             Importer and abstract `.skx` contracts
+```
+
+`packages/ui` contains shared UI primitives and the global Tailwind themes. The web app
+also uses `@playcanvas/pcui` controls directly. `ThemeProvider` persists the selected
+class theme under `bramble:theme:v1`. View > Themes offers Classic, Classic Light, Blue
+Dark, Blue Light, and High Contrast; Classic is the default and preserves the original
+palette.
+
+## Runtime composition
+
+`app/page.tsx` renders `AppLayout`. Provider order is:
+
+```text
+EditorProvider
+  MediaWorkflowProvider
+    AppLayoutWorkspace
+```
+
+`EditorProvider` creates one store. `MediaWorkflowProvider` owns browser-only resources
+that must not enter the project: `File`s, object URLs, decoders, thumbnails, export
+state, the FFmpeg client, the display Canvas, and an exact-frame render callback.
+
+The workspace renders the menu; browser, player, properties and timeline panes; modal
+overlays; and export progress. Pane sizes are saved independently in `localStorage` as
+`skxedit:panel-layout:v1`.
+
+## State and data model
+
+### Persisted document
+
+`EditorProject` is the canonical document: identity/schema/timestamps/revision, project
+settings, a flat asset list, sequences with tracks/items/markers, and plugin references.
+Schema version is `1`.
+
+`createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
+sequence with two mixed-media tracks. The UI currently creates root-level media assets
+and clip, text, shape, and drawing items.
+
+Persisted times are integer `MediaTime { ticks, timebase }`; UI/decoder boundaries use
+`secondsToTime` and `timeToSeconds`. Frame rates are rational values.
+
+`validateProject` is shallow. It verifies the top-level object, exact schema version,
+ID/name/revision, arrays, and settings, but not nested tracks/items/references or
+numeric invariants. Archive input is therefore only partially validated.
+
+### Store-only state
+
+`EditorState` contains the project plus:
+
+- `session`: active sequence, selection/focus, tool, playhead, zoom/scroll, snapping,
+  gesture preview, playback state and resolution;
+- `runtime`: hydration/dirty/capabilities/storage/engine/jobs/errors/notifications;
+- `preferences`: shortcuts, layout, browser mode and recents; and
+- `canUndo`/`canRedo`.
+
+Only project commands are undoable. `updateSession`, `updateRuntime`, and
+`updatePreferences` are immediate shallow patches. The app does not persist the store's
+runtime/preferences objects; panel layout has its own storage path.
+
+### Runtime media
+
+`MediaWorkflowProvider` keeps `Map<assetId, RuntimeAsset>`. A runtime asset contains the
+browser `File`, object URL, duration/dimensions, optional video/GIF frame source, and an
+optional JPEG data-URL thumbnail. The project stores only serializable media metadata
+and a logical `StorageRef`.
+
+## Commands and history
+
+Read with `useEditorSelector`; mutate with `useEditorStore`. Never mutate a project in
+place.
+
+| Area      | Commands                                                  |
+| --------- | --------------------------------------------------------- |
+| Project   | `project/rename`, `project/settings`                      |
+| Assets    | `asset/add`, `asset/remove`, `asset/rename`, `asset/move` |
+| Sequences | `sequence/add`, `sequence/remove`, `sequence/update`      |
+| Tracks    | `track/add`, `track/remove`, `track/update`               |
+| Items     | `item/add`, `item/remove`, `item/update`, `item/move`     |
+| Editing   | `item/trim`, `item/split`, `item/slip`, `item/roll`       |
+| Effects   | `effect/add`, `effect/remove`                             |
+| Markers   | `marker/add`, `marker/remove`                             |
+
+`dispatch` applies one command. `transaction` validates against a working copy and
+commits all or none as one history entry. Adjacent entries sharing `mergeKey` preserve
+the first before-snapshot and newest after-snapshot. A durable command increments
+revision, updates `updatedAt`, marks dirty, clears redo, and optionally emits
+`project-changed`.
+
+`preview`/`cancelPreview` can temporarily replace/restore the project, but current
+timeline/player gestures mostly dispatch merged commands or keep local gesture state.
+Locked tracks and missing entities are checked, but validation is not exhaustive. App
+callers often ignore `Result`; new UI should surface meaningful failures.
+
+Selectors cover project, active sequence, ordered tracks, visible items, selection,
+focused item, asset tree, sequence range, and coarse job status. The React hook
+currently subscribes to the whole store snapshot, then applies the selector; it is not a
+fine-grained selector subscription.
+
+## Shipping persistence and project lifecycle
+
+### Startup
+
+On mount, `MediaWorkflowProvider` parses project JSON from `bramble:recent-project:v1`
+in `localStorage` and loads it without `validateProject`. Every later project update
+rewrites that key. It also keeps up to ten validated project snapshots in
+`bramble:recent-projects:v1`. File > Recent Projects lists those snapshots and can
+reopen one while rebuilding its available runtime media from IndexedDB.
+
+Original `File` objects live in IndexedDB database `bramble-media-v1`, object store
+`files`, keyed by asset ID. On recovery the app rebuilds object URLs, decoders,
+metadata, and thumbnails. Missing files are skipped; their project assets are not marked
+missing.
+
+This is not the core `BrowserProjectRepository`, OPFS, autosave, or object-URL registry
+flow. Those are available but unwired.
+
+### New project and import
+
+The New dialog edits name, dimensions, frame rate, sample rate and background.
+`makeProject` adds the first sequence/tracks. Creating loads it, disposes current
+runtime media, imports chosen files, and places them 0.25 seconds apart.
+
+Media enters through menu/browser inputs, browser drop, timeline drop, or New Project.
+For each file the workflow:
+
+1. creates a video/GIF frame source or probes with image/audio DOM elements;
+2. may use an application alert dialog to offer matching an empty project's
+   dimensions/frame rate to the first visual file;
+3. creates an asset ID and saves the `File` in app-specific IndexedDB;
+4. creates an object URL and thumbnail;
+5. dispatches a ready `asset/add` with metadata; and
+6. decodes any audio track into 100 peak-amplitude samples per second; and
+7. updates the runtime map.
+
+There is no OPFS write, hashing/deduplication, durable artifact generation, or complete
+codec probe. Double-click appends to the first unlocked track; timeline drop places at
+the pointer. Every track accepts audio, video, and still media. Clips get the asset
+duration (or five seconds), source range, centered default transform, unity playback
+rate, and default audio controls.
+
+### Save/open package
+
+Save creates an uncompressed `.bramble` ZIP:
+
+```text
+project.json
+media/<assetId>/<sanitized original filename>
+```
+
+`project.json` contains a private manifest with `format: "bramble"`, version `1`, the
+project, and media entries. Every media asset must have a recoverable file or save
+fails.
+
+Open supports a Bramble ZIP or raw JSON. ZIP validation checks manifest marker/version,
+shallow project shape, media membership/path, and that every project media asset is
+packaged. Files are restored to app IndexedDB. Raw JSON has no media; it can recover
+media only if matching IDs already exist locally.
+
+The picker accepts `.skx`, but the shipping reader does not implement the core `.skx`
+manifest. Such a file works only if its bytes are a supported Bramble ZIP or compatible
+raw JSON. Do not equate `.skx` and `.bramble` without implementing conversion.
+
+## Editor surfaces
+
+### Browser
+
+Shows runtime-backed thumbnail cards. It supports import/drop and drag payload
+`application/x-bramble-asset`. Double-clicking a card selects that source in the
+player’s Preview tab; timeline placement remains available by dragging the card onto a
+track. Right-clicking a card opens a context menu for previewing, renaming, or deleting
+the media. Renaming uses an editable application dialog. Deletion uses an application
+alert dialog and removes every timeline clip that references the asset in the same
+undoable transaction. Model assets without recovered runtime files are absent.
+
+### Timeline
+
+Renders ordered mixed-media tracks/items on a seconds ruler and handles playhead
+scrubbing, selection, multi-move, source-bounded trimming, Shift-stretching, snapping,
+track drops, zoom, track creation, split/delete, text/shape insertion, and pointer/pen
+tool activation. The pointer returns the editor to selection mode and is bound to `V`.
+Text creation uses `T`, square creation uses `R`, circle creation uses `O`, and the
+drawing tool uses `D`. The shape menu also creates rectangles, triangles, polygons, and
+stroked arrows. Snapping considers playhead and clip boundaries. Commits use
+commands/merge keys; selection/playhead use session state. The full track header is the
+drag target for ordering and does not display a separate drag-handle icon. Headers also
+expose deletion; the last track cannot be deleted. Right-clicking a track header opens a
+context menu for renaming in an editable application dialog, choosing a persisted track
+color, moving it up or down, or deleting it with an application alert-dialog
+confirmation. The optional `Track.color` value tints the track's clips. The scrollable
+timeline pane uses a focus border at its viewport boundary so sticky and positioned
+timeline content cannot obscure its focused state. Dropping at the top creates a new
+first track. Holding a drag for 250 ms in a gap reveals a compact primary-colored
+`New track` insertion target; dropping creates the track at that order. New tracks are
+inserted by their visible index, and browser-media
+drops preserve the horizontal drop time rather than placing clips at zero. The same track
+boundary targets accept clips already being pointer-dragged in the timeline: releasing
+creates a track at that order and moves the dragged selection into it while preserving
+relative timeline offsets. Track reordering uses `dnd-kit`'s sortable pointer and
+keyboard sensors, closest-center collision detection, and vertical sorting transforms. A
+modifier locks the active row to the vertical axis. The dragged full row follows the
+pointer vertically while neighboring rows animate out of its way before the normalized
+order is committed; there are no separate reorder buttons or displayed track-order
+numbers. Clip cards keep thumbnails at the left of their labels. Right-clicking a
+specific clip selects it and opens a context menu for splitting at the playhead,
+duplicating after itself, enabling/disabling, muting/unmuting when it has audio
+controls, or deleting it. Audio and video assets with a decodable audio track show a
+waveform made from the actual decoded channel peaks at 100 samples per second. The
+waveform maps through the clip source range and playback rate, and redraws immediately
+when clip volume or mute changes. Normal trims cannot expose source time before zero or
+after the asset duration. Holding Shift while trimming fixes the source range and
+derives a playback rate from the new timeline duration.
+
+### Properties
+
+Edits the focused item: common transform/opacity plus text style/content, shape
+geometry/fill/stroke, drawing color/width, clip crop, and per-clip audio volume, pan,
+and mute. Volume is presented from 0–200% and stored internally as a 0–2 gain.
+Audio-only clips omit the inapplicable transform and crop panels. Changes use
+`item/update` with a per-item merge key. Visual clips also expose left/center/right and
+top/middle/bottom alignment buttons. Alignment uses the clip's scaled, rotated bounds to
+place it against the active sequence canvas. Property groups use the shared custom
+`CollapsiblePanel`; its header, indicator, hover, focus, and content colors use semantic
+theme tokens rather than PCUI's fixed palette.
+
+### Player/compositor
+
+The player owns and registers the display Canvas. It finds active enabled items at the
+playhead, composites visible tracks, and draws clip media, text, shapes, and drawings
+with transforms, opacity, blend mode, and crop. Audio-only clips can be focused from the
+timeline but do not render canvas transform controls or participate in canvas transform
+gestures.
+
+The player has Timeline and Preview tabs. Timeline contains the sequence compositor and
+its transport controls. Preview is black until browser media is double-clicked, then
+shows the source asset at its intrinsic resolution and aspect ratio. Video and animated
+media playback uses the source element's native timing, independent of sequence
+settings. Active tabs use a filled background without an underline; the Timeline panel
+aligns directly with its active tab and uses a square top-left corner while the
+remaining panel corners are rounded.
+
+Timeline playback creates synchronized audio elements for active audio and video clips,
+respecting per-clip volume, mute, and playback rate plus legacy track mute. Pan is
+persisted for rendering/export but interactive playback does not yet spatialize it.
+Video uses Mediabunny through `VideoFrameSource`; animated images use
+`AnimatedImageFrameSource`; ordinary images use cached `HTMLImageElement`s. Decoder
+caches are bounded and prefetch nearby frames.
+
+Playback uses `requestAnimationFrame`, quantized to sequence frame rate, with loop and
+resolution in session state. The stage also selects, moves, resizes, rotates, and draws,
+committing via commands. This Canvas renderer drives interactive preview and exported
+frames; the core `RenderPlan` pipeline is not used. The Play button and Space shortcut
+share the same toggle: starting playback at the sequence end first returns the playhead
+to zero.
+
+Playback resolution uses the shared shadcn Select and semantic theme tokens instead of
+PCUI's `SelectInput`; its trigger maps stored scale values to the visible labels Full,
+1/2, 1/4, 1/8, and 1/16.
+
+## Export
+
+UI outputs are MP4, animated GIF, and current-frame PNG. MP4/GIF export:
+
+The export dialog uses shared shadcn Select controls for output format and GIF
+dithering, with human-readable trigger labels separate from their stored values. Shared
+Select portals render above application overlays so their options remain interactive in
+modal surfaces.
+
+1. stops playback and remembers the playhead;
+2. asks the registered player callback to draw every output frame;
+3. encodes Canvas frames as JPEG into FFmpeg's virtual filesystem;
+4. for MP4, writes every audible source file into FFmpeg and mixes timeline-aligned
+   audio using clip source ranges, playback rates, volume/mute, and track mute;
+5. loads FFmpeg core/wasm from jsDelivr through blob URLs;
+6. runs H.264/yuv420p plus AAC for MP4, or palette GIF commands;
+7. downloads the encoded bytes; and
+8. restores state and cleans up worker/URLs.
+
+`FfmpegClient` talks to `/ffmpeg-worker.js` with request IDs and `LOAD`, `EXEC`,
+`WRITE_FILE`, `READ_FILE` messages. Cancellation aborts and terminates the worker. First
+load requires network unless assets are browser-cached. PNG uses Canvas `toBlob`
+directly.
+
+MP4 exports include a mixed AAC audio track when audible audio/video clips are present.
+GIF exports remain visual-only. Core engine contracts that mention more formats are not
+the app implementation.
+
+## Menus and shortcuts
+
+`keyboard-shortcuts.ts` is the shared registry. `AppMenu` handles project/media actions,
+the recent-project submenu, undo/redo, clipboard, duplicate/select all, split, tracks,
+and zoom. Player/timeline add playback/navigation/delete handlers. The clipboard is
+React memory, not the system clipboard. Paste/duplicate create IDs and target the first
+non-audio track.
+
+Tool-rack tooltips show their registered shortcuts and use arrows to identify the
+corresponding controls. The pointer tool's `V` binding is handled by the timeline panel.
+
+When changing a shortcut, update the registry, handlers and menu/overlay display. Check
+for duplicate handling across menu, player, and timeline listeners.
+
+## Core facilities not wired into the app
+
+These are real implementations or contracts and possible migration targets:
+
+- `BrowserProjectRepository` supports create/list/open/checkpoint/recover/duplicate/
+  rename/delete and reports missing source references.
+- `IndexedDbMetadataDatabase` has basic operations. Its `transaction` only invokes the
+  callback; it does not retain a native IndexedDB transaction across the callback.
+- `OpfsBinaryStore` handles binary streams. `list` only scans files directly inside each
+  namespace, not nested paths.
+- `DebouncedAutosaveService` stores the latest journal record and checkpoints after a
+  debounce. Repository recovery reports a newer journal but does not replay commands.
+- `MigrationRegistry` runs sequential in-memory registered migrations.
+- Browser file, quota and reference-counted object-URL adapters exist.
+- `MediaEngine`, `RenderPlan`, worker contracts and `UnavailableMediaEngine` define an
+  engine boundary, but the app does not use it.
+- `JobScheduler` handles priority/cancellation/progress; app export uses React state.
+- `PluginRegistry` supports trusted definitions/parameters; no plugin UI path exists.
+- `ProjectPackageReader/Writer` define abstract `.skx`; no archive adapter connects it
+  to Bramble packages.
+
+Default `createEditorStore()` uses in-memory metadata/binaries, an unavailable media
+engine and no-op browser services. The app does not get persistence/media from
+`store.getServices()`.
+
+## Change playbooks
+
+### Persisted item property
+
+Extend `model.ts`; decide optional default versus schema migration; extend command
+invariants; add Properties UI; apply it in Player/Canvas export; test commands and
+package round-trip.
+
+### New item kind
+
+Update model union, creator, timeline presentation, player compositing/hit testing,
+Properties, clipboard, and duration/activity logic. Correct Canvas rendering normally
+carries into export.
+
+### Media format
+
+Update file accepts, media-kind classification, probe/decoder, thumbnail, player draw,
+browser display, package behavior and export compatibility. Picker acceptance does not
+prove decodability.
+
+### Persistence migration
+
+Treat JSON, original files, runtime decoders/URLs, layout and packages separately. A
+core repository/OPFS migration must replace or bridge both `bramble:recent-project:v1`
+and `bramble-media-v1`. Preserve asset IDs.
+
+### Export format
+
+Update overlay/menu option types, naming/MIME, frame/FFmpeg path, progress/cancellation,
+and download. Export state stores normalized progress from `0` to `1`; the PCUI progress
+bar receives the corresponding integer percentage from `0` to `100`. Decide explicitly
+how audio is handled.
+
+### New command
+
+Extend `ProjectCommand`, implement immutable validation/transformation, use dispatch or
+transaction, and test success/failure/revision/undo/redo. Commands must not decode media
+or perform async browser side effects.
+
+## Agent invariants and traps
+
+- Read `AGENTS.md`. Consult `node_modules/next/dist/docs/` before Next.js code changes.
+- Never add letter spacing in frontend code.
+- Keep files, blobs, URLs, DOM nodes, decoders, workers, maps and abort controllers out
+  of `EditorProject`.
+- Revoke URLs and dispose decoders when ownership changes.
+- Keep project mutations command-based for revision, dirty state and history.
+- A current `StorageRef` does not mean a file exists in OPFS.
+- Journal recovery does not currently replay edits.
+- `.skx` is not currently the `.bramble` package format; validation is shallow.
+- Keep active sequence, selected IDs and focus coherent after removals.
+- Convert display seconds back to `MediaTime` for persisted ranges.
+- Test gestures at non-default zoom/resolution and exports differing from project
+  size/fps.
+- Export cleanup must work on success, failure and cancellation and restore user state.
+
+## Verification
+
+From the workspace root:
+
+```sh
+pnpm test
+pnpm typecheck
+pnpm lint
+pnpm build
+```
+
+There are currently 12 editor-core tests covering commands/history/transactions,
+previews, migrations, storage, repository missing-media reporting, plugins, jobs,
+autosave and time. There are no automated component, browser, persistence-integration,
+package round-trip, decoder, or export tests. Static checks are necessary but do not
+replace manually exercising an affected editor workflow.

@@ -1,0 +1,4 @@
+
+> @workspace/editor-core@0.1.0 lint /Users/skov/Documents/GitHub/skxedit/packages/editor-core
+> eslint src --max-warnings 0
+

@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { createEmptyProject, createId, defaultTransform, executeCommand, frameToTime, mediaTime, timeToFrame, timeToSeconds, validateProject } from "./index";
+import { createEditorStore, MemoryBinaryStore, PluginRegistry, validateParameters } from "./index";
+import type { AssetId, ItemId, ProjectId, Sequence, SequenceId, StorageId, StorageRef, Track, TrackId } from "./index";
+
+const projectId = "project_test" as ProjectId, sequenceId = "sequence_test" as SequenceId, trackId = "track_test" as TrackId, itemId = "item_test" as ItemId;
+const track: Track = { id: trackId, name: "Video", kind: "video", order: 0, visible: true, muted: false, solo: false, locked: false, height: 80, items: [] };
+const sequence: Sequence = { id: sequenceId, name: "Main", frameRate: { numerator: 25, denominator: 1 }, width: 1920, height: 1080, sampleRate: 48000, tracks: [track], markers: [] };
+const project = () => ({ ...createEmptyProject(projectId, "Test", "2026-01-01T00:00:00.000Z"), sequences: [sequence] });
+const item = { id: itemId, kind: "clip" as const, name: "Clip", range: { start: mediaTime(0), duration: mediaTime(5_000_000) }, enabled: true, transform: defaultTransform(), opacity: 1, blendMode: "normal", effects: [], masks: [] };
+
+describe("domain and time", () => {
+  it("round-trips project JSON and validates it", () => expect(validateProject(JSON.parse(JSON.stringify(project())))).toBe(true));
+  it("creates prefixed IDs", () => expect(createId("asset")).toMatch(/^asset_/));
+  it("converts exact frame boundaries", () => { const time = frameToTime(125, { numerator: 25, denominator: 1 }); expect(time.ticks).toBe(5_000_000); expect(timeToFrame(time, { numerator: 25, denominator: 1 })).toBe(125); });
+});
+
+describe("commands and history", () => {
+  it("keeps sequence output settings in sync with project settings", () => {
+    const frameRate = { numerator: 30_000, denominator: 1001 };
+    const result = executeCommand(project(), {
+      type: "project/settings",
+      patch: { width: 1080, height: 1920, frameRate, sampleRate: 44_100 },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.project.settings).toMatchObject({ width: 1080, height: 1920, frameRate, sampleRate: 44_100 });
+    expect(result.value.project.sequences[0]).toMatchObject({ width: 1080, height: 1920, frameRate, sampleRate: 44_100 });
+  });
+  it("adds, updates, splits, and removes timeline items", () => { const added = executeCommand(project(), { type: "item/add", sequenceId, trackId, item }); expect(added.ok).toBe(true); if (!added.ok) return; const split = executeCommand(added.value.project, { type: "item/split", sequenceId, trackId, itemId, at: mediaTime(2_000_000), rightItemId: "item_right" as ItemId }); expect(split.ok && split.value.project.sequences[0]?.tracks[0]?.items).toHaveLength(2); });
+  it("advances the source start of the right-hand split clip", () => {
+    const sourceItem = { ...item, sourceRange: { start: mediaTime(2_000_000), duration: mediaTime(5_000_000) } };
+    const added = executeCommand(project(), { type: "item/add", sequenceId, trackId, item: sourceItem });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const split = executeCommand(added.value.project, { type: "item/split", sequenceId, trackId, itemId, at: mediaTime(2_000_000), rightItemId: "item_right" as ItemId });
+    expect(split.ok).toBe(true);
+    if (!split.ok) return;
+    const [left, right] = split.value.project.sequences[0]!.tracks[0]!.items;
+    expect(timeToSeconds(left!.sourceRange!.start)).toBe(2);
+    expect(timeToSeconds(left!.sourceRange!.duration)).toBe(2);
+    expect(timeToSeconds(right!.sourceRange!.start)).toBe(4);
+    expect(timeToSeconds(right!.sourceRange!.duration)).toBe(3);
+  });
+  it("keeps an item when moving it within the same track", () => { const added = executeCommand(project(), { type: "item/add", sequenceId, trackId, item }); expect(added.ok).toBe(true); if (!added.ok) return; const moved = executeCommand(added.value.project, { type: "item/move", sequenceId, fromTrackId: trackId, toTrackId: trackId, itemId, start: mediaTime(2_000_000) }); expect(moved.ok).toBe(true); if (!moved.ok) return; expect(moved.value.project.sequences[0]?.tracks[0]?.items).toHaveLength(1); expect(moved.value.project.sequences[0]?.tracks[0]?.items[0]?.range.start.ticks).toBe(2_000_000); });
+  it("undoes, redoes, invalidates redo, and coalesces", () => { const store = createEditorStore({}, { project: project() }); store.dispatch({ type: "project/rename", name: "A" }, { mergeKey: "rename" }); store.dispatch({ type: "project/rename", name: "B" }, { mergeKey: "rename" }); expect(store.getState().project?.name).toBe("B"); store.undo(); expect(store.getState().project?.name).toBe("Test"); store.redo(); expect(store.getState().project?.name).toBe("B"); store.undo(); store.dispatch({ type: "project/rename", name: "C" }); expect(store.getState().canRedo).toBe(false); });
+  it("commits transactions atomically", () => { const store = createEditorStore({}, { project: project() }); const result = store.transaction([{ type: "project/rename", name: "Changed" }, { type: "item/add", sequenceId, trackId, item }]); expect(result.ok).toBe(true); store.undo(); expect(store.getState().project?.name).toBe("Test"); expect(store.getState().project?.sequences[0]?.tracks[0]?.items).toHaveLength(0); });
+  it("prevents asset folder cycles", () => { const parent = { id: "asset_a" as AssetId, kind: "folder" as const, parentId: null, name: "A", order: 0 }; const child = { id: "asset_b" as AssetId, kind: "folder" as const, parentId: parent.id, name: "B", order: 0 }; const p = { ...project(), assets: [parent, child] }; expect(executeCommand(p, { type: "asset/move", assetId: parent.id, parentId: child.id, order: 0 }).ok).toBe(false); });
+});
+
+describe("storage and plugins", () => {
+  it("conforms to binary CRUD", async () => { const store = new MemoryBinaryStore(); const ref: StorageRef = { id: "storage_a" as StorageId, namespace: "source", path: "a.bin" }; expect((await store.write(ref, new Blob(["abc"]))).ok).toBe(true); expect(await store.exists(ref)).toBe(true); const read = await store.read(ref); expect(read.ok && await new Response(read.value).text()).toBe("abc"); expect((await store.delete(ref)).ok).toBe(true); });
+  it("registers typed plugins and validates parameters", () => { const registry = new PluginRegistry(); expect(registry.register({ id: "blur", version: "1.0.0", kind: "effect", name: "Blur", capabilities: [], parameters: { radius: { type: "number", default: 0, min: 0, max: 100 } } }).ok).toBe(true); expect(registry.register({ id: "blur", version: "1.0.0", kind: "effect", name: "Blur", capabilities: [] }).ok).toBe(false); expect(validateParameters({ radius: { type: "number", default: 0, min: 0 } }, { radius: -1 }).ok).toBe(false); });
+});

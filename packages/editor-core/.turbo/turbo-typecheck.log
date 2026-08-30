@@ -1,0 +1,4 @@
+
+> @workspace/editor-core@0.1.0 typecheck /Users/skov/Documents/GitHub/skxedit/packages/editor-core
+> tsc --noEmit
+

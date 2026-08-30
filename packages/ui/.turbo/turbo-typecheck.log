@@ -1,0 +1,4 @@
+
+> @workspace/ui@0.0.0 typecheck /Users/skov/Documents/GitHub/skxedit/packages/ui
+> tsc --noEmit
+

@@ -1,0 +1,235 @@
+import type {
+  AssetId,
+  EffectId,
+  ItemId,
+  JsonValue,
+  MarkerId,
+  MediaTime,
+  ProjectId,
+  Rational,
+  SequenceId,
+  StorageId,
+  TimeRange,
+  TrackId,
+} from "./types";
+
+export const PROJECT_SCHEMA_VERSION = 1;
+export interface StorageRef {
+  id: StorageId;
+  namespace: "source" | "derived" | "project" | "temporary";
+  path: string;
+  contentHash?: string;
+  size?: number;
+}
+export interface DerivedArtifact {
+  kind: "thumbnail" | "waveform" | "proxy" | "preview";
+  storage: StorageRef;
+  sourceRevision: string;
+  disposable: true;
+}
+export interface MediaMetadata {
+  duration?: MediaTime;
+  width?: number;
+  height?: number;
+  frameRate?: Rational;
+  sampleRate?: number;
+  channels?: number;
+  codec?: string;
+  mimeType?: string;
+}
+export interface AssetFolder {
+  id: AssetId;
+  kind: "folder";
+  parentId: AssetId | null;
+  name: string;
+  order: number;
+}
+export interface MediaAsset {
+  id: AssetId;
+  kind: "media";
+  parentId: AssetId | null;
+  name: string;
+  order: number;
+  mediaKind: "video" | "audio" | "image" | "gif" | "svg" | "project" | "generated";
+  source: StorageRef;
+  metadata?: MediaMetadata;
+  artifacts: DerivedArtifact[];
+  status: "pending" | "ready" | "missing" | "failed";
+  error?: string;
+}
+export type AssetNode = AssetFolder | MediaAsset;
+export interface Transform2D {
+  position: { x: number; y: number };
+  scale: { x: number; y: number };
+  rotation: number;
+  anchor: { x: number; y: number };
+}
+export interface Keyframe<T extends JsonValue = JsonValue> {
+  time: MediaTime;
+  value: T;
+  easing: "linear" | "hold" | "ease-in" | "ease-out" | "ease-in-out";
+}
+export type ParameterValue = JsonValue;
+export interface EffectInstance {
+  id: EffectId;
+  definitionId: string;
+  definitionVersion: string;
+  enabled: boolean;
+  parameters: Record<string, ParameterValue>;
+  keyframes?: Record<string, Keyframe[]>;
+}
+export interface TransitionInstance {
+  definitionId: string;
+  definitionVersion: string;
+  duration: MediaTime;
+  parameters: Record<string, ParameterValue>;
+}
+export interface Mask {
+  id: string;
+  kind: "rect" | "ellipse" | "path";
+  inverted: boolean;
+  feather: number;
+  data: JsonValue;
+}
+export interface TextStyle {
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number;
+  color: string;
+  align: "left" | "center" | "right";
+}
+export interface ShapeGeometry {
+  kind: "rectangle" | "ellipse" | "polygon" | "line";
+  data: JsonValue;
+}
+export interface PenPath {
+  points: Array<{ x: number; y: number; pressure?: number }>;
+  closed: boolean;
+  color?: string;
+  width?: number;
+}
+export interface TimelineItem {
+  id: ItemId;
+  kind: "clip" | "shape" | "text" | "drawing" | "adjustment" | "composition";
+  name: string;
+  range: TimeRange;
+  sourceRange?: TimeRange;
+  assetId?: AssetId;
+  sequenceId?: SequenceId;
+  enabled: boolean;
+  transform: Transform2D;
+  opacity: number;
+  blendMode: string;
+  effects: EffectInstance[];
+  masks: Mask[];
+  audio?: { volume: number; muted: boolean; pan: number };
+  playbackRate?: number;
+  transitionIn?: TransitionInstance;
+  transitionOut?: TransitionInstance;
+  text?: { content: string; style: TextStyle };
+  shape?: ShapeGeometry;
+  drawing?: PenPath;
+}
+export interface Track {
+  id: TrackId;
+  name: string;
+  kind: "video" | "audio" | "mixed";
+  order: number;
+  visible: boolean;
+  muted: boolean;
+  solo: boolean;
+  locked: boolean;
+  height: number;
+  color?: string;
+  items: TimelineItem[];
+}
+export interface Marker {
+  id: MarkerId;
+  time: MediaTime;
+  name: string;
+  color?: string;
+  duration?: MediaTime;
+}
+export interface Sequence {
+  id: SequenceId;
+  name: string;
+  frameRate: Rational;
+  width: number;
+  height: number;
+  sampleRate: number;
+  tracks: Track[];
+  markers: Marker[];
+}
+export interface ProjectSettings {
+  frameRate: Rational;
+  width: number;
+  height: number;
+  sampleRate: number;
+  colorSpace: string;
+  background: string;
+  defaultDuration: MediaTime;
+  snapping: boolean;
+}
+export interface PluginReference {
+  id: string;
+  version: string;
+  state?: JsonValue;
+}
+export interface EditorProject {
+  id: ProjectId;
+  schemaVersion: number;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+  settings: ProjectSettings;
+  assets: AssetNode[];
+  sequences: Sequence[];
+  plugins: PluginReference[];
+}
+
+export const defaultTransform = (): Transform2D => ({
+  position: { x: 0, y: 0 },
+  scale: { x: 1, y: 1 },
+  rotation: 0,
+  anchor: { x: 0.5, y: 0.5 },
+});
+export const createEmptyProject = (
+  id: ProjectId,
+  name: string,
+  now = new Date().toISOString(),
+): EditorProject => ({
+  id,
+  schemaVersion: PROJECT_SCHEMA_VERSION,
+  name,
+  createdAt: now,
+  updatedAt: now,
+  revision: 0,
+  assets: [],
+  sequences: [],
+  plugins: [],
+  settings: {
+    frameRate: { numerator: 25, denominator: 1 },
+    width: 1920,
+    height: 1080,
+    sampleRate: 48_000,
+    colorSpace: "srgb",
+    background: "#000000",
+    defaultDuration: { ticks: 5_000_000, timebase: 1_000_000 },
+    snapping: true,
+  },
+});
+
+export const validateProject = (value: unknown): value is EditorProject => {
+  if (!value || typeof value !== "object") return false;
+  const p = value as Partial<EditorProject>;
+  return (
+    typeof p.id === "string" &&
+    typeof p.name === "string" &&
+    p.schemaVersion === PROJECT_SCHEMA_VERSION &&
+    Number.isSafeInteger(p.revision) &&
+    Array.isArray(p.assets) &&
+    Array.isArray(p.sequences) &&
+    !!p.settings
+  );
+};

@@ -1,0 +1,1223 @@
+"use client";
+/* eslint-disable react-hooks/refs -- pointer gesture handlers intentionally read live canvas refs */
+import React from "react";
+import { matchesShortcut } from "@/lib/keyboard-shortcuts";
+import { PauseIcon, PlayIcon, SkipBackIcon, SkipForwardIcon } from "lucide-react";
+import { Button } from "@workspace/ui/components/button";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select";
+import {
+  selectActiveSequence,
+  selectFocusedItem,
+  createId,
+  defaultTransform,
+  timeToSeconds,
+  secondsToTime,
+  type ItemId,
+  type SequenceId,
+  type TimelineItem,
+  type TrackId,
+  type Transform2D,
+} from "@workspace/editor-core";
+import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
+import AppPane from "../app-pane";
+import { useMediaWorkflow } from "../media-workflow";
+
+const format = (seconds: number, fps = 25) => {
+  const safe = Math.max(0, seconds);
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor(safe / 60) % 60;
+  const s = Math.floor(safe) % 60;
+  const f = Math.floor((safe % 1) * fps);
+  return [h, m, s, f].map((n) => String(n).padStart(2, "0")).join(":");
+};
+const activeAt = (item: TimelineItem, time: number) =>
+  time >= timeToSeconds(item.range.start) &&
+  time < timeToSeconds(item.range.start) + timeToSeconds(item.range.duration);
+const playbackResolutionOptions = [
+  { v: "1", t: "Full" },
+  { v: "0.5", t: "1/2" },
+  { v: "0.25", t: "1/4" },
+  { v: "0.125", t: "1/8" },
+  { v: "0.0625", t: "1/16" },
+];
+type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+const resizeHandles: Array<{
+  id: ResizeHandle;
+  x: -1 | 0 | 1;
+  y: -1 | 0 | 1;
+  cursor: string;
+}> = [
+  { id: "nw", x: -1, y: -1, cursor: "nwse-resize" },
+  { id: "n", x: 0, y: -1, cursor: "ns-resize" },
+  { id: "ne", x: 1, y: -1, cursor: "nesw-resize" },
+  { id: "e", x: 1, y: 0, cursor: "ew-resize" },
+  { id: "se", x: 1, y: 1, cursor: "nwse-resize" },
+  { id: "s", x: 0, y: 1, cursor: "ns-resize" },
+  { id: "sw", x: -1, y: 1, cursor: "nesw-resize" },
+  { id: "w", x: -1, y: 0, cursor: "ew-resize" },
+];
+const itemCenter = (item: TimelineItem, width: number, height: number) => {
+  const x = item.transform.position.x,
+    y = item.transform.position.y;
+  return { x: x || width / 2, y: y || height / 2 };
+};
+const itemBounds = (
+  size: { width: number; height: number },
+  scale: { x: number; y: number },
+  rotation: number,
+) => {
+  const angle = (rotation * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  const width = size.width * Math.abs(scale.x);
+  const height = size.height * Math.abs(scale.y);
+  return {
+    width: width * cos + height * sin,
+    height: width * sin + height * cos,
+  };
+};
+
+export default function Player() {
+  const store = useEditorStore();
+  const sequence = useEditorSelector(selectActiveSequence);
+  const focused = useEditorSelector(selectFocusedItem);
+  const projectAssets = useEditorSelector((state) => state.project?.assets);
+  const session = useEditorSelector((s) => s.session);
+  const background = useEditorSelector(
+    (s) => s.project?.settings.background ?? "#000000",
+  );
+  const {
+    assets,
+    previewAssetId,
+    playerTab,
+    setPlayerTab,
+    registerCanvas,
+    registerFrameRenderer,
+    exporting,
+  } = useMediaWorkflow();
+  const canvas = React.useRef<HTMLCanvasElement>(null);
+  const stage = React.useRef<HTMLDivElement>(null);
+  const [canvasBounds, setCanvasBounds] = React.useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const isAudioOnly = React.useCallback(
+    (item: TimelineItem) => {
+      if (item.kind !== "clip" || !item.assetId) return false;
+      const asset = projectAssets?.find((candidate) => candidate.id === item.assetId);
+      return (
+        (asset?.kind === "media" && asset.mediaKind === "audio") ||
+        assets.get(item.assetId)?.file.type.startsWith("audio/") === true
+      );
+    },
+    [assets, projectAssets],
+  );
+  const media = React.useRef(new Map<string, HTMLImageElement>());
+  const audio = React.useRef(new Map<string, HTMLAudioElement>());
+  const [, invalidateFrame] = React.useReducer((value: number) => value + 1, 0);
+  const raf = React.useRef(0);
+  const previewAsset = previewAssetId ? assets.get(previewAssetId) : undefined;
+  const duration = Math.max(
+    0,
+    ...(sequence?.tracks.flatMap((t) =>
+      t.items.map(
+        (i) => timeToSeconds(i.range.start) + timeToSeconds(i.range.duration),
+      ),
+    ) ?? [0]),
+  );
+  const playhead = timeToSeconds(session.playhead);
+  const togglePlayback = React.useCallback(() => {
+    const current = store.getState().session;
+    if (!current.playing && timeToSeconds(current.playhead) >= duration)
+      store.updateSession({ playhead: secondsToTime(0), playing: true });
+    else store.updateSession({ playing: !current.playing });
+  }, [duration, store]);
+  React.useEffect(() => {
+    const activeIds = new Set<string>();
+    if (session.playing && sequence) {
+      for (const track of sequence.tracks)
+        for (const item of track.items) {
+          if (!item.assetId || !item.enabled || !activeAt(item, playhead)) continue;
+          const runtime = assets.get(item.assetId);
+          if (
+            !runtime ||
+            (!runtime.file.type.startsWith("audio/") &&
+              !runtime.file.type.startsWith("video/"))
+          )
+            continue;
+          activeIds.add(item.id);
+          let element = audio.current.get(item.id);
+          if (!element) {
+            element = new Audio(runtime.url);
+            element.preload = "auto";
+            audio.current.set(item.id, element);
+          }
+          const sourceOffset =
+            timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
+            (playhead - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
+          if (Math.abs(element.currentTime - sourceOffset) > 0.2)
+            element.currentTime = Math.max(0, sourceOffset);
+          element.volume = Math.max(0, Math.min(1, item.audio?.volume ?? 1));
+          element.muted = track.muted || (item.audio?.muted ?? false);
+          element.playbackRate = Math.max(0.05, Math.min(16, item.playbackRate ?? 1));
+          if (element.paused) void element.play().catch(() => undefined);
+        }
+    }
+    audio.current.forEach((element, id) => {
+      if (!activeIds.has(id)) {
+        element.pause();
+        audio.current.delete(id);
+      }
+    });
+  }, [assets, playhead, sequence, session.playing]);
+  React.useEffect(
+    () => () => {
+      audio.current.forEach((element) => element.pause());
+      audio.current.clear();
+    },
+    [],
+  );
+  React.useLayoutEffect(() => {
+    const stageElement = stage.current;
+    const canvasElement = canvas.current;
+    if (!stageElement || !canvasElement) return;
+
+    const updateCanvasBounds = () => {
+      const stageRect = stageElement.getBoundingClientRect();
+      const canvasRect = canvasElement.getBoundingClientRect();
+      setCanvasBounds({
+        left: canvasRect.left - stageRect.left,
+        top: canvasRect.top - stageRect.top,
+        width: canvasRect.width,
+        height: canvasRect.height,
+      });
+    };
+
+    updateCanvasBounds();
+    const observer = new ResizeObserver(updateCanvasBounds);
+    observer.observe(stageElement);
+    observer.observe(canvasElement);
+    return () => observer.disconnect();
+  }, []);
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
+      )
+        return;
+      const fps = sequence
+        ? sequence.frameRate.numerator / sequence.frameRate.denominator
+        : 25;
+      if (matchesShortcut(event, "playback.toggle")) {
+        event.preventDefault();
+        togglePlayback();
+      } else if (
+        matchesShortcut(event, "playback.seekBack") ||
+        matchesShortcut(event, "playback.seekForward") ||
+        matchesShortcut(event, "playback.seekBackFine") ||
+        matchesShortcut(event, "playback.seekForwardFine")
+      ) {
+        event.preventDefault();
+        const backwards =
+          matchesShortcut(event, "playback.seekBack") ||
+          matchesShortcut(event, "playback.seekBackFine");
+        const fine =
+          matchesShortcut(event, "playback.seekBackFine") ||
+          matchesShortcut(event, "playback.seekForwardFine");
+        const delta = (fine ? 5 : 10) * (backwards ? -1 : 1);
+        store.updateSession({
+          playing: false,
+          playhead: secondsToTime(
+            Math.max(
+              0,
+              Math.min(
+                duration,
+                timeToSeconds(store.getState().session.playhead) + delta,
+              ),
+            ),
+          ),
+        });
+      } else if (
+        matchesShortcut(event, "playback.previousFrame") ||
+        matchesShortcut(event, "playback.nextFrame")
+      ) {
+        event.preventDefault();
+        const delta = (matchesShortcut(event, "playback.previousFrame") ? -1 : 1) / fps;
+        store.updateSession({
+          playing: false,
+          playhead: secondsToTime(
+            Math.max(
+              0,
+              Math.min(
+                duration,
+                timeToSeconds(store.getState().session.playhead) + delta,
+              ),
+            ),
+          ),
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [duration, sequence, store, togglePlayback]);
+  const playbackResolution = exporting ? 1 : session.playbackResolution;
+  const prepareFrame = React.useCallback(
+    async (time: number) => {
+      if (!sequence) return;
+      const requests = sequence.tracks.flatMap((track) =>
+        track.items.flatMap((item) => {
+          if (!item.enabled || !activeAt(item, time) || !item.assetId) return [];
+          const source = assets.get(item.assetId)?.frameSource;
+          if (!source) return [];
+          const sourceTime =
+            timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
+            (time - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
+          return [source.requestFrame(sourceTime, 1)];
+        }),
+      );
+      await Promise.all(requests);
+      store.updateSession({ playhead: secondsToTime(time), playing: false });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    },
+    [assets, sequence, store],
+  );
+  React.useEffect(() => {
+    registerCanvas(canvas.current);
+    registerFrameRenderer(prepareFrame);
+    return () => {
+      registerCanvas(null);
+      registerFrameRenderer(null);
+    };
+  }, [prepareFrame, registerCanvas, registerFrameRenderer]);
+  const itemSize = React.useCallback(
+    (item: TimelineItem) => {
+      const asset = item.assetId ? assets.get(item.assetId) : undefined;
+      const shapeData = item.shape?.data as
+        | { width?: number; height?: number }
+        | undefined;
+      const drawingPoints = item.drawing?.points ?? [];
+      const drawingWidth = drawingPoints.length
+        ? Math.max(...drawingPoints.map((point) => point.x)) -
+          Math.min(...drawingPoints.map((point) => point.x))
+        : 0;
+      const drawingHeight = drawingPoints.length
+        ? Math.max(...drawingPoints.map((point) => point.y)) -
+          Math.min(...drawingPoints.map((point) => point.y))
+        : 0;
+      return {
+        width:
+          item.kind === "text"
+            ? Math.max(
+                180,
+                (item.text?.content.length ?? 1) *
+                  (item.text?.style.fontSize ?? 50) *
+                  0.6,
+              )
+            : item.kind === "shape"
+              ? (shapeData?.width ?? 340)
+              : item.kind === "drawing"
+                ? Math.max(20, drawingWidth)
+                : asset?.width || 400,
+        height:
+          item.kind === "text"
+            ? (item.text?.style.fontSize ?? 80) * 1.3
+            : item.kind === "shape"
+              ? (shapeData?.height ?? 340)
+              : item.kind === "drawing"
+                ? Math.max(20, drawingHeight)
+                : asset?.height || 225,
+      };
+    },
+    [assets],
+  );
+  const ensureMedia = React.useCallback(
+    (assetId: string) => {
+      const runtime = assets.get(assetId);
+      if (!runtime) return;
+      let element = media.current.get(assetId);
+      if (!element) {
+        if (runtime.file.type.startsWith("image/")) {
+          const image = new Image();
+          image.src = runtime.url;
+          element = image;
+        }
+        if (element) media.current.set(assetId, element);
+      }
+      return element;
+    },
+    [assets],
+  );
+  const draw = React.useCallback(() => {
+    const target = canvas.current;
+    if (!target || !sequence) return;
+    const ctx = target.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, target.width, target.height);
+    const tracks = [...sequence.tracks]
+      .sort((a, b) => b.order - a.order)
+      .filter((t) => t.visible && t.kind !== "audio");
+    for (const track of tracks)
+      for (const item of track.items) {
+        if (!item.enabled || !activeAt(item, playhead)) continue;
+        ctx.save();
+        ctx.globalAlpha = item.opacity;
+        ctx.globalCompositeOperation = item.blendMode as GlobalCompositeOperation;
+        const { x, y } = itemCenter(item, target.width, target.height);
+        ctx.translate(x, y);
+        ctx.rotate((item.transform.rotation * Math.PI) / 180);
+        ctx.scale(item.transform.scale.x, item.transform.scale.y);
+        if (item.kind === "text" && item.text) {
+          ctx.fillStyle = item.text.style.color;
+          ctx.font = `${item.text.style.fontWeight} ${item.text.style.fontSize}px ${item.text.style.fontFamily}`;
+          ctx.textAlign = item.text.style.align;
+          ctx.textBaseline = "middle";
+          ctx.fillText(item.text.content, 0, 0);
+        } else if (item.kind === "shape" && item.shape) {
+          const data = item.shape.data as {
+            width?: number;
+            height?: number;
+            fill?: string;
+            stroke?: string;
+            strokeWidth?: number;
+            sides?: number;
+            arrowEnd?: boolean;
+          };
+          const width = data.width ?? 340,
+            height = data.height ?? 340;
+          ctx.beginPath();
+          if (item.shape.kind === "ellipse")
+            ctx.ellipse(0, 0, width / 2, height / 2, 0, 0, Math.PI * 2);
+          else if (item.shape.kind === "polygon") {
+            const sides = Math.max(3, Math.round(data.sides ?? 5));
+            for (let index = 0; index < sides; index += 1) {
+              const angle = -Math.PI / 2 + (index * Math.PI * 2) / sides;
+              const point = {
+                x: (Math.cos(angle) * width) / 2,
+                y: (Math.sin(angle) * height) / 2,
+              };
+              if (index === 0) ctx.moveTo(point.x, point.y);
+              else ctx.lineTo(point.x, point.y);
+            }
+            ctx.closePath();
+          } else if (item.shape.kind === "line") {
+            const startX = -width / 2,
+              endX = width / 2;
+            ctx.moveTo(startX, 0);
+            ctx.lineTo(endX, 0);
+            if (data.arrowEnd) {
+              const headLength = Math.min(width * 0.25, Math.max(24, height * 0.35));
+              const headHeight = Math.min(height / 2, headLength * 0.65);
+              ctx.moveTo(endX - headLength, -headHeight);
+              ctx.lineTo(endX, 0);
+              ctx.lineTo(endX - headLength, headHeight);
+            }
+          } else ctx.rect(-width / 2, -height / 2, width, height);
+          if (item.shape.kind !== "line") {
+            ctx.fillStyle = data.fill ?? "#ffffff";
+            ctx.fill();
+          }
+          if (item.shape.kind === "line" || (data.strokeWidth ?? 0) > 0) {
+            ctx.strokeStyle = data.stroke ?? "#000000";
+            ctx.lineWidth = data.strokeWidth ?? 0;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.stroke();
+          }
+        } else if (item.kind === "drawing" && item.drawing?.points.length) {
+          ctx.beginPath();
+          item.drawing.points.forEach((point, index) => {
+            if (index === 0) ctx.moveTo(point.x, point.y);
+            else ctx.lineTo(point.x, point.y);
+          });
+          if (item.drawing.closed) ctx.closePath();
+          ctx.strokeStyle = item.drawing.color ?? "#ffffff";
+          ctx.lineWidth = item.drawing.width ?? 8;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.stroke();
+        } else if (item.assetId) {
+          const runtime = assets.get(item.assetId);
+          const sourceTime =
+            timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
+            (playhead - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
+          if (runtime?.frameSource) {
+            const source = runtime.frameSource.frameAt(sourceTime, playbackResolution);
+            if (!runtime.frameSource.isFrameReady(sourceTime, playbackResolution)) {
+              if (session.playing) {
+                runtime.frameSource.prefetch(
+                  sourceTime,
+                  playbackResolution,
+                  invalidateFrame,
+                );
+              } else {
+                void runtime.frameSource
+                  .requestFrame(sourceTime, playbackResolution)
+                  .then(() => invalidateFrame())
+                  .catch(() => undefined);
+              }
+            }
+            if (source) {
+              const crop = item.masks.find((mask) => mask.id === "crop")?.data as
+                | { left?: number; top?: number; right?: number; bottom?: number }
+                | undefined;
+              const sx = (source.width * (crop?.left ?? 0)) / 100,
+                sy = (source.height * (crop?.top ?? 0)) / 100,
+                sw =
+                  source.width * (1 - ((crop?.left ?? 0) + (crop?.right ?? 0)) / 100),
+                sh =
+                  source.height * (1 - ((crop?.top ?? 0) + (crop?.bottom ?? 0)) / 100),
+                destinationWidth =
+                  runtime.width * (1 - ((crop?.left ?? 0) + (crop?.right ?? 0)) / 100),
+                destinationHeight =
+                  runtime.height * (1 - ((crop?.top ?? 0) + (crop?.bottom ?? 0)) / 100);
+              ctx.drawImage(
+                source,
+                sx,
+                sy,
+                Math.max(1, sw),
+                Math.max(1, sh),
+                -destinationWidth / 2,
+                -destinationHeight / 2,
+                Math.max(1, destinationWidth),
+                Math.max(1, destinationHeight),
+              );
+            }
+          } else {
+            const source = ensureMedia(item.assetId);
+            if (source?.complete) {
+              const crop = item.masks.find((mask) => mask.id === "crop")?.data as
+                | { left?: number; top?: number; right?: number; bottom?: number }
+                | undefined;
+              const sx = (source.naturalWidth * (crop?.left ?? 0)) / 100,
+                sy = (source.naturalHeight * (crop?.top ?? 0)) / 100,
+                sw =
+                  source.naturalWidth *
+                  (1 - ((crop?.left ?? 0) + (crop?.right ?? 0)) / 100),
+                sh =
+                  source.naturalHeight *
+                  (1 - ((crop?.top ?? 0) + (crop?.bottom ?? 0)) / 100);
+              ctx.drawImage(
+                source,
+                sx,
+                sy,
+                Math.max(1, sw),
+                Math.max(1, sh),
+                -sw / 2,
+                -sh / 2,
+                Math.max(1, sw),
+                Math.max(1, sh),
+              );
+            }
+          }
+        }
+        ctx.restore();
+      }
+  }, [
+    assets,
+    background,
+    ensureMedia,
+    playbackResolution,
+    playhead,
+    sequence,
+    session.playing,
+  ]);
+  React.useEffect(() => {
+    draw();
+  }, [draw]);
+  React.useEffect(() => {
+    if (!session.playing) {
+      cancelAnimationFrame(raf.current);
+      return;
+    }
+    const startedAt = performance.now();
+    const startPlayhead = timeToSeconds(store.getState().session.playhead);
+    const frameRate = sequence
+      ? sequence.frameRate.numerator / sequence.frameRate.denominator
+      : 25;
+    let displayedFrame = Math.floor(startPlayhead * frameRate);
+    const tick = (now: number) => {
+      const elapsedPlayhead = startPlayhead + (now - startedAt) / 1000;
+      if (duration <= 0) {
+        store.updateSession({ playing: false, playhead: secondsToTime(0) });
+        return;
+      }
+      if (elapsedPlayhead >= duration && !session.loopPlayback) {
+        store.updateSession({ playing: false, playhead: secondsToTime(duration) });
+        return;
+      }
+      const next = session.loopPlayback ? elapsedPlayhead % duration : elapsedPlayhead;
+      const frame = Math.floor(next * frameRate);
+      if (frame !== displayedFrame) {
+        displayedFrame = frame;
+        store.updateSession({ playhead: secondsToTime(frame / frameRate) });
+      }
+      raf.current = requestAnimationFrame(tick);
+    };
+    raf.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf.current);
+  }, [duration, sequence, session.loopPlayback, session.playing, store]);
+  const gesture = React.useRef<{
+    itemId: ItemId;
+    sequenceId: SequenceId;
+    trackId: TrackId;
+    sequenceSize: { width: number; height: number };
+    x: number;
+    y: number;
+    position: { x: number; y: number };
+    scale: { x: number; y: number };
+    size: { width: number; height: number };
+    rotation: number;
+    transform: Transform2D;
+    handle: ResizeHandle | null;
+  } | null>(null);
+  const resizeHandleAt = (clientX: number, clientY: number) => {
+    if (!focused || isAudioOnly(focused) || !canvas.current || !sequence) return null;
+    const rect = canvas.current.getBoundingClientRect();
+    const x = ((clientX - rect.left) * sequence.width) / rect.width,
+      y = ((clientY - rect.top) * sequence.height) / rect.height,
+      px = focused.transform.position.x || sequence.width / 2,
+      py = focused.transform.position.y || sequence.height / 2,
+      { width, height } = itemSize(focused),
+      angle = (focused.transform.rotation * Math.PI) / 180,
+      cos = Math.cos(angle),
+      sin = Math.sin(angle),
+      radius = (12 * sequence.width) / rect.width;
+    for (const handle of resizeHandles) {
+      const localX = (handle.x * width * focused.transform.scale.x) / 2,
+        localY = (handle.y * height * focused.transform.scale.y) / 2,
+        handleX = px + localX * cos - localY * sin,
+        handleY = py + localX * sin + localY * cos;
+      if (Math.hypot(x - handleX, y - handleY) <= radius) return handle;
+    }
+    return null;
+  };
+  const itemAt = (clientX: number, clientY: number) => {
+    if (!canvas.current || !sequence) return null;
+    const rect = canvas.current.getBoundingClientRect();
+    const x = ((clientX - rect.left) * sequence.width) / rect.width;
+    const y = ((clientY - rect.top) * sequence.height) / rect.height;
+    const tracks = [...sequence.tracks]
+      .sort((a, b) => a.order - b.order)
+      .filter((track) => track.visible && track.kind !== "audio");
+
+    for (const track of tracks) {
+      for (let index = track.items.length - 1; index >= 0; index -= 1) {
+        const item = track.items[index];
+        if (!item || !item.enabled || isAudioOnly(item) || !activeAt(item, playhead))
+          continue;
+        const center = itemCenter(item, sequence.width, sequence.height);
+        const angle = (-item.transform.rotation * Math.PI) / 180;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const dx = x - center.x;
+        const dy = y - center.y;
+        const localX = dx * cos - dy * sin;
+        const localY = dx * sin + dy * cos;
+        const size = itemSize(item);
+        if (
+          Math.abs(localX) <= (size.width * Math.abs(item.transform.scale.x)) / 2 &&
+          Math.abs(localY) <= (size.height * Math.abs(item.transform.scale.y)) / 2
+        )
+          return item;
+      }
+    }
+    return null;
+  };
+  const focusItemAt = (clientX: number, clientY: number) => {
+    const item = itemAt(clientX, clientY);
+    store.updateSession({
+      selectedItemIds: item ? [item.id] : [],
+      focusedItemId: item?.id ?? null,
+    });
+    return item;
+  };
+  const beginGesture = (
+    clientX: number,
+    clientY: number,
+    forcedHandle: ResizeHandle | null,
+  ) => {
+    const state = store.getState();
+    const currentSequence = selectActiveSequence(state);
+    const currentItem = selectFocusedItem(state);
+    if (!currentItem || isAudioOnly(currentItem) || !canvas.current || !currentSequence)
+      return;
+    const track = currentSequence.tracks.find((candidate) =>
+      candidate.items.some((item) => item.id === currentItem.id),
+    );
+    if (!track) return;
+    const rect = canvas.current.getBoundingClientRect();
+    const cx = ((clientX - rect.left) * currentSequence.width) / rect.width,
+      cy = ((clientY - rect.top) * currentSequence.height) / rect.height;
+    const { x: px, y: py } = itemCenter(
+      currentItem,
+      currentSequence.width,
+      currentSequence.height,
+    );
+    gesture.current = {
+      itemId: currentItem.id,
+      sequenceId: currentSequence.id,
+      trackId: track.id,
+      sequenceSize: {
+        width: currentSequence.width,
+        height: currentSequence.height,
+      },
+      x: cx,
+      y: cy,
+      position: { x: px, y: py },
+      scale: { ...currentItem.transform.scale },
+      size: itemSize(currentItem),
+      rotation: currentItem.transform.rotation,
+      transform: currentItem.transform,
+      handle: forcedHandle ?? resizeHandleAt(clientX, clientY)?.id ?? null,
+    };
+    return true;
+  };
+  const mouseDown = (
+    event: React.MouseEvent<HTMLElement>,
+    forcedHandle: ResizeHandle | null,
+  ) => {
+    if (store.getState().session.activeTool === "pen") return;
+    if (!forcedHandle && !focusItemAt(event.clientX, event.clientY)) return;
+    if (!beginGesture(event.clientX, event.clientY, forcedHandle)) return;
+    event.preventDefault();
+    const move = (moveEvent: MouseEvent) =>
+      applyGesture(
+        moveEvent.clientX,
+        moveEvent.clientY,
+        moveEvent.shiftKey,
+        moveEvent.altKey,
+      );
+    const end = () => {
+      gesture.current = null;
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", end);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", end, { once: true });
+  };
+  const pointerDown = (
+    event: React.PointerEvent<HTMLElement>,
+    forcedHandle: ResizeHandle | null,
+  ) => {
+    if (event.pointerType === "mouse") return;
+    if (!forcedHandle && !focusItemAt(event.clientX, event.clientY)) return;
+    if (!beginGesture(event.clientX, event.clientY, forcedHandle)) return;
+    event.preventDefault();
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId === event.pointerId)
+        applyGesture(
+          moveEvent.clientX,
+          moveEvent.clientY,
+          moveEvent.shiftKey,
+          moveEvent.altKey,
+        );
+    };
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== event.pointerId) return;
+      gesture.current = null;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+  const beginDrawing = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (store.getState().session.activeTool !== "pen" || !canvas.current || !sequence)
+      return false;
+    const track = sequence.tracks.find((candidate) => candidate.kind !== "audio");
+    if (!track) return false;
+    event.preventDefault();
+    const rect = canvas.current.getBoundingClientRect();
+    const origin = {
+      x: ((event.clientX - rect.left) * sequence.width) / rect.width,
+      y: ((event.clientY - rect.top) * sequence.height) / rect.height,
+    };
+    const itemId = createId("ItemId");
+    let points = [{ x: 0, y: 0, pressure: event.pressure || 0.5 }];
+    const item: TimelineItem = {
+      id: itemId,
+      kind: "drawing",
+      name: "Drawing",
+      range: { start: store.getState().session.playhead, duration: secondsToTime(5) },
+      enabled: true,
+      transform: { ...defaultTransform(), position: origin },
+      opacity: 1,
+      blendMode: "source-over",
+      effects: [],
+      masks: [],
+      drawing: { points, closed: false, color: "#ffffff", width: 8 },
+    };
+    store.dispatch({
+      type: "item/add",
+      sequenceId: sequence.id,
+      trackId: track.id,
+      item,
+    });
+    store.updateSession({ selectedItemIds: [itemId], focusedItemId: itemId });
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== event.pointerId || !canvas.current) return;
+      const bounds = canvas.current.getBoundingClientRect();
+      points = [
+        ...points,
+        {
+          x:
+            ((moveEvent.clientX - bounds.left) * sequence.width) / bounds.width -
+            origin.x,
+          y:
+            ((moveEvent.clientY - bounds.top) * sequence.height) / bounds.height -
+            origin.y,
+          pressure: moveEvent.pressure || 0.5,
+        },
+      ];
+      store.dispatch(
+        {
+          type: "item/update",
+          sequenceId: sequence.id,
+          trackId: track.id,
+          itemId,
+          patch: { drawing: { ...item.drawing!, points } },
+        },
+        { mergeKey: `draw:${itemId}` },
+      );
+    };
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== event.pointerId) return;
+      const minX = Math.min(...points.map((point) => point.x)),
+        maxX = Math.max(...points.map((point) => point.x));
+      const minY = Math.min(...points.map((point) => point.y)),
+        maxY = Math.max(...points.map((point) => point.y));
+      const offset = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+      const normalized = points.map((point) => ({
+        ...point,
+        x: point.x - offset.x,
+        y: point.y - offset.y,
+      }));
+      store.dispatch(
+        {
+          type: "item/update",
+          sequenceId: sequence.id,
+          trackId: track.id,
+          itemId,
+          patch: {
+            transform: {
+              ...item.transform,
+              position: { x: origin.x + offset.x, y: origin.y + offset.y },
+            },
+            drawing: { ...item.drawing!, points: normalized },
+          },
+        },
+        { mergeKey: `draw:${itemId}` },
+      );
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    return true;
+  };
+  const applyGesture = (
+    clientX: number,
+    clientY: number,
+    freeAspect = false,
+    fromCenter = false,
+  ) => {
+    if (!gesture.current) return;
+    if (!canvas.current) return;
+    const rect = canvas.current.getBoundingClientRect();
+    const g = gesture.current,
+      x = ((clientX - rect.left) * g.sequenceSize.width) / rect.width,
+      y = ((clientY - rect.top) * g.sequenceSize.height) / rect.height;
+    let transform = {
+      ...g.transform,
+      position: { x: g.position.x + x - g.x, y: g.position.y + y - g.y },
+    };
+    if (!g.handle && store.getState().session.snapping) {
+      const state = store.getState();
+      const currentSequence = selectActiveSequence(state);
+      if (currentSequence) {
+        const verticalGuides = [0, currentSequence.width / 2, currentSequence.width];
+        const horizontalGuides = [
+          0,
+          currentSequence.height / 2,
+          currentSequence.height,
+        ];
+        const currentPlayhead = timeToSeconds(state.session.playhead);
+        for (const track of currentSequence.tracks) {
+          if (!track.visible || track.kind === "audio") continue;
+          for (const item of track.items) {
+            if (
+              item.id === g.itemId ||
+              !item.enabled ||
+              !activeAt(item, currentPlayhead)
+            )
+              continue;
+            const center = itemCenter(
+              item,
+              currentSequence.width,
+              currentSequence.height,
+            );
+            const bounds = itemBounds(
+              itemSize(item),
+              item.transform.scale,
+              item.transform.rotation,
+            );
+            verticalGuides.push(
+              center.x - bounds.width / 2,
+              center.x,
+              center.x + bounds.width / 2,
+            );
+            horizontalGuides.push(
+              center.y - bounds.height / 2,
+              center.y,
+              center.y + bounds.height / 2,
+            );
+          }
+        }
+
+        const bounds = itemBounds(g.size, g.scale, g.rotation);
+        const xAnchors = [
+          transform.position.x - bounds.width / 2,
+          transform.position.x,
+          transform.position.x + bounds.width / 2,
+        ];
+        const yAnchors = [
+          transform.position.y - bounds.height / 2,
+          transform.position.y,
+          transform.position.y + bounds.height / 2,
+        ];
+        const thresholdX = (8 * currentSequence.width) / rect.width;
+        const thresholdY = (8 * currentSequence.height) / rect.height;
+        let snapX = 0;
+        let snapY = 0;
+        let closestX = thresholdX;
+        let closestY = thresholdY;
+        for (const anchor of xAnchors)
+          for (const guide of verticalGuides) {
+            const delta = guide - anchor;
+            if (Math.abs(delta) <= closestX) {
+              closestX = Math.abs(delta);
+              snapX = delta;
+            }
+          }
+        for (const anchor of yAnchors)
+          for (const guide of horizontalGuides) {
+            const delta = guide - anchor;
+            if (Math.abs(delta) <= closestY) {
+              closestY = Math.abs(delta);
+              snapY = delta;
+            }
+          }
+        transform = {
+          ...transform,
+          position: {
+            x: transform.position.x + snapX,
+            y: transform.position.y + snapY,
+          },
+        };
+      }
+    }
+    if (g.handle) {
+      const handle = resizeHandles.find((candidate) => candidate.id === g.handle)!;
+      const snapping = store.getState().session.snapping;
+      const thresholdX = (10 * g.sequenceSize.width) / rect.width;
+      const thresholdY = (10 * g.sequenceSize.height) / rect.height;
+      const snapCorner =
+        handle.x !== 0 && handle.y !== 0 && snapping
+          ? [
+              { x: 0, y: 0 },
+              { x: g.sequenceSize.width, y: 0 },
+              { x: g.sequenceSize.width, y: g.sequenceSize.height },
+              { x: 0, y: g.sequenceSize.height },
+            ].find(
+              (corner) =>
+                Math.abs(x - corner.x) <= thresholdX &&
+                Math.abs(y - corner.y) <= thresholdY,
+            )
+          : undefined;
+      const resizeX = snapCorner?.x ?? x;
+      const resizeY = snapCorner?.y ?? y;
+      const angle = (g.rotation * Math.PI) / 180,
+        cos = Math.cos(angle),
+        sin = Math.sin(angle),
+        worldDx = resizeX - g.x,
+        worldDy = resizeY - g.y,
+        localDx = (worldDx * cos + worldDy * sin) * (fromCenter ? 2 : 1),
+        localDy = (-worldDx * sin + worldDy * cos) * (fromCenter ? 2 : 1),
+        oldWidth = g.size.width * g.scale.x,
+        oldHeight = g.size.height * g.scale.y,
+        unconstrainedWidth =
+          handle.x === 0
+            ? oldWidth
+            : Math.max(g.size.width * 0.05, oldWidth + handle.x * localDx),
+        unconstrainedHeight =
+          handle.y === 0
+            ? oldHeight
+            : Math.max(g.size.height * 0.05, oldHeight + handle.y * localDy),
+        widthFactor = unconstrainedWidth / oldWidth,
+        heightFactor = unconstrainedHeight / oldHeight,
+        factor =
+          handle.x === 0
+            ? heightFactor
+            : handle.y === 0
+              ? widthFactor
+              : Math.abs(widthFactor - 1) >= Math.abs(heightFactor - 1)
+                ? widthFactor
+                : heightFactor,
+        newWidth = freeAspect ? unconstrainedWidth : oldWidth * factor,
+        newHeight = freeAspect ? unconstrainedHeight : oldHeight * factor,
+        centerLocalX = handle.x === 0 ? 0 : (handle.x * (newWidth - oldWidth)) / 2,
+        centerLocalY = handle.y === 0 ? 0 : (handle.y * (newHeight - oldHeight)) / 2;
+      transform = {
+        ...g.transform,
+        position: {
+          x: g.position.x + (fromCenter ? 0 : centerLocalX * cos - centerLocalY * sin),
+          y: g.position.y + (fromCenter ? 0 : centerLocalX * sin + centerLocalY * cos),
+        },
+        scale: {
+          x: newWidth / g.size.width,
+          y: newHeight / g.size.height,
+        },
+      };
+      if (snapCorner) {
+        const handleLocalX = (handle.x * newWidth) / 2;
+        const handleLocalY = (handle.y * newHeight) / 2;
+        const handleWorldX =
+          transform.position.x + handleLocalX * cos - handleLocalY * sin;
+        const handleWorldY =
+          transform.position.y + handleLocalX * sin + handleLocalY * cos;
+        transform = {
+          ...transform,
+          position: {
+            x: transform.position.x + snapCorner.x - handleWorldX,
+            y: transform.position.y + snapCorner.y - handleWorldY,
+          },
+        };
+      }
+    }
+    store.dispatch(
+      {
+        type: "item/update",
+        sequenceId: g.sequenceId,
+        trackId: g.trackId,
+        itemId: g.itemId,
+        patch: { transform },
+      },
+      { mergeKey: `canvas:${g.itemId}` },
+    );
+  };
+  return (
+    <Tabs
+      value={playerTab}
+      onValueChange={(value) =>
+        setPlayerTab(value === "preview" ? "preview" : "timeline")
+      }
+      className="h-full w-full"
+    >
+      <TabsList className="shrink-0">
+        <TabsTrigger
+          value="timeline"
+          className="data-active:rounded-t-sm data-active:rounded-b-none data-active:bg-background"
+        >
+          Timeline
+        </TabsTrigger>
+        <TabsTrigger
+          value="preview"
+          className="data-active:rounded-t-sm data-active:rounded-b-none data-active:bg-background"
+        >
+          Preview
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent
+        value="timeline"
+        keepMounted
+        className="min-h-0 rounded-sm rounded-tl-none"
+      >
+        <div className="flex h-full w-full flex-col gap-0.5">
+          <AppPane
+            ref={stage}
+            className="relative min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm rounded-tl-none bg-card p-3"
+          >
+            <canvas
+              ref={canvas}
+              width={sequence?.width ?? 1920}
+              height={sequence?.height ?? 1080}
+              className={`max-h-full max-w-full touch-none ${session.activeTool === "pen" ? "cursor-crosshair" : ""}`}
+              onMouseDown={(event) => mouseDown(event, null)}
+              onPointerDown={(event) => {
+                if (!beginDrawing(event)) pointerDown(event, null);
+              }}
+            />
+            {focused &&
+              !isAudioOnly(focused) &&
+              sequence &&
+              canvasBounds &&
+              session.activeTool !== "pen" &&
+              activeAt(focused, playhead) &&
+              (() => {
+                const { width, height } = itemSize(focused);
+                const x = focused.transform.position.x || sequence.width / 2;
+                const y = focused.transform.position.y || sequence.height / 2;
+                return (
+                  <div
+                    className="absolute z-20 touch-none cursor-move border border-primary"
+                    style={{
+                      left:
+                        canvasBounds.left + (x / sequence.width) * canvasBounds.width,
+                      top:
+                        canvasBounds.top + (y / sequence.height) * canvasBounds.height,
+                      width:
+                        ((width * focused.transform.scale.x) / sequence.width) *
+                        canvasBounds.width,
+                      height:
+                        ((height * focused.transform.scale.y) / sequence.height) *
+                        canvasBounds.height,
+                      transform: `translate(-50%, -50%) rotate(${focused.transform.rotation}deg)`,
+                    }}
+                    onMouseDown={(event) => mouseDown(event, null)}
+                    onPointerDown={(event) => pointerDown(event, null)}
+                  >
+                    {resizeHandles.map((handle) => (
+                      <button
+                        key={handle.id}
+                        type="button"
+                        aria-label={`Resize ${handle.id}`}
+                        className="absolute z-30 size-3 -translate-x-1/2 -translate-y-1/2 border border-primary bg-white"
+                        style={{
+                          left: `${(handle.x + 1) * 50}%`,
+                          top: `${(handle.y + 1) * 50}%`,
+                          cursor: handle.cursor,
+                        }}
+                        onMouseDown={(event) => {
+                          event.stopPropagation();
+                          mouseDown(event, handle.id);
+                        }}
+                        onPointerDown={(event) => {
+                          event.stopPropagation();
+                          pointerDown(event, handle.id);
+                        }}
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
+          </AppPane>
+          <AppPane className="z-20 flex h-11 w-full flex-row items-center justify-between gap-3 px-3 py-1">
+            <p className="w-full font-mono text-[11px] text-primary">
+              {format(playhead)}
+            </p>
+            <div className="flex w-full flex-1 items-center justify-center gap-1">
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => store.updateSession({ playhead: secondsToTime(0) })}
+              >
+                <SkipBackIcon />
+              </Button>
+              <Button size="icon-sm" variant="secondary" onClick={togglePlayback}>
+                {session.playing ? <PauseIcon /> : <PlayIcon />}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() =>
+                  store.updateSession({ playhead: secondsToTime(duration) })
+                }
+              >
+                <SkipForwardIcon />
+              </Button>
+            </div>
+            <div className="flex w-full items-center justify-end gap-2">
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {format(duration)}
+              </span>
+              <Select
+                value={String(session.playbackResolution)}
+                onValueChange={(value) => {
+                  if (value) store.updateSession({ playbackResolution: Number(value) });
+                }}
+              >
+                <SelectTrigger size="sm" className="w-[70px]">
+                  <SelectValue>
+                    {(value) =>
+                      playbackResolutionOptions.find((option) => option.v === value)
+                        ?.t ?? String(value)
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {playbackResolutionOptions.map((option) => (
+                    <SelectItem key={option.v} value={option.v}>
+                      {option.t}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </AppPane>
+        </div>
+      </TabsContent>
+      <TabsContent
+        value="preview"
+        className="min-h-0 overflow-hidden rounded-sm bg-black"
+      >
+        <div className="flex h-full w-full items-center justify-center overflow-hidden bg-black">
+          {previewAsset ? (
+            previewAsset.file.type.startsWith("video/") ? (
+              <video
+                key={previewAssetId}
+                src={previewAsset.url}
+                controls
+                autoPlay
+                width={previewAsset.width}
+                height={previewAsset.height}
+                className="max-h-full max-w-full object-contain"
+                style={{
+                  aspectRatio: `${previewAsset.width} / ${previewAsset.height}`,
+                }}
+              />
+            ) : previewAsset.file.type.startsWith("audio/") ? (
+              <audio key={previewAssetId} src={previewAsset.url} controls autoPlay />
+            ) : (
+              // Blob URLs are local runtime media and cannot use next/image.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                key={previewAssetId}
+                src={previewAsset.url}
+                alt={previewAsset.file.name}
+                width={previewAsset.width}
+                height={previewAsset.height}
+                className="max-h-full max-w-full object-contain"
+                style={{
+                  aspectRatio: `${previewAsset.width} / ${previewAsset.height}`,
+                }}
+              />
+            )
+          ) : null}
+        </div>
+      </TabsContent>
+    </Tabs>
+  );
+}
