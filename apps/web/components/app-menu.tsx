@@ -160,9 +160,10 @@ export default function AppMenu({
     [sequence, selectedItemIds],
   );
   const canSeparateAudio = (() => {
-    if (selected.length !== 1 || !selected[0]?.assetId) return false;
     const item = selected[0];
-    const asset = project?.assets.find((candidate) => candidate.id === item.assetId);
+    const assetId = item?.assetId;
+    if (selected.length !== 1 || !item || !assetId) return false;
+    const asset = project?.assets.find((candidate) => candidate.id === assetId);
     const sourceTrack = sequence?.tracks.find((track) =>
       track.items.some((candidate) => candidate.id === item.id),
     );
@@ -170,7 +171,7 @@ export default function AppMenu({
       sourceTrack?.kind !== "audio" &&
       asset?.kind === "media" &&
       asset.mediaKind === "video" &&
-      Boolean(assets.get(item.assetId)?.waveform)
+      Boolean(assets.get(assetId)?.waveform)
     );
   })();
   const reportMediaError = (fallback: string) => (error: unknown) =>

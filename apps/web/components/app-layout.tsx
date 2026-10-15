@@ -109,13 +109,6 @@ const AppLayoutWorkspace = () => {
   }, [setLayout]);
 
   React.useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (!store.getState().project) setOverlay("new");
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [store]);
-
-  React.useEffect(() => {
     if (hasLoadedLayout) {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
     }

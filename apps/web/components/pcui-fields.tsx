@@ -57,37 +57,83 @@ export const PcNumber = ({ value, onChange, min, max, step = 1 }: PcNumberProps)
     if (event.button !== 0) return;
     event.preventDefault();
     const pointerId = event.pointerId;
-    const startX = event.clientX;
-    const startValue = Number.isFinite(value) ? value : 0;
+    const target = event.currentTarget;
+    let current = Number.isFinite(value) ? value : 0;
+    let lastClientX = event.clientX;
     const precision = stepPrecision(step);
-    const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
+
+    const canPointerLock =
+      event.pointerType === "mouse" && typeof target.requestPointerLock === "function";
+    if (canPointerLock) {
+      const request = target.requestPointerLock as (
+        options?: PointerLockOptions,
+      ) => Promise<void> | void;
+      try {
+        const result = request.call(target, { unadjustedMovement: true });
+        if (result && typeof result.catch === "function") {
+          void result.catch(() => {
+            try {
+              target.requestPointerLock();
+            } catch {
+              /* pointer lock unavailable */
+            }
+          });
+        }
+      } catch {
+        try {
+          target.requestPointerLock();
+        } catch {
+          /* pointer lock unavailable */
+        }
+      }
+    }
+
+    const applyDelta = (deltaX: number, speed: number) => {
+      if (!deltaX) return;
+      current = clampNumber(
+        Number((current + deltaX * step * speed).toFixed(precision)),
+        min,
+        max,
+      );
+      editing.current = false;
+      setDraft(String(current));
+      onChange(current);
+    };
 
     const move = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return;
       const speed = moveEvent.shiftKey ? 10 : moveEvent.altKey ? 0.1 : 1;
-      const raw = startValue + (moveEvent.clientX - startX) * step * speed;
-      const next = clampNumber(Number(raw.toFixed(precision)), min, max);
-      editing.current = false;
-      setDraft(String(next));
-      onChange(next);
+      if (document.pointerLockElement === target) {
+        applyDelta(moveEvent.movementX, speed);
+        return;
+      }
+      const deltaX = moveEvent.clientX - lastClientX;
+      lastClientX = moveEvent.clientX;
+      applyDelta(deltaX, speed);
     };
     const stop = (endEvent?: PointerEvent) => {
       if (endEvent && endEvent.pointerId !== pointerId) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
-      document.body.style.cursor = previousCursor;
+      document.removeEventListener("pointerlockchange", onPointerLockChange);
+      if (document.pointerLockElement === target) document.exitPointerLock();
       document.body.style.userSelect = previousUserSelect;
       stopDragging.current = null;
+    };
+    const onPointerLockChange = () => {
+      if (document.pointerLockElement !== target && stopDragging.current === stop) {
+        stop();
+      }
     };
     stopDragging.current?.();
     stopDragging.current = stop;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
+    document.addEventListener("pointerlockchange", onPointerLockChange);
   };
 
   return (

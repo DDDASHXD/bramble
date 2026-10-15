@@ -207,8 +207,8 @@ const TRACK_COLORS = [
   "#eab308",
   "#22c55e",
 ];
-const trackSwatch = (color: string | undefined, index: number) =>
-  color ?? TRACK_COLORS[index % TRACK_COLORS.length];
+const trackSwatch = (color: string | undefined, index: number): string =>
+  color ?? TRACK_COLORS[index % TRACK_COLORS.length] ?? TRACK_COLORS[0]!;
 const clipFillColor = (hex: string, transition = false) =>
   `color-mix(in srgb, ${hex} calc(var(--timeline-clip-${transition ? "transition-fill" : "fill"}) * 100%), var(--background))`;
 const MARKER_COLORS = [

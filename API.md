@@ -42,7 +42,7 @@ apps/web/components/
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
   panels/properties.tsx        Focused-item editing
-  pcui-fields.tsx              Field layout, number/color controls; text uses shadcn Input
+  pcui-fields.tsx              Field layout, scrubbable number/color controls; text uses shadcn Input
 apps/web/lib/
   video-frame-source.ts        Mediabunny video decoder/cache
   animated-image-frame-source.ts  Animated-image decoder/cache
@@ -77,7 +77,12 @@ chrome in `editor-overlays.tsx` uses `bg-card` with `text-card-foreground` for t
 and close-button hover, so the same dialogs stay readable on light and dark class
 themes. Dialog text fields such as project name and export file name use the shared
 `Input`. The web app
-also uses `@playcanvas/pcui` controls directly. `ThemeProvider` persists the selected
+also uses `@playcanvas/pcui` controls directly. Shared `PcNumber` fields expose a
+left-edge drag handle that scrub-adjusts the value (Shift = 10×, Option/Alt = 0.1×).
+Mouse scrubbing requests Pointer Lock so the cursor disappears and horizontal movement
+can continue past the screen edge; releasing the pointer or exiting lock restores the
+cursor at the handle. Touch and non-lock fallbacks keep absolute client-X deltas.
+`ThemeProvider` persists the selected
 class theme under `bramble:theme:v1`. View > Themes lists 27 class themes behind a
 search field at the top of the submenu: Classic and Classic Light, Blue Dark and Blue
 Light, High Contrast and High Contrast Light, then paired community palettes Catppuccin
@@ -104,6 +109,10 @@ EditorProvider
 `EditorProvider` creates one store. `MediaWorkflowProvider` owns browser-only resources
 that must not enter the project: `File`s, object URLs, decoders, thumbnails, export
 state, the FFmpeg client, the display Canvas, and an exact-frame render callback.
+
+`AppChrome` owns overlay state (`new` / `settings` / `export` / `shortcuts` / `about`).
+On mount, if the store has no project, it opens the new-project overlay (not closable
+until a project exists). The menu and workspace children share that overlay stack.
 
 The workspace renders the menu; browser, player, properties and timeline panes; modal
 overlays; and export progress. `/example` reuses that menu and overlay stack to

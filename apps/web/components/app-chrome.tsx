@@ -35,6 +35,13 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
   const { createProject, exportProject } = useMediaWorkflow();
   const [overlay, setOverlay] = React.useState<OverlayKind>(null);
 
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (!store.getState().project) setOverlay("new");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [store]);
+
   return (
     <div className="flex h-screen min-h-0 flex-col gap-0.5 overflow-hidden">
       <AppMenu openOverlay={setOverlay} />
