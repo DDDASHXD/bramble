@@ -5,6 +5,7 @@ import {
   createId,
   defaultTransform,
   secondsToTime,
+  selectDestinationTrack,
   timeToSeconds,
   validateProject,
   type AssetId,
@@ -13,12 +14,14 @@ import {
   type TrackId,
   type TimelineItem,
   type ProjectCommand,
+  type ItemId,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import { FfmpegClient, fetchBytes, toBlobUrl } from "@/lib/ffmpeg-client";
 import { VideoFrameSource } from "@/lib/video-frame-source";
 import { AnimatedImageFrameSource } from "@/lib/animated-image-frame-source";
 import { analyzeAudioWaveform, type AudioWaveform } from "@/lib/audio-waveform";
+import { clipTransitionFades, commandsForRemovingItems } from "@/lib/transitions";
 import { strFromU8, strToU8, unzip, zip } from "fflate";
 import {
   AlertDialog,
@@ -78,8 +81,8 @@ type Workflow = {
   addTrack(order?: number): TrackId | undefined;
   removeSelected(): void;
   splitSelected(): void;
+  duplicateSelected(itemIds?: ItemId[]): void;
   separateAudio(itemId?: string): Promise<void>;
-  mergeAudioAndVideo(): Promise<void>;
   exportProject(options?: {
     format?: "mp4" | "gif";
     width?: number;
@@ -353,15 +356,13 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       const project = store.getState().project;
       if (!project) return;
       const commands: ProjectCommand[] = project.sequences.flatMap((sequence) =>
-        sequence.tracks.flatMap((track) =>
-          track.items
-            .filter((item) => item.assetId === assetId)
-            .map((item) => ({
-              type: "item/remove" as const,
-              sequenceId: sequence.id,
-              trackId: track.id,
-              itemId: item.id,
-            })),
+        commandsForRemovingItems(
+          sequence,
+          sequence.tracks.flatMap((track) =>
+            track.items
+              .filter((item) => item.assetId === assetId)
+              .map((item) => ({ trackId: track.id, itemId: item.id })),
+          ),
         ),
       );
       commands.push({ type: "asset/remove", assetId });
@@ -604,7 +605,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         ? sequence.tracks.find(
             (track) => track.id === placement.trackId && !track.locked,
           )
-        : [...sequence.tracks].sort((a, b) => a.order - b.order)[0];
+        : selectDestinationTrack(state);
       if (!target) return;
       const duration = asset.metadata?.duration ?? secondsToTime(5);
       const end =
@@ -640,7 +641,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         trackId: target.id,
         item,
       });
-      store.updateSession({ selectedItemIds: [item.id], focusedItemId: item.id });
+      store.updateSession({
+        selectedItemIds: [item.id],
+        focusedItemId: item.id,
+        focusedTrackId: target.id,
+      });
     },
     [store],
   );
@@ -820,7 +825,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     const sequence = state.project?.sequences.find(
       (s) => s.id === state.session.activeSequenceId,
     );
-    const track = sequence?.tracks.find((t) => t.kind !== "audio");
+    const track = selectDestinationTrack(state);
     if (!sequence || !track) return;
     const item: TimelineItem = {
       id: createId("ItemId"),
@@ -853,7 +858,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       trackId: track.id,
       item,
     });
-    store.updateSession({ selectedItemIds: [item.id], focusedItemId: item.id });
+    store.updateSession({
+      selectedItemIds: [item.id],
+      focusedItemId: item.id,
+      focusedTrackId: track.id,
+    });
   }, [store]);
 
   const addShape = React.useCallback(
@@ -862,7 +871,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       const sequence = state.project?.sequences.find(
         (candidate) => candidate.id === state.session.activeSequenceId,
       );
-      const track = sequence?.tracks.find((candidate) => candidate.kind !== "audio");
+      const track = selectDestinationTrack(state);
       if (!sequence || !track) return;
       const dimensions =
         preset === "rectangle" || preset === "arrow"
@@ -922,6 +931,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       store.updateSession({
         selectedItemIds: [item.id],
         focusedItemId: item.id,
+        focusedTrackId: track.id,
         activeTool: "select",
       });
     },
@@ -966,6 +976,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         },
       ];
       store.transaction(commands, { label: "Add track" });
+      store.updateSession({ focusedTrackId: id });
       return id;
     },
     [store],
@@ -976,15 +987,13 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       (s) => s.id === state.session.activeSequenceId,
     );
     if (!sequence) return;
-    const commands = sequence.tracks.flatMap((t) =>
-      t.items
-        .filter((i) => state.session.selectedItemIds.includes(i.id))
-        .map((i) => ({
-          type: "item/remove" as const,
-          sequenceId: sequence.id,
-          trackId: t.id,
-          itemId: i.id,
-        })),
+    const commands = commandsForRemovingItems(
+      sequence,
+      sequence.tracks.flatMap((t) =>
+        t.items
+          .filter((i) => state.session.selectedItemIds.includes(i.id))
+          .map((i) => ({ trackId: t.id, itemId: i.id })),
+      ),
     );
     store.transaction(commands, { label: "Delete clips" });
     store.updateSession({ selectedItemIds: [], focusedItemId: null });
@@ -1010,91 +1019,48 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     if (commands.length) store.transaction(commands, { label: "Split clips" });
   }, [store]);
 
-  const createDerivedMedia = React.useCallback(
-    async (file: File, mediaKind: "audio" | "video") => {
-      const id = createId("AssetId");
-      const details = await inspectFile(file);
-      const runtime: RuntimeAsset = {
-        file,
-        url: URL.createObjectURL(file),
-        waveform: await analyzeAudioWaveform(file),
-        ...details,
-      };
-      if (mediaKind === "video") {
-        runtime.frameSource = await frameSourceFor(file).catch(() => undefined);
-        if (runtime.frameSource) {
-          runtime.duration = runtime.frameSource.duration;
-          runtime.width = runtime.frameSource.width;
-          runtime.height = runtime.frameSource.height;
-        }
-        runtime.thumbnail = await thumbnailFor(file, runtime.frameSource);
-      }
-      await storeMediaFile(id, file).catch(() => undefined);
-      setAssets((current) => new Map(current).set(id, runtime));
-      return {
-        id,
-        kind: "media" as const,
-        parentId: null,
-        name: file.name,
-        order: store.getState().project?.assets.length ?? 0,
-        mediaKind,
-        source: {
-          id: createId("StorageId"),
-          namespace: "derived" as const,
-          path: file.name,
-          size: file.size,
-        },
-        metadata: {
-          duration: secondsToTime(runtime.duration),
-          width: runtime.width,
-          height: runtime.height,
-          mimeType: file.type,
-        },
-        artifacts: [],
-        status: "ready" as const,
-      } satisfies MediaAsset;
+  const duplicateSelected = React.useCallback(
+    (itemIds?: ItemId[]) => {
+      const state = store.getState();
+      const sequence = state.project?.sequences.find(
+        (candidate) => candidate.id === state.session.activeSequenceId,
+      );
+      if (!sequence) return;
+      const ids = itemIds ?? state.session.selectedItemIds;
+      const copies = sequence.tracks.flatMap((track) => {
+        if (track.locked) return [];
+        return track.items
+          .filter((item) => ids.includes(item.id))
+          .map((item) => {
+            const start = secondsToTime(
+              timeToSeconds(item.range.start) + timeToSeconds(item.range.duration),
+            );
+            return {
+              sequenceId: sequence.id,
+              trackId: track.id,
+              item: {
+                ...structuredClone(item),
+                id: createId("ItemId"),
+                range: { ...item.range, start },
+              },
+            };
+          });
+      });
+      if (!copies.length) return;
+      const last = copies[copies.length - 1]!;
+      store.transaction(
+        copies.map((copy) => ({ type: "item/add" as const, ...copy })),
+        { label: "Duplicate clips" },
+      );
+      store.updateSession({
+        selectedItemIds: copies.map((copy) => copy.item.id),
+        focusedItemId: last.item.id,
+        focusedTrackId: last.trackId,
+        playhead: last.item.range.start,
+        selectedKeyframeIds: [],
+      });
     },
     [store],
-  );
-
-  const runMediaOperation = React.useCallback(
-    async (status: string, inputFiles: File[], args: string[], output: string) => {
-      if (ffmpegRef.current) throw new Error("Another media operation is in progress.");
-      setExporting(true);
-      setExportProgress(0);
-      setExportStatus(status);
-      const ffmpeg = new FfmpegClient();
-      ffmpegRef.current = ffmpeg;
-      let coreURL = "";
-      let wasmURL = "";
-      try {
-        ffmpeg.onProgress((progress) => setExportProgress(Math.max(0, progress)));
-        coreURL = await toBlobUrl(
-          `${ffmpegRuntimeBase}/ffmpeg-core.js`,
-          "text/javascript",
-        );
-        wasmURL = await toBlobUrl(
-          `${ffmpegRuntimeBase}/ffmpeg-core.wasm`,
-          "application/wasm",
-        );
-        await ffmpeg.load({ coreURL, wasmURL });
-        for (const [index, file] of inputFiles.entries())
-          await ffmpeg.writeFile(`input-${index}`, await fetchBytes(file));
-        const exitCode = await ffmpeg.exec(args);
-        if (exitCode !== 0)
-          throw new Error("FFmpeg could not complete the media operation.");
-        return await ffmpeg.readFile(output);
-      } finally {
-        if (coreURL) URL.revokeObjectURL(coreURL);
-        if (wasmURL) URL.revokeObjectURL(wasmURL);
-        if (ffmpegRef.current === ffmpeg) {
-          ffmpeg.terminate();
-          ffmpegRef.current = null;
-        }
-        setExporting(false);
-      }
-    },
-    [],
   );
 
   const separateAudio = React.useCallback(
@@ -1115,6 +1081,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       if (
         !sequence ||
         !sourceTrack ||
+        sourceTrack.kind === "audio" ||
         !item ||
         item.kind !== "clip" ||
         asset?.kind !== "media" ||
@@ -1123,34 +1090,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       )
         throw new Error("Select a video clip that contains audio.");
 
-      const outputName = `${asset.name.replace(/\.[^.]+$/, "") || "audio"}-audio.m4a`;
-      const data = await runMediaOperation(
-        "Separating audio…",
-        [runtime.file],
-        [
-          "-i",
-          "input-0",
-          "-map",
-          "0:a:0",
-          "-vn",
-          "-c:a",
-          "aac",
-          "-b:a",
-          "192k",
-          outputName,
-        ],
-        outputName,
-      );
-      const derived = await createDerivedMedia(
-        new File([new Uint8Array(data)], outputName, { type: "audio/mp4" }),
-        "audio",
-      );
       const ordered = [...sequence.tracks].sort((a, b) => a.order - b.order);
       const sourceIndex = ordered.findIndex((track) => track.id === sourceTrack.id);
       const audioTrackId = createId("TrackId");
       const audioItemId = createId("ItemId");
       const commands: ProjectCommand[] = [
-        { type: "asset/add", asset: derived },
         ...ordered.slice(sourceIndex + 1).map((track) => ({
           type: "track/update" as const,
           sequenceId: sequence.id,
@@ -1181,8 +1125,9 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
             ...structuredClone(item),
             id: audioItemId,
             name: `${item.name} Audio`,
-            assetId: derived.id,
             transform: defaultTransform(),
+            transitionIn: undefined,
+            transitionOut: undefined,
             audio: {
               ...(item.audio ?? { volume: 1, muted: false, pan: 0 }),
               muted: false,
@@ -1209,131 +1154,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         focusedItemId: audioItemId,
       });
     },
-    [createDerivedMedia, runMediaOperation, store],
+    [store],
   );
-
-  const mergeAudioAndVideo = React.useCallback(async () => {
-    const state = store.getState();
-    const sequence = state.project?.sequences.find(
-      (candidate) => candidate.id === state.session.activeSequenceId,
-    );
-    const selected = sequence?.tracks.flatMap((track) =>
-      track.items
-        .filter((item) => state.session.selectedItemIds.includes(item.id))
-        .map((item) => ({ item, track })),
-    );
-    if (!sequence || selected?.length !== 2)
-      throw new Error("Select exactly one video clip and one audio clip.");
-    const withAssets = selected.map((entry) => ({
-      ...entry,
-      asset: entry.item.assetId
-        ? state.project?.assets.find((asset) => asset.id === entry.item.assetId)
-        : undefined,
-      runtime: entry.item.assetId
-        ? assetsRef.current.get(entry.item.assetId)
-        : undefined,
-    }));
-    const video = withAssets.find(
-      (entry) => entry.asset?.kind === "media" && entry.asset.mediaKind === "video",
-    );
-    const audio = withAssets.find(
-      (entry) => entry.asset?.kind === "media" && entry.asset.mediaKind === "audio",
-    );
-    if (!video?.runtime || !audio?.runtime)
-      throw new Error("Select exactly one video clip and one audio clip.");
-    const videoStart = timeToSeconds(video.item.range.start);
-    const videoDuration = timeToSeconds(video.item.range.duration);
-    const audioStart = timeToSeconds(audio.item.range.start);
-    const audioDuration = timeToSeconds(audio.item.range.duration);
-    const overlapStart = Math.max(videoStart, audioStart);
-    const overlapEnd = Math.min(videoStart + videoDuration, audioStart + audioDuration);
-    if (overlapEnd <= overlapStart)
-      throw new Error("The selected clips do not overlap.");
-    const videoRate = video.item.playbackRate ?? 1;
-    const audioRate = audio.item.playbackRate ?? 1;
-    const videoSource = timeToSeconds(
-      video.item.sourceRange?.start ?? secondsToTime(0),
-    );
-    const audioSource =
-      timeToSeconds(audio.item.sourceRange?.start ?? secondsToTime(0)) +
-      (overlapStart - audioStart) * audioRate;
-    const delay = Math.round((overlapStart - videoStart) * 1000);
-    const outputName = `${video.item.name.replace(/\.[^.]+$/, "") || "merged"}-merged.mp4`;
-    const filter =
-      `[0:v]trim=start=${videoSource}:duration=${videoDuration * videoRate},setpts=(PTS-STARTPTS)/${videoRate}[v];` +
-      `[1:a]atrim=start=${audioSource}:duration=${(overlapEnd - overlapStart) * audioRate},asetpts=PTS-STARTPTS,${atempoFilters(audioRate).join(",")},volume=${audio.item.audio?.volume ?? 1},adelay=delays=${delay}:all=1[a]`;
-    const data = await runMediaOperation(
-      "Merging audio and video…",
-      [video.runtime.file, audio.runtime.file],
-      [
-        "-i",
-        "input-0",
-        "-i",
-        "input-1",
-        "-filter_complex",
-        filter,
-        "-map",
-        "[v]",
-        "-map",
-        "[a]",
-        "-t",
-        String(videoDuration),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "18",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        outputName,
-      ],
-      outputName,
-    );
-    const derived = await createDerivedMedia(
-      new File([new Uint8Array(data)], outputName, { type: "video/mp4" }),
-      "video",
-    );
-    const result = store.transaction(
-      [
-        { type: "asset/add", asset: derived },
-        {
-          type: "item/update",
-          sequenceId: sequence.id,
-          trackId: video.track.id,
-          itemId: video.item.id,
-          patch: {
-            assetId: derived.id,
-            name: outputName,
-            sourceRange: {
-              start: secondsToTime(0),
-              duration: video.item.range.duration,
-            },
-            playbackRate: 1,
-            audio: { volume: 1, muted: false, pan: 0 },
-          },
-        },
-        {
-          type: "item/remove",
-          sequenceId: sequence.id,
-          trackId: audio.track.id,
-          itemId: audio.item.id,
-        },
-      ],
-      { label: "Merge audio and video" },
-    );
-    if (!result.ok) throw new Error(result.error.message);
-    store.updateSession({
-      selectedItemIds: [video.item.id],
-      focusedItemId: video.item.id,
-    });
-  }, [createDerivedMedia, runMediaOperation, store]);
 
   const encodeCanvas = React.useCallback(
     async (
@@ -1594,6 +1416,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
                         return [];
                       const runtime = assetsRef.current.get(item.assetId);
                       if (!runtime?.waveform) return [];
+                      const fades = clipTransitionFades(track, item);
                       return [
                         {
                           file: runtime.file,
@@ -1604,12 +1427,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
                           ),
                           playbackRate: item.playbackRate ?? 1,
                           volume: Math.max(0, item.audio?.volume ?? 1),
-                          fadeIn: timeToSeconds(
-                            item.transitionIn?.duration ?? secondsToTime(0),
-                          ),
-                          fadeOut: timeToSeconds(
-                            item.transitionOut?.duration ?? secondsToTime(0),
-                          ),
+                          fadeIn: fades.fadeIn,
+                          fadeOut: fades.fadeOut,
                         },
                       ];
                     }),
@@ -1699,8 +1518,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         addTrack,
         removeSelected,
         splitSelected,
+        duplicateSelected,
         separateAudio,
-        mergeAudioAndVideo,
         exportProject,
         exportFrame,
         cancelExport,

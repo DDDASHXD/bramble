@@ -1,17 +1,38 @@
 # Color tokens
 
-The app exposes five class-based themes: Classic, Classic Light, Blue Dark, Blue Light,
-and High Contrast. Classic remains the fallback in `:root`; the selected theme is
-persisted under `bramble:theme:v1`. All active CSS variables live in
+The app exposes 27 class-based themes. Classic remains the fallback in `:root`; the
+selected theme is persisted under `bramble:theme:v1`. All active CSS variables live in
 `packages/ui/src/styles/globals.css`.
 
-| Theme         | Background | Primary   | Color scheme |
-| ------------- | ---------- | --------- | ------------ |
-| Classic       | `#20292b`  | `#ff6600` | Dark         |
-| Classic Light | `#f3f5f5`  | `#d95700` | Light        |
-| Blue Dark     | `#0f172a`  | `#3b82f6` | Dark         |
-| Blue Light    | `#eff6ff`  | `#2563eb` | Light        |
-| High Contrast | `#000000`  | `#ffff00` | Dark         |
+| Theme                | Background | Primary   | Color scheme |
+| -------------------- | ---------- | --------- | ------------ |
+| Classic              | `#20292b`  | `#ff6600` | Dark         |
+| Classic Light        | `#f3f5f5`  | `#d95700` | Light        |
+| Blue Dark            | `#0f172a`  | `#3b82f6` | Dark         |
+| Blue Light           | `#eff6ff`  | `#2563eb` | Light        |
+| High Contrast        | `#000000`  | `#ffff00` | Dark         |
+| High Contrast Light  | `#ffffff`  | `#000000` | Light        |
+| Catppuccin           | `#1e1e2e`  | `#cba6f7` | Dark         |
+| Catppuccin Latte     | `#eff1f5`  | `#8839ef` | Light        |
+| Nord                 | `#2e3440`  | `#88c0d0` | Dark         |
+| Nord Light           | `#eceff4`  | `#5e81ac` | Light        |
+| Dracula              | `#282a36`  | `#bd93f9` | Dark         |
+| Tokyo Night          | `#1a1b26`  | `#7aa2f7` | Dark         |
+| Tokyo Night Light    | `#e1e2e7`  | `#2e7de9` | Light        |
+| Rosé Pine            | `#191724`  | `#c4a7e7` | Dark         |
+| Rosé Pine Dawn       | `#faf4ed`  | `#907aa9` | Light        |
+| Gruvbox              | `#282828`  | `#fe8019` | Dark         |
+| Gruvbox Light        | `#fbf1c7`  | `#af3a03` | Light        |
+| Solarized Dark       | `#002b36`  | `#268bd2` | Dark         |
+| Solarized Light      | `#fdf6e3`  | `#268bd2` | Light        |
+| Everforest           | `#2d353b`  | `#a7c080` | Dark         |
+| Everforest Light     | `#fdf6e3`  | `#8da101` | Light        |
+| One Dark             | `#282c34`  | `#61afef` | Dark         |
+| One Light            | `#fafafa`  | `#4078f2` | Light        |
+| Kanagawa             | `#1f1f28`  | `#7e9cd8` | Dark         |
+| Kanagawa Light       | `#f2ecbc`  | `#4d699b` | Light        |
+| VS Code Dark         | `#1e1e1e`  | `#007acc` | Dark         |
+| VS Code Light        | `#ffffff`  | `#007acc` | Light        |
 
 ## PCUI source palette
 
@@ -45,7 +66,7 @@ these variables.
 | `--card-foreground`      | `#b1b8ba` | `text-card-foreground`               | Card text                       |
 | `--popover`              | `#293538` | `bg-popover`                         | Popover surface                 |
 | `--popover-foreground`   | `#b1b8ba` | `text-popover-foreground`            | Popover text                    |
-| `--primary`              | `#ff6600` | `bg-primary`, `text-primary`         | Primary action and active state |
+| `--primary`              | `#ff6600` | `bg-primary`, `text-primary`         | Primary action, progress fill, and active state |
 | `--primary-foreground`   | `#ffffff` | `text-primary-foreground`            | Text on primary surfaces        |
 | `--secondary`            | `#364346` | `bg-secondary`                       | Secondary surface               |
 | `--secondary-foreground` | `#b1b8ba` | `text-secondary-foreground`          | Text on secondary surfaces      |
@@ -88,6 +109,18 @@ these variables.
 | `$element-shadow-hover`  | `0 0 2px 1px rgb(255 102 0 / 30%)` | Hover glow    |
 | `$element-shadow-active` | `0 0 0 1px rgb(255 102 0 / 30%)`   | Active glow   |
 | `$element-shadow-error`  | `0 0 0 1px #d34141`                | Error outline |
+
+## Timeline clip tokens
+
+These override on every light theme class. Dark themes keep the `:root` values.
+
+| CSS token                        | Dark default              | Light override                         | Purpose                    |
+| -------------------------------- | ------------------------- | -------------------------------------- | -------------------------- |
+| `--timeline-clip-fill`           | `0.2`                     | `0.55`                                 | Clip fill mix amount       |
+| `--timeline-clip-transition-fill`| `0.4`                     | `0.7`                                  | Transition clip fill mix   |
+| `--timeline-clip-ink`            | `#ffffff`                 | `var(--foreground)`                    | Clip name                  |
+| `--timeline-clip-ink-muted`      | `rgb(255 255 255 / 0.6)`  | mixed `--foreground`                   | Clip duration              |
+| `--timeline-clip-waveform`       | `rgb(255 255 255 / 0.42)` | mixed `--foreground`                   | Waveform canvas fill       |
 
 Opacity variants such as `bg-primary/80`, `ring-ring/50`, and `text-foreground/50` are
 generated from the same semantic tokens.

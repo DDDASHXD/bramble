@@ -5,11 +5,11 @@
 
  RUN  v3.2.7 /Users/skov/Documents/GitHub/skxedit/packages/editor-core
 
- ✓ src/keyframes.test.ts (2 tests) 1ms
- ✓ src/core.test.ts (12 tests) 20ms
+ ✓ src/keyframes.test.ts (6 tests) 3ms
+ ✓ src/core.test.ts (14 tests) 48ms
 
  Test Files  2 passed (2)
-      Tests  14 passed (14)
-   Start at  23:25:09
-   Duration  753ms (transform 233ms, setup 0ms, collect 367ms, tests 22ms, environment 0ms, prepare 152ms)
+      Tests  20 passed (20)
+   Start at  08:55:50
+   Duration  816ms (transform 326ms, setup 0ms, collect 487ms, tests 51ms, environment 0ms, prepare 263ms)
 

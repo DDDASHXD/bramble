@@ -1,6 +1,84 @@
-import type { JsonValue } from "./types";
+import type { JsonValue, MediaTime } from "./types";
 import type { Keyframe, TimelineItem } from "./model";
 import { timeToSeconds } from "./types";
+
+export const keyframePointId = (
+  itemId: TimelineItem["id"] | string,
+  path: string,
+  time: MediaTime,
+) => `${itemId}|${path}|${timeToSeconds(time).toFixed(6)}`;
+
+export const KEYFRAME_LANE_PROPERTIES = [
+  { path: "opacity", label: "Opacity", min: 0, max: 1 },
+  { path: "audio.volume", label: "Volume", min: 0, max: 2 },
+  { path: "audio.pan", label: "Pan", min: -1, max: 1 },
+  { path: "transform.position.x", label: "Position X", min: -1920, max: 1920 },
+  { path: "transform.position.y", label: "Position Y", min: -1080, max: 1080 },
+  { path: "transform.scale.x", label: "Scale X", min: 0, max: 3 },
+  { path: "transform.scale.y", label: "Scale Y", min: 0, max: 3 },
+  { path: "transform.rotation", label: "Rotation", min: -180, max: 180 },
+  { path: "text.style.fontSize", label: "Font size", min: 8, max: 400 },
+  { path: "shape.data.width", label: "Width", min: 1, max: 2000 },
+  { path: "shape.data.height", label: "Height", min: 1, max: 2000 },
+  { path: "shape.data.sides", label: "Sides", min: 3, max: 12 },
+  { path: "shape.data.strokeWidth", label: "Stroke", min: 0, max: 40 },
+  { path: "drawing.width", label: "Brush", min: 1, max: 80 },
+  { path: "crop.left", label: "Crop left", min: 0, max: 90 },
+  { path: "crop.top", label: "Crop top", min: 0, max: 90 },
+  { path: "crop.right", label: "Crop right", min: 0, max: 90 },
+  { path: "crop.bottom", label: "Crop bottom", min: 0, max: 90 },
+] as const;
+
+export const keyframeLaneLabel = (path: string) =>
+  KEYFRAME_LANE_PROPERTIES.find((property) => property.path === path)?.label ?? path;
+
+export const getItemPathValue = (item: TimelineItem, path: string): JsonValue | undefined => {
+  if (path.startsWith("crop.")) {
+    const crop = item.masks.find((mask) => mask.id === "crop")?.data;
+    if (!crop || typeof crop !== "object") return undefined;
+    return (crop as Record<string, JsonValue>)[path.slice(5)];
+  }
+  const parts = path.split(".");
+  let cursor: unknown = item;
+  for (const part of parts) {
+    if (!cursor || typeof cursor !== "object") return undefined;
+    cursor = (cursor as Record<string, unknown>)[part];
+  }
+  return cursor as JsonValue;
+};
+
+export const keyframeLaneForPath = (item: TimelineItem, path: string) => {
+  const spec = KEYFRAME_LANE_PROPERTIES.find((property) => property.path === path);
+  const stored = getItemPathValue(item, path);
+  const frames = item.keyframes?.[path] ?? [];
+  const numeric = frames.flatMap((frame) =>
+    typeof frame.value === "number" ? [frame.value] : [],
+  );
+  const fallback = typeof stored === "number" ? stored : (spec?.min ?? 0);
+  const min = Math.min(spec?.min ?? 0, ...numeric, fallback);
+  const max = Math.max(spec?.max ?? min + 1, ...numeric, fallback);
+  return {
+    path,
+    min,
+    max: max === min ? min + 1 : max,
+    fallback,
+  };
+};
+
+export const selectKeyframeLane = (item: TimelineItem, path?: string) => {
+  if (path) return keyframeLaneForPath(item, path);
+  const keys = item.keyframes ?? {};
+  for (const candidate of ["opacity", "audio.volume"] as const) {
+    if (keys[candidate]?.length) return keyframeLaneForPath(item, candidate);
+  }
+  for (const [candidate, frames] of Object.entries(keys)) {
+    if (!frames?.length) continue;
+    if (frames.some((frame) => typeof frame.value === "number"))
+      return keyframeLaneForPath(item, candidate);
+  }
+  if (item.audio) return keyframeLaneForPath(item, "audio.volume");
+  return keyframeLaneForPath(item, "opacity");
+};
 
 export type KeyframeEasing = Keyframe["easing"];
 
@@ -80,6 +158,36 @@ const setPath = (target: Record<string, unknown>, path: string, value: JsonValue
     cursor = cursor[key] as Record<string, unknown>;
   }
   cursor[parts[parts.length - 1]!] = value;
+};
+
+export const itemPatchForPath = (
+  item: TimelineItem,
+  path: string,
+  value: JsonValue,
+): Partial<Omit<TimelineItem, "id">> => {
+  if (path.startsWith("crop.")) {
+    const side = path.slice(5);
+    const crop = {
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      ...((item.masks.find((mask) => mask.id === "crop")?.data as
+        | Record<string, JsonValue>
+        | undefined) ?? {}),
+      [side]: value,
+    };
+    return {
+      masks: [
+        ...item.masks.filter((mask) => mask.id !== "crop"),
+        { id: "crop", kind: "rect", inverted: false, feather: 0, data: crop },
+      ],
+    };
+  }
+  const clone = structuredClone(item);
+  setPath(clone as unknown as Record<string, unknown>, path, value);
+  const root = path.split(".")[0] as keyof TimelineItem;
+  return { [root]: clone[root] } as Partial<Omit<TimelineItem, "id">>;
 };
 
 export const evaluateTimelineItem = (item: TimelineItem, sequenceSeconds: number) => {

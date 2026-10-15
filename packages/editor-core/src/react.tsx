@@ -3,6 +3,7 @@ import {
   createContext,
   createElement,
   useContext,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -28,15 +29,40 @@ export const useEditorStore = () => {
   return store;
 };
 
-export const useEditorSelector = <T,>(selector: Selector<T>): T => {
+export const useEditorSelector = <T,>(
+  selector: Selector<T>,
+  equals: (a: T, b: T) => boolean = Object.is,
+): T => {
   const store = useEditorStore();
-  const state = useSyncExternalStore<EditorState>(
-    (listener) => store.subscribe((snapshot) => snapshot, () => listener()),
-    store.getState,
-    store.getState,
+  const selectorRef = useRef(selector);
+  const equalsRef = useRef(equals);
+  selectorRef.current = selector;
+  equalsRef.current = equals;
+  const cacheRef = useRef<{ state: EditorState; selected: T } | undefined>(
+    undefined,
   );
-
-  return selector(state);
+  const getSnapshot = () => {
+    const state = store.getState();
+    const cache = cacheRef.current;
+    if (cache && cache.state === state) return cache.selected;
+    const next = selectorRef.current(state);
+    if (cache && equalsRef.current(cache.selected, next)) {
+      cacheRef.current = { state, selected: cache.selected };
+      return cache.selected;
+    }
+    cacheRef.current = { state, selected: next };
+    return next;
+  };
+  return useSyncExternalStore(
+    (listener) =>
+      store.subscribe(
+        () => selectorRef.current(store.getState()),
+        () => listener(),
+        (a, b) => equalsRef.current(a, b),
+      ),
+    getSnapshot,
+    getSnapshot,
+  );
 };
 
 export const useEditorDispatch = () => useEditorStore().dispatch;

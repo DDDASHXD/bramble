@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   defaultTransform,
   evaluateTimelineItem,
+  keyframePointId,
   mediaTime,
+  selectKeyframeLane,
   type TimelineItem,
 } from "./index";
 
@@ -33,5 +35,50 @@ describe("timeline keyframes", () => {
   it("holds the first and last values outside the keyed interval", () => {
     expect(evaluateTimelineItem(item, 4).opacity).toBe(0);
     expect(evaluateTimelineItem(item, 9).opacity).toBe(1);
+  });
+
+  it("selects an opacity lane for visual clips and a volume lane for audio", () => {
+    expect(selectKeyframeLane(item)).toEqual({
+      path: "opacity",
+      min: 0,
+      max: 1,
+      fallback: 1,
+    });
+    expect(
+      selectKeyframeLane({
+        ...item,
+        keyframes: undefined,
+        audio: { volume: 0.5, muted: false, pan: 0 },
+      }),
+    ).toMatchObject({ path: "audio.volume", min: 0, max: 2, fallback: 0.5 });
+  });
+
+  it("shows a keyed transform path when opacity and volume are unused", () => {
+    expect(
+      selectKeyframeLane({
+        ...item,
+        keyframes: {
+          "transform.position.x": [
+            { time: mediaTime(0), value: 10, easing: "linear" },
+            { time: mediaTime(2_000_000), value: 40, easing: "linear" },
+          ],
+        },
+      }),
+    ).toMatchObject({ path: "transform.position.x", fallback: 0 });
+  });
+
+  it("honors an explicit automation lane path", () => {
+    expect(selectKeyframeLane(item, "transform.rotation")).toMatchObject({
+      path: "transform.rotation",
+      min: -180,
+      max: 180,
+    });
+  });
+
+  it("keeps keyframe point ids stable across equivalent times", () => {
+    const first = keyframePointId(item.id, "opacity", mediaTime(1_000_000));
+    const second = keyframePointId(item.id, "opacity", mediaTime(1_000_000));
+    expect(first).toBe(second);
+    expect(first.endsWith("|1.000000")).toBe(true);
   });
 });

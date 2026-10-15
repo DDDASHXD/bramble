@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { TextInput, Button } from "@playcanvas/pcui/react";
+import { Button } from "@playcanvas/pcui/react";
+import { Input } from "@workspace/ui/components/input";
 import { MoveHorizontalIcon } from "lucide-react";
 
 export const PcField = ({
@@ -137,20 +138,14 @@ export const PcText = ({
   value: string;
   onChange(value: string): void;
   placeholder?: string;
-}) => {
-  const onChangeRef = React.useRef(onChange);
-  React.useLayoutEffect(() => {
-    onChangeRef.current = onChange;
-  }, [onChange]);
-  return (
-    <TextInput
-      value={value}
-      placeholder={placeholder}
-      keyChange
-      onChange={(next) => onChangeRef.current(String(next))}
-    />
-  );
-};
+}) => (
+  <Input
+    value={value}
+    placeholder={placeholder}
+    onChange={(event) => onChange(event.currentTarget.value)}
+    className="h-7 rounded-sm text-xs md:text-xs"
+  />
+);
 
 type Rgb = { r: number; g: number; b: number };
 type Hsv = { h: number; s: number; v: number };

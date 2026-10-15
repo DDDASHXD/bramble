@@ -4,26 +4,9 @@ import React from "react";
 import Browser from "./panels/browser";
 import Player from "./panels/player";
 import Properties from "./panels/properties";
-import AppMenu from "./app-menu";
 import Timeline from "./panels/timeline";
-import {
-  EditorProvider,
-  useEditorSelector,
-  useEditorStore,
-} from "@workspace/editor-core/react";
-import { MediaWorkflowProvider } from "./media-workflow";
-import ExportProgressOverlay from "./export-progress-overlay";
-import {
-  AboutOverlay,
-  ExportSettingsOverlay,
-  KeyboardShortcutsOverlay,
-  NewProjectOverlay,
-  ProjectSettingsOverlay,
-  type OverlayKind,
-} from "./editor-overlays";
-import { makeProject } from "./project-utils";
-import { useMediaWorkflow } from "./media-workflow";
-import { secondsToTime, timeToSeconds } from "@workspace/editor-core";
+import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
+import { AppChrome, AppProviders } from "./app-chrome";
 
 const STORAGE_KEY = "skxedit:panel-layout:v1";
 const HANDLE_SIZE = 4;
@@ -76,9 +59,6 @@ const ResizeHandle = ({
 
 const AppLayoutWorkspace = () => {
   const store = useEditorStore();
-  const project = useEditorSelector((state) => state.project);
-  const { createProject, exportProject } = useMediaWorkflow();
-  const [overlay, setOverlay] = React.useState<OverlayKind>(null);
   const layout = useEditorSelector((state) => state.preferences.panelLayout);
   const setLayout = React.useCallback(
     (next: PanelLayout | ((current: PanelLayout) => PanelLayout)) => {
@@ -227,9 +207,7 @@ const AppLayoutWorkspace = () => {
   const playerSize = Math.max(0, 1 - layout.browser - layout.properties);
 
   return (
-    <div className="flex h-screen min-h-0 flex-col gap-0.5 overflow-hidden">
-      <AppMenu openOverlay={setOverlay} />
-      <div ref={workspaceRef} className="flex min-h-0 flex-1 flex-col">
+    <div ref={workspaceRef} className="flex min-h-0 flex-1 flex-col">
         <div
           ref={upperPanelsRef}
           className="flex min-h-0 w-full"
@@ -265,69 +243,16 @@ const AppLayoutWorkspace = () => {
         <div className="min-h-0 flex-1">
           <Timeline />
         </div>
-      </div>
-      {overlay === "new" && (
-        <NewProjectOverlay
-          onClose={project ? () => setOverlay(null) : undefined}
-          onCreate={(draft, files) => {
-            void createProject(makeProject(draft), files);
-            setOverlay(null);
-          }}
-        />
-      )}
-      {overlay === "settings" && project && (
-        <ProjectSettingsOverlay
-          settings={project.settings}
-          name={project.name}
-          onClose={() => setOverlay(null)}
-          onApply={(draft) => {
-            const settings = {
-              width: draft.width,
-              height: draft.height,
-              frameRate: draft.frameRate,
-              sampleRate: draft.sampleRate,
-              colorSpace: draft.colorSpace,
-              background: draft.background,
-              snapping: draft.snapping,
-            };
-            store.dispatch({ type: "project/settings", patch: settings });
-            const fps = settings.frameRate.numerator / settings.frameRate.denominator;
-            const playhead = timeToSeconds(store.getState().session.playhead);
-            store.updateSession({
-              snapping: settings.snapping,
-              playing: false,
-              playhead: secondsToTime(Math.round(playhead * fps) / fps),
-            });
-            setOverlay(null);
-          }}
-        />
-      )}
-      {overlay === "export" && project && (
-        <ExportSettingsOverlay
-          settings={project.settings}
-          name={project.name}
-          onClose={() => setOverlay(null)}
-          onExport={(settings) => {
-            setOverlay(null);
-            void exportProject(settings);
-          }}
-        />
-      )}
-      {overlay === "shortcuts" && (
-        <KeyboardShortcutsOverlay onClose={() => setOverlay(null)} />
-      )}
-      {overlay === "about" && <AboutOverlay onClose={() => setOverlay(null)} />}
     </div>
   );
 };
 
 const AppLayout = () => (
-  <EditorProvider>
-    <MediaWorkflowProvider>
+  <AppProviders>
+    <AppChrome>
       <AppLayoutWorkspace />
-      <ExportProgressOverlay />
-    </MediaWorkflowProvider>
-  </EditorProvider>
+    </AppChrome>
+  </AppProviders>
 );
 
 export default AppLayout;

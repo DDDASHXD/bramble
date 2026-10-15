@@ -2,6 +2,7 @@
 import React from "react";
 import {
   evaluateTimelineItem,
+  keyframePointId,
   secondsToTime,
   selectActiveSequence,
   selectFocusedItem,
@@ -36,6 +37,8 @@ import {
   AudioLinesIcon,
   DiamondIcon,
 } from "lucide-react";
+import { TRANSITIONS, isTransitionItem, transitionFor } from "@/lib/transitions";
+import { TransitionGrid } from "./transition-grid";
 import { useMediaWorkflow } from "../media-workflow";
 
 const EASINGS: Array<{ value: KeyframeEasing; label: string }> = [
@@ -55,6 +58,7 @@ const KeyframeFieldContext = React.createContext<{
   localTime: number;
   keyframes: TimelineItem["keyframes"];
   put(path: string, value: JsonValue): void;
+  remove(path: string): void;
 } | null>(null);
 
 const KeyframeField = ({
@@ -69,6 +73,11 @@ const KeyframeField = ({
   children: React.ReactNode;
 }) => {
   const context = React.useContext(KeyframeFieldContext);
+  const hasPoint = Boolean(
+    context?.keyframes?.[path]?.some(
+      (frame) => Math.abs(timeToSeconds(frame.time) - context.localTime) < 0.0005,
+    ),
+  );
   return (
     <PcField
       label={label}
@@ -77,17 +86,18 @@ const KeyframeField = ({
           <Button
             type="button"
             size="icon-sm"
-            variant={
-              context.keyframes?.[path]?.some(
-                (frame) =>
-                  Math.abs(timeToSeconds(frame.time) - context.localTime) < 0.0005,
-              )
-                ? "secondary"
-                : "ghost"
+            variant={hasPoint ? "secondary" : "ghost"}
+            aria-label={
+              hasPoint ? `Remove ${label} keyframe` : `Add ${label} keyframe`
             }
-            aria-label={`Add ${label} keyframe`}
-            title={`Add ${label} keyframe at playhead`}
-            onClick={() => context.put(path, value)}
+            title={
+              hasPoint
+                ? `Remove ${label} keyframe at playhead`
+                : `Add ${label} keyframe at playhead`
+            }
+            onClick={() =>
+              hasPoint ? context.remove(path) : context.put(path, value)
+            }
           >
             <DiamondIcon />
           </Button>
@@ -108,7 +118,15 @@ export default function Properties() {
   const track = sequence?.tracks.find((candidate) =>
     candidate.items.some((entry) => entry.id === item?.id),
   );
-  const playhead = useEditorSelector((state) => timeToSeconds(state.session.playhead));
+  const playhead = useEditorSelector(
+    (state) => ({
+      time: timeToSeconds(state.session.playhead),
+      playing: state.session.playing,
+    }),
+    (previous, next) =>
+      (previous.playing && next.playing) ||
+      (!previous.playing && !next.playing && previous.time === next.time),
+  ).time;
   const selectedKeyframeIds = useEditorSelector(
     (state) => state.session.selectedKeyframeIds,
   );
@@ -123,10 +141,8 @@ export default function Properties() {
           Object.entries(candidateItem.keyframes ?? {}).map(([path, frames]) => {
             const selectedTimes = frames
               .filter((frame) =>
-                selected.has(
-                  `${candidateItem.id}|${path}|${timeToSeconds(frame.time)}`,
-                ),
-              )
+                  selected.has(keyframePointId(candidateItem.id, path, frame.time)),
+                )
               .map((frame) => timeToSeconds(frame.time));
             if (!selectedTimes.length) return [path, frames];
             const minimum = Math.min(...selectedTimes);
@@ -206,7 +222,7 @@ export default function Properties() {
           Object.entries(candidateItem.keyframes ?? {}).flatMap(([path, frames]) =>
             frames.flatMap((frame) =>
               selectedKeyframeSet.has(
-                `${candidateItem.id}|${path}|${timeToSeconds(frame.time)}`,
+                keyframePointId(candidateItem.id, path, frame.time),
               )
                 ? [frame.easing]
                 : [],
@@ -237,6 +253,21 @@ export default function Properties() {
     frames.sort((a, b) => timeToSeconds(a.time) - timeToSeconds(b.time));
     patch({ keyframes: { ...item.keyframes, [path]: frames } });
   };
+  const removeKeyframe = (path: string) => {
+    if (!sequence || !track?.keyframesEnabled) return;
+    const frames = (item.keyframes?.[path] ?? []).filter(
+      (frame) => Math.abs(timeToSeconds(frame.time) - localTime) >= 0.0005,
+    );
+    const next = { ...item.keyframes };
+    if (frames.length) next[path] = frames;
+    else delete next[path];
+    patch({ keyframes: Object.keys(next).length ? next : undefined });
+    store.updateSession({
+      selectedKeyframeIds: selectedKeyframeIds.filter(
+        (key) => key !== keyframePointId(item.id, path, secondsToTime(localTime)),
+      ),
+    });
+  };
   const keyframedPatch = (
     path: string,
     value: JsonValue,
@@ -250,18 +281,50 @@ export default function Properties() {
     : undefined;
   const isAudioOnly =
     item.kind === "clip" &&
-    focusedAsset?.kind === "media" &&
-    focusedAsset.mediaKind === "audio";
+    (track?.kind === "audio" ||
+      (focusedAsset?.kind === "media" && focusedAsset.mediaKind === "audio"));
   const canSeparateAudio =
     item.kind === "clip" &&
+    track?.kind !== "audio" &&
     focusedAsset?.kind === "media" &&
     focusedAsset.mediaKind === "video" &&
     Boolean(item.assetId && assets.get(item.assetId)?.waveform);
   const transform = displayedItem.transform;
+  const shapeData = displayedItem.shape?.data as
+    | {
+        width?: number;
+        height?: number;
+        fill?: string;
+        stroke?: string;
+        strokeWidth?: number;
+        sides?: number;
+      }
+    | undefined;
+  const drawingPoints = displayedItem.drawing?.points ?? [];
+  const drawingWidth = drawingPoints.length
+    ? Math.max(...drawingPoints.map((point) => point.x)) -
+      Math.min(...drawingPoints.map((point) => point.x))
+    : 0;
+  const drawingHeight = drawingPoints.length
+    ? Math.max(...drawingPoints.map((point) => point.y)) -
+      Math.min(...drawingPoints.map((point) => point.y))
+    : 0;
   const clipWidth =
-    focusedAsset?.kind === "media" ? (focusedAsset.metadata?.width ?? 400) : 400;
+    item.kind === "shape"
+      ? (shapeData?.width ?? 340)
+      : item.kind === "drawing"
+        ? Math.max(20, drawingWidth)
+        : focusedAsset?.kind === "media"
+          ? (focusedAsset.metadata?.width ?? 400)
+          : 400;
   const clipHeight =
-    focusedAsset?.kind === "media" ? (focusedAsset.metadata?.height ?? 225) : 225;
+    item.kind === "shape"
+      ? (shapeData?.height ?? 340)
+      : item.kind === "drawing"
+        ? Math.max(20, drawingHeight)
+        : focusedAsset?.kind === "media"
+          ? (focusedAsset.metadata?.height ?? 225)
+          : 225;
   const rotation = (transform.rotation * Math.PI) / 180;
   const scaledWidth = clipWidth * Math.abs(transform.scale.x);
   const scaledHeight = clipHeight * Math.abs(transform.scale.y);
@@ -313,16 +376,11 @@ export default function Properties() {
         },
       ],
     });
-  const shapeData = displayedItem.shape?.data as
-    | {
-        width?: number;
-        height?: number;
-        fill?: string;
-        stroke?: string;
-        strokeWidth?: number;
-        sides?: number;
-      }
-    | undefined;
+  const canAlign =
+    ((item.kind === "clip" && !isAudioOnly) ||
+      item.kind === "shape" ||
+      item.kind === "drawing") &&
+    !isTransitionItem(item);
   return (
     <KeyframeFieldContext.Provider
       value={{
@@ -330,6 +388,7 @@ export default function Properties() {
         localTime,
         keyframes: item.keyframes,
         put: putKeyframe,
+        remove: removeKeyframe,
       }}
     >
       <AppPane className="h-full gap-3 overflow-y-auto p-3">
@@ -360,6 +419,38 @@ export default function Properties() {
                 </SelectContent>
               </Select>
             </PcField>
+          </CollapsiblePanel>
+        )}
+        {item.kind === "transition" && (
+          <CollapsiblePanel title="Transitions">
+            <TransitionGrid
+              selectedId={
+                item.transitionOut?.definitionId ??
+                item.transitionIn?.definitionId ??
+                "cross-dissolve"
+              }
+              onSelect={(definitionId) => {
+                const definition = TRANSITIONS.find(
+                  (entry) => entry.id === definitionId,
+                );
+                if (!definition || !sequence || !track) return;
+                store.dispatch({
+                  type: "item/update",
+                  sequenceId: sequence.id,
+                  trackId: track.id,
+                  itemId: item.id,
+                  patch: {
+                    name: definition.name,
+                    transitionOut: transitionFor(
+                      definition.id,
+                      timeToSeconds(item.range.duration),
+                      item.transitionOut?.parameters.automatic === true,
+                    ),
+                    transitionIn: undefined,
+                  },
+                });
+              }}
+            />
           </CollapsiblePanel>
         )}
         {item.kind === "text" && item.text && (
@@ -622,7 +713,7 @@ export default function Properties() {
             </div>
           </CollapsiblePanel>
         )}
-        {item.kind === "clip" && !isAudioOnly && (
+        {canAlign && (
           <CollapsiblePanel title="Alignment">
             <div className="flex gap-3 px-2 py-2">
               <div className="flex overflow-hidden rounded-lg bg-muted">
@@ -672,7 +763,7 @@ export default function Properties() {
             </div>
           </CollapsiblePanel>
         )}
-        {!isAudioOnly && (
+        {!isAudioOnly && item.kind !== "transition" && (
           <CollapsiblePanel key={item.id} title="Transform">
             <KeyframeField
               label="Position X"

@@ -6,8 +6,15 @@ import {
   type VideoSample,
 } from "mediabunny";
 
-const CACHE_SIZE = 18;
-const COMPOSITION_FRAME_RATE = 25;
+const CACHE_SIZE = 36;
+const MAX_DECODE_STREAMS = 2;
+const STREAM_AHEAD_SLACK = 0.75;
+
+type DecodeStream = {
+  iterator: AsyncGenerator<VideoSample, void, unknown>;
+  lastTimestamp: number;
+  pending: VideoSample | null;
+};
 
 export class VideoFrameSource {
   readonly width: number;
@@ -18,10 +25,25 @@ export class VideoFrameSource {
   private readonly sink: VideoSampleSink;
   private readonly firstTimestamp: number;
   private readonly cache = new Map<string, ImageBitmap>();
-  private readonly pending = new Map<string, Promise<ImageBitmap | null>>();
-  private readonly pendingWindows = new Set<string>();
   private requestedKey = "";
   private current: ImageBitmap | null = null;
+  private currentKey = "";
+  private currentFrame = -1;
+  private recentKeys: string[] = [];
+  private busy = false;
+  private generation = 0;
+  private previewWanted: { time: number; resolution: number; key: string } | null =
+    null;
+  private previewWaiters: Array<(frame: ImageBitmap | null) => void> = [];
+  private exactJobs: Array<{
+    time: number;
+    resolution: number;
+    key: string;
+    interactive: boolean;
+    resolve: (frame: ImageBitmap | null) => void;
+    reject: (error: unknown) => void;
+  }> = [];
+  private streams: DecodeStream[] = [];
 
   private constructor(
     input: Input,
@@ -50,17 +72,21 @@ export class VideoFrameSource {
         `The video codec in ${file.name} cannot be decoded by this browser.`,
       );
     }
-    const [firstTimestamp, width, height, metadataDuration, frameRateMetrics] = await Promise.all([
-      track.getFirstTimestamp(),
-      track.getDisplayWidth(),
-      track.getDisplayHeight(),
-      input.getDurationFromMetadata([track]),
-      track.computeFrameRateMetrics({ targetPacketCount: 64 }),
-    ]);
+    const [firstTimestamp, width, height, metadataDuration, frameRateMetrics] =
+      await Promise.all([
+        track.getFirstTimestamp(),
+        track.getDisplayWidth(),
+        track.getDisplayHeight(),
+        input.getDurationFromMetadata([track]),
+        track.computeFrameRateMetrics({ targetPacketCount: 64 }),
+      ]);
     const duration = metadataDuration ?? (await input.computeDuration([track]));
     return new VideoFrameSource(
       input,
-      new VideoSampleSink(track, { hardwareAcceleration: "prefer-hardware" }),
+      new VideoSampleSink(track, {
+        hardwareAcceleration: "prefer-hardware",
+        optimizeForLatency: true,
+      }),
       firstTimestamp,
       width,
       height,
@@ -69,20 +95,60 @@ export class VideoFrameSource {
     );
   }
 
+  private get tickRate() {
+    return Math.max(1, this.frameRate || 25);
+  }
+
   private frameFor(time: number) {
-    return Math.max(0, Math.floor(time * COMPOSITION_FRAME_RATE + 0.000_001));
+    return Math.max(0, Math.round(time * this.tickRate));
+  }
+
+  private timeForFrame(frame: number) {
+    return frame / this.tickRate;
   }
 
   private keyFor(time: number, resolution: number) {
     return `${this.frameFor(time)}:${resolution}`;
   }
 
-  frameAt(time: number, resolution: number) {
+  private touch(key: string) {
+    this.recentKeys = this.recentKeys.filter((entry) => entry !== key);
+    this.recentKeys.push(key);
+    if (this.recentKeys.length > 16) this.recentKeys.shift();
+  }
+
+  private adopt(key: string, frame: number, bitmap: ImageBitmap) {
+    this.current = bitmap;
+    this.currentKey = key;
+    this.currentFrame = frame;
+  }
+
+  private nearbyFrame(time: number, resolution: number) {
+    const frame = this.frameFor(time);
+    for (let offset = 1; offset <= 12; offset += 1) {
+      const previous = this.cache.get(`${frame - offset}:${resolution}`);
+      if (previous) return previous;
+    }
+    if (
+      this.current &&
+      this.currentFrame >= 0 &&
+      this.currentFrame <= frame &&
+      frame - this.currentFrame <= 12
+    )
+      return this.current;
+    return null;
+  }
+
+  frameAt(time: number, resolution: number, holdPrevious = false) {
     const key = this.keyFor(time, resolution);
+    this.touch(key);
     this.requestedKey = key;
     const exact = this.cache.get(key);
-    if (exact) this.current = exact;
-    return exact ?? this.current;
+    if (exact) {
+      this.adopt(key, this.frameFor(time), exact);
+      return exact;
+    }
+    return holdPrevious ? this.nearbyFrame(time, resolution) : null;
   }
 
   isFrameReady(time: number, resolution: number) {
@@ -91,51 +157,259 @@ export class VideoFrameSource {
 
   requestFrame(time: number, resolution: number) {
     const key = this.keyFor(time, resolution);
+    this.touch(key);
     this.requestedKey = key;
     const cached = this.cache.get(key);
-    if (cached) return Promise.resolve(cached);
-    const existing = this.pending.get(key);
-    if (existing) return existing;
-    const request = this.decode(
-      this.frameFor(time) / COMPOSITION_FRAME_RATE,
-      resolution,
-      key,
-    ).finally(() => this.pending.delete(key));
-    this.pending.set(key, request);
-    return request;
+    if (cached) {
+      this.adopt(key, this.frameFor(time), cached);
+      return Promise.resolve(cached);
+    }
+    if (this.previewWanted?.key === key) this.previewWanted = null;
+    this.exactJobs = this.exactJobs.filter(
+      (job) => job.interactive || job.key === key,
+    );
+    return new Promise<ImageBitmap | null>((resolve, reject) => {
+      const existing = this.exactJobs.find((job) => job.key === key);
+      if (existing) {
+        existing.interactive = true;
+        const previousResolve = existing.resolve;
+        const previousReject = existing.reject;
+        existing.resolve = (frame) => {
+          previousResolve(frame);
+          resolve(frame);
+        };
+        existing.reject = (error) => {
+          previousReject(error);
+          reject(error);
+        };
+        const index = this.exactJobs.indexOf(existing);
+        if (index > 0) {
+          this.exactJobs.splice(index, 1);
+          this.exactJobs.unshift(existing);
+        }
+        void this.pump();
+        return;
+      }
+      this.exactJobs.unshift({
+        time,
+        resolution,
+        key,
+        interactive: true,
+        resolve,
+        reject,
+      });
+      void this.pump();
+    });
   }
 
-  prefetch(time: number, resolution: number, onFrame: () => void) {
-    const firstFrame = Math.floor(this.frameFor(time) / 6) * 6;
-    const windowKey = `${firstFrame}:${resolution}`;
-    if (this.pendingWindows.has(windowKey)) return;
-    this.pendingWindows.add(windowKey);
-    const frames = Array.from({ length: 12 }, (_, index) => firstFrame + index);
-    const timestamps = frames.map(
-      (frame) => this.firstTimestamp + frame / COMPOSITION_FRAME_RATE,
-    );
-    void (async () => {
-      let index = 0;
-      try {
-        for await (const sample of this.sink.samplesAtTimestamps(timestamps)) {
-          const frame = frames[index++];
-          if (frame === undefined || !sample) continue;
-          const key = `${frame}:${resolution}`;
-          if (!this.cache.has(key)) {
-            await this.cacheSample(sample, resolution, key);
-            onFrame();
-          } else {
-            sample.close();
-          }
-        }
-      } finally {
-        this.pendingWindows.delete(windowKey);
+  requestPreview(time: number, resolution: number) {
+    const key = this.keyFor(time, resolution);
+    const previousFrame = Number.parseInt(this.requestedKey, 10);
+    const nextFrame = this.frameFor(time);
+    if (
+      Number.isFinite(previousFrame) &&
+      Math.abs(nextFrame - previousFrame) <= 2
+    )
+      return this.requestFrame(time, resolution);
+    this.touch(key);
+    const cached = this.cache.get(key);
+    if (cached) {
+      this.requestedKey = key;
+      this.adopt(key, this.frameFor(time), cached);
+      return Promise.resolve(cached);
+    }
+    if (this.previewWanted && this.previewWanted.key !== key) {
+      const previous = this.previewWanted;
+      if (this.recentKeys.includes(previous.key)) {
+        this.exactJobs.push({
+          time: previous.time,
+          resolution: previous.resolution,
+          key: previous.key,
+          interactive: true,
+          resolve: () => undefined,
+          reject: () => undefined,
+        });
+      } else {
+        const previousFrame = Number.parseInt(previous.key, 10);
+        if (
+          Number.isFinite(previousFrame) &&
+          Math.abs(this.frameFor(time) - previousFrame) > 2
+        )
+          this.generation += 1;
       }
-    })();
+    }
+    this.requestedKey = key;
+    this.previewWanted = { time, resolution, key };
+    const wait = new Promise<ImageBitmap | null>((resolve) => {
+      this.previewWaiters.push(resolve);
+    });
+    void this.pump();
+    return wait;
+  }
+
+  prefetch(time: number, resolution: number) {
+    const current = this.frameFor(time);
+    for (let index = 1; index <= 2; index += 1) {
+      const frame = current + index;
+      const key = `${frame}:${resolution}`;
+      if (this.cache.has(key)) continue;
+      if (this.exactJobs.some((job) => job.key === key)) continue;
+      if (this.exactJobs.length >= 8) break;
+      this.exactJobs.push({
+        time: this.timeForFrame(frame),
+        resolution,
+        key,
+        interactive: false,
+        resolve: () => undefined,
+        reject: () => undefined,
+      });
+    }
+    void this.pump();
+  }
+
+  private async pump() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      while (this.exactJobs.length || this.previewWanted) {
+        this.dropStalePrefetch();
+        const priority = this.exactJobs.findIndex(
+          (job) => job.key === this.requestedKey || job.interactive,
+        );
+        const exact =
+          priority >= 0
+            ? this.exactJobs.splice(priority, 1)[0]
+            : this.exactJobs.shift();
+        if (exact) {
+          try {
+            const cached = this.cache.get(exact.key);
+            if (cached) {
+              if (exact.interactive) {
+                this.requestedKey = exact.key;
+                this.adopt(exact.key, this.frameFor(exact.time), cached);
+              }
+              exact.resolve(cached);
+              continue;
+            }
+            const frame = await this.decode(
+              this.timeForFrame(this.frameFor(exact.time)),
+              exact.resolution,
+              exact.key,
+            );
+            if (exact.interactive && frame)
+              this.adopt(exact.key, this.frameFor(exact.time), frame);
+            exact.resolve(frame);
+          } catch (error) {
+            exact.reject(error);
+          }
+          continue;
+        }
+        const preview = this.previewWanted;
+        if (!preview) break;
+        this.previewWanted = null;
+        this.requestedKey = preview.key;
+        if (!this.cache.has(preview.key)) {
+          await this.decode(
+            this.timeForFrame(this.frameFor(preview.time)),
+            preview.resolution,
+            preview.key,
+          );
+        } else {
+          const cached = this.cache.get(preview.key);
+          if (cached)
+            this.adopt(preview.key, this.frameFor(preview.time), cached);
+        }
+      }
+    } finally {
+      this.busy = false;
+      const waiters = this.previewWaiters;
+      this.previewWaiters = [];
+      const frame = this.cache.get(this.requestedKey) ?? this.current;
+      waiters.forEach((resolve) => resolve(frame));
+      if (this.exactJobs.length || this.previewWanted) void this.pump();
+    }
+  }
+
+  private dropStalePrefetch() {
+    const wanted = Number.parseInt(this.requestedKey, 10);
+    if (!Number.isFinite(wanted)) return;
+    this.exactJobs = this.exactJobs.filter((job) => {
+      if (job.interactive) return true;
+      const frame = Number.parseInt(job.key, 10);
+      return Number.isFinite(frame) && frame >= wanted;
+    });
+  }
+
+  private streamFits(stream: DecodeStream, mediaTime: number) {
+    if (mediaTime + 1e-4 < stream.lastTimestamp) return false;
+    return mediaTime - stream.lastTimestamp <= STREAM_AHEAD_SLACK;
+  }
+
+  private closeStream(stream: DecodeStream) {
+    stream.pending?.close();
+    stream.pending = null;
+    void stream.iterator.return();
+  }
+
+  private resetStreams() {
+    this.streams.forEach((stream) => this.closeStream(stream));
+    this.streams = [];
+  }
+
+  private takeStream(mediaTime: number) {
+    const existing = this.streams.find((stream) => this.streamFits(stream, mediaTime));
+    if (existing) return existing;
+    if (this.streams.length >= MAX_DECODE_STREAMS) {
+      const victim = this.streams.reduce((farthest, stream) =>
+        Math.abs(stream.lastTimestamp - mediaTime) >
+        Math.abs(farthest.lastTimestamp - mediaTime)
+          ? stream
+          : farthest,
+      );
+      this.streams = this.streams.filter((stream) => stream !== victim);
+      this.closeStream(victim);
+    }
+    const stream: DecodeStream = {
+      iterator: this.sink.samples(mediaTime),
+      lastTimestamp: mediaTime - 1,
+      pending: null,
+    };
+    this.streams.push(stream);
+    return stream;
+  }
+
+  private async readSample(stream: DecodeStream, mediaTime: number) {
+    let chosen: VideoSample | null = null;
+    const consider = (sample: VideoSample) => {
+      if (sample.timestamp <= mediaTime + 1e-4) {
+        chosen?.close();
+        chosen = sample;
+        stream.lastTimestamp = sample.timestamp;
+        return "continue" as const;
+      }
+      if (!chosen) {
+        chosen = sample;
+        stream.lastTimestamp = sample.timestamp;
+        return "done" as const;
+      }
+      stream.pending = sample;
+      return "done" as const;
+    };
+    if (stream.pending) {
+      const pending = stream.pending;
+      stream.pending = null;
+      if (consider(pending) === "done") return chosen;
+    }
+    while (true) {
+      const next = await stream.iterator.next();
+      if (next.done) return chosen;
+      if (consider(next.value) === "done") return chosen;
+    }
   }
 
   private async decode(time: number, resolution: number, key: string) {
-    const sample = await this.sink.getSample(this.firstTimestamp + time);
+    const mediaTime = this.firstTimestamp + time;
+    const sample = await this.readSample(this.takeStream(mediaTime), mediaTime);
     if (!sample) return null;
     return this.cacheSample(sample, resolution, key);
   }
@@ -150,16 +424,28 @@ export class VideoFrameSource {
             : await createImageBitmap(frame, {
                 resizeWidth: Math.max(1, Math.round(this.width * resolution)),
                 resizeHeight: Math.max(1, Math.round(this.height * resolution)),
-                resizeQuality: "medium",
+                resizeQuality: resolution <= 0.25 ? "pixelated" : "low",
               });
         this.cache.set(key, bitmap);
-        if (key === this.requestedKey) this.current = bitmap;
+        this.touch(key);
+        if (key === this.requestedKey)
+          this.adopt(key, Number.parseInt(key, 10), bitmap);
         while (this.cache.size > CACHE_SIZE) {
-          const oldest = this.cache.keys().next().value as string | undefined;
-          if (oldest === undefined) break;
-          const evicted = this.cache.get(oldest);
-          this.cache.delete(oldest);
-          if (evicted !== this.current) evicted?.close();
+          let evicted = false;
+          for (const oldest of this.cache.keys()) {
+            if (
+              oldest === this.requestedKey ||
+              oldest === this.currentKey ||
+              this.recentKeys.includes(oldest)
+            )
+              continue;
+            const bitmapToClose = this.cache.get(oldest);
+            this.cache.delete(oldest);
+            if (bitmapToClose !== this.current) bitmapToClose?.close();
+            evicted = true;
+            break;
+          }
+          if (!evicted) break;
         }
         return bitmap;
       } finally {
@@ -171,9 +457,13 @@ export class VideoFrameSource {
   }
 
   dispose() {
+    this.generation += 1;
+    this.resetStreams();
     this.cache.forEach((frame) => frame.close());
     this.cache.clear();
     this.current = null;
+    this.currentKey = "";
+    this.currentFrame = -1;
     this.input.dispose();
   }
 }

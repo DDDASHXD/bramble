@@ -8,6 +8,7 @@ import type {
   MediaTime,
   Result,
   SequenceId,
+  TrackId,
 } from "./types";
 import { editorError, err, ok } from "./types";
 import type { EditorServices } from "./services";
@@ -35,6 +36,7 @@ export interface SessionState {
   selectedItemIds: ItemId[];
   selectedKeyframeIds: string[];
   focusedItemId: ItemId | null;
+  focusedTrackId: TrackId | null;
   activeTool: EditorTool;
   playhead: MediaTime;
   timelineZoom: number;
@@ -117,6 +119,7 @@ const defaults = (): Omit<EditorState, "project"> => ({
     selectedItemIds: [],
     selectedKeyframeIds: [],
     focusedItemId: null,
+    focusedTrackId: null,
     activeTool: "select",
     playhead: { ticks: 0, timebase: 1_000_000 },
     timelineZoom: 1,
@@ -313,6 +316,7 @@ export const createEditorStore = (
           selectedItemIds: [],
           selectedKeyframeIds: [],
           focusedItemId: null,
+          focusedTrackId: null,
         },
         runtime: { ...state.runtime, hydrated: true, dirty: false },
       });

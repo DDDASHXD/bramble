@@ -119,7 +119,7 @@ export interface PenPath {
 }
 export interface TimelineItem {
   id: ItemId;
-  kind: "clip" | "shape" | "text" | "drawing" | "adjustment" | "composition";
+  kind: "clip" | "shape" | "text" | "drawing" | "adjustment" | "composition" | "transition";
   name: string;
   range: TimeRange;
   sourceRange?: TimeRange;
@@ -153,6 +153,8 @@ export interface Track {
   height: number;
   color?: string;
   keyframesEnabled?: boolean;
+  /** Property path drawn on the clip automation lane. */
+  keyframeLane?: string;
   items: TimelineItem[];
 }
 export interface Marker {

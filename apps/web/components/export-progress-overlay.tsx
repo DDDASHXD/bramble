@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { Progress } from "@playcanvas/pcui/react";
 import { Button } from "@workspace/ui/components/button";
+import { Progress } from "@workspace/ui/components/progress";
 import { useMediaWorkflow } from "./media-workflow";
 
 export default function ExportProgressOverlay() {
@@ -26,9 +26,7 @@ export default function ExportProgressOverlay() {
           </div>
           <span className="font-mono text-xs text-foreground">{percent}%</span>
         </div>
-        <div className="max-w-full overflow-hidden">
-          <Progress value={percent} width={390} />
-        </div>
+        <Progress value={percent} />
         <div className="mt-3 flex items-center justify-between gap-4">
           <p className="text-[10px] text-muted-foreground">
             Keep this tab open until the download begins.

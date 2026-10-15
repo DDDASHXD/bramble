@@ -2,7 +2,14 @@
 /* eslint-disable react-hooks/refs -- pointer gesture handlers intentionally read live canvas refs */
 import React from "react";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
-import { PauseIcon, PlayIcon, SkipBackIcon, SkipForwardIcon } from "lucide-react";
+import {
+  FlagIcon,
+  PauseIcon,
+  PlayIcon,
+  RepeatIcon,
+  SkipBackIcon,
+  SkipForwardIcon,
+} from "lucide-react";
 import { Button } from "@workspace/ui/components/button";
 import {
   Tabs,
@@ -21,6 +28,7 @@ import {
   evaluateTimelineItem,
   selectActiveSequence,
   selectFocusedItem,
+  selectDestinationTrack,
   createId,
   defaultTransform,
   timeToSeconds,
@@ -34,7 +42,7 @@ import {
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
 import { useMediaWorkflow } from "../media-workflow";
-import { transitionProgress } from "@/lib/transitions";
+import { transitionDrawState, transitionProgress } from "@/lib/transitions";
 
 const format = (seconds: number, fps = 25) => {
   const safe = Math.max(0, seconds);
@@ -120,17 +128,26 @@ export default function Player() {
   const isAudioOnly = React.useCallback(
     (item: TimelineItem) => {
       if (item.kind !== "clip" || !item.assetId) return false;
+      const onAudioTrack = sequence?.tracks.some(
+        (track) =>
+          track.kind === "audio" &&
+          track.items.some((candidate) => candidate.id === item.id),
+      );
+      if (onAudioTrack) return true;
       const asset = projectAssets?.find((candidate) => candidate.id === item.assetId);
       return (
         (asset?.kind === "media" && asset.mediaKind === "audio") ||
         assets.get(item.assetId)?.file.type.startsWith("audio/") === true
       );
     },
-    [assets, projectAssets],
+    [assets, projectAssets, sequence],
   );
   const media = React.useRef(new Map<string, HTMLImageElement>());
   const audio = React.useRef(new Map<string, HTMLAudioElement>());
-  const [, invalidateFrame] = React.useReducer((value: number) => value + 1, 0);
+  const [frameVersion, invalidateFrame] = React.useReducer(
+    (value: number) => value + 1,
+    0,
+  );
   const raf = React.useRef(0);
   const previewAsset = previewAssetId ? assets.get(previewAssetId) : undefined;
   const duration = Math.max(
@@ -178,9 +195,9 @@ export default function Player() {
           const sourceOffset =
             timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
             (playhead - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
-          if (Math.abs(element.currentTime - sourceOffset) > 0.2)
+          if (Math.abs(element.currentTime - sourceOffset) > Math.max(0.05, 2 / sequenceFrameRate))
             element.currentTime = Math.max(0, sourceOffset);
-          const transition = transitionProgress(item, playhead);
+          const transition = transitionProgress(item, playhead, track);
           element.volume = Math.max(
             0,
             Math.min(1, item.audio?.volume ?? 1) *
@@ -241,6 +258,11 @@ export default function Player() {
       if (matchesShortcut(event, "playback.toggle")) {
         event.preventDefault();
         togglePlayback();
+      } else if (matchesShortcut(event, "playback.loop")) {
+        event.preventDefault();
+        store.updateSession({
+          loopPlayback: !store.getState().session.loopPlayback,
+        });
       } else if (
         matchesShortcut(event, "playback.seekBack") ||
         matchesShortcut(event, "playback.seekForward") ||
@@ -291,6 +313,10 @@ export default function Player() {
     return () => window.removeEventListener("keydown", onKey);
   }, [duration, sequence, store, togglePlayback]);
   const playbackResolution = exporting ? 1 : session.playbackResolution;
+  const sequenceWidth = sequence?.width ?? 1920;
+  const sequenceHeight = sequence?.height ?? 1080;
+  const canvasWidth = Math.max(1, Math.round(sequenceWidth * playbackResolution));
+  const canvasHeight = Math.max(1, Math.round(sequenceHeight * playbackResolution));
   const prepareFrame = React.useCallback(
     async (time: number) => {
       if (!sequence) return;
@@ -384,54 +410,41 @@ export default function Player() {
     if (!target || !sequence) return;
     const ctx = target.getContext("2d");
     if (!ctx) return;
+    ctx.setTransform(playbackResolution, 0, 0, playbackResolution, 0, 0);
+    ctx.imageSmoothingEnabled = playbackResolution < 1;
+    ctx.imageSmoothingQuality = playbackResolution <= 0.25 ? "low" : "medium";
     ctx.fillStyle = background;
-    ctx.fillRect(0, 0, target.width, target.height);
+    ctx.fillRect(0, 0, sequenceWidth, sequenceHeight);
     const tracks = [...sequence.tracks]
       .sort((a, b) => b.order - a.order)
       .filter((t) => t.visible && t.kind !== "audio");
     for (const track of tracks)
-      for (const sourceItem of [...track.items].sort(
-        (a, b) => timeToSeconds(a.range.start) - timeToSeconds(b.range.start),
-      )) {
+      for (const sourceItem of [...track.items].sort((a, b) => {
+        const delta = timeToSeconds(a.range.start) - timeToSeconds(b.range.start);
+        return delta === 0 ? a.id.localeCompare(b.id) : delta;
+      })) {
         const item = evaluateTimelineItem(sourceItem, playhead);
-        if (!item.enabled || !activeAt(item, playhead)) continue;
+        if (!item.enabled || !activeAt(item, playhead) || item.kind === "transition")
+          continue;
         ctx.save();
-        const transition = transitionProgress(item, playhead);
-        const transitionId =
-          item.transitionIn?.definitionId ?? item.transitionOut?.definitionId;
-        let transitionOpacity = Math.min(transition.incoming, transition.outgoing);
-        if (transitionId === "wipe-left") {
-          transitionOpacity = item.transitionOut ? 1 : transitionOpacity;
-          if (item.transitionIn) {
-            ctx.beginPath();
-            ctx.rect(
-              target.width * (1 - transition.incoming),
-              0,
-              target.width * transition.incoming,
-              target.height,
-            );
-            ctx.clip();
-          }
-        } else if (transitionId === "dip-to-black") {
-          transitionOpacity = Math.min(
-            item.transitionIn ? Math.max(0, transition.incoming * 2 - 1) : 1,
-            item.transitionOut ? Math.max(0, transition.outgoing * 2 - 1) : 1,
-          );
-        }
-        ctx.globalAlpha = item.opacity * transitionOpacity;
-        ctx.globalCompositeOperation = item.blendMode as GlobalCompositeOperation;
-        const { x, y } = itemCenter(item, target.width, target.height);
-        const slideOffset =
-          transitionId === "slide-left"
-            ? item.transitionIn
-              ? target.width * (1 - transition.incoming)
-              : item.transitionOut
-                ? -target.width * (1 - transition.outgoing)
-                : 0
-            : 0;
-        ctx.translate(x + slideOffset, y);
+        const visual = transitionDrawState(
+          item,
+          playhead,
+          sequenceWidth,
+          track,
+        );
+        visual.clip?.(ctx, sequenceWidth, sequenceHeight);
+        ctx.globalAlpha = item.opacity * visual.opacity;
+        ctx.globalCompositeOperation = (visual.composite ??
+          item.blendMode) as GlobalCompositeOperation;
+        if (visual.filter) ctx.filter = visual.filter;
+        const { x, y } = itemCenter(item, sequenceWidth, sequenceHeight);
+        ctx.translate(x + visual.translateX, y + visual.translateY);
         ctx.rotate((item.transform.rotation * Math.PI) / 180);
-        ctx.scale(item.transform.scale.x, item.transform.scale.y);
+        ctx.scale(
+          item.transform.scale.x * visual.scale,
+          item.transform.scale.y * visual.scale,
+        );
         if (item.kind === "text" && item.text) {
           ctx.fillStyle = item.text.style.color;
           ctx.font = `${item.text.style.fontWeight} ${item.text.style.fontSize}px ${item.text.style.fontFamily}`;
@@ -507,20 +520,39 @@ export default function Player() {
             timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
             (playhead - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
           if (runtime?.frameSource) {
-            const source = runtime.frameSource.frameAt(sourceTime, playbackResolution);
+            const source = runtime.frameSource.frameAt(
+              sourceTime,
+              playbackResolution,
+              true,
+            );
             if (!runtime.frameSource.isFrameReady(sourceTime, playbackResolution)) {
-              if (session.playing) {
-                runtime.frameSource.prefetch(
-                  sourceTime,
-                  playbackResolution,
-                  invalidateFrame,
-                );
-              } else {
-                void runtime.frameSource
-                  .requestFrame(sourceTime, playbackResolution)
-                  .then(() => invalidateFrame())
-                  .catch(() => undefined);
-              }
+              const playing = session.playing;
+              const sharingAsset = sequence.tracks.some((candidateTrack) =>
+                candidateTrack.items.some(
+                  (candidate) =>
+                    candidate.id !== item.id &&
+                    candidate.assetId === item.assetId &&
+                    candidate.enabled &&
+                    activeAt(candidate, playhead),
+                ),
+              );
+              const request =
+                !playing || sharingAsset
+                  ? runtime.frameSource.requestFrame(
+                      sourceTime,
+                      playbackResolution,
+                    )
+                  : runtime.frameSource.requestPreview(
+                      sourceTime,
+                      playbackResolution,
+                    );
+              void request
+                .then((frame) => {
+                  if (frame) invalidateFrame();
+                  if (playing)
+                    runtime.frameSource?.prefetch(sourceTime, playbackResolution);
+                })
+                .catch(() => undefined);
             }
             if (source) {
               const crop = item.masks.find((mask) => mask.id === "crop")?.data as
@@ -577,6 +609,13 @@ export default function Player() {
           }
         }
         ctx.restore();
+        if (visual.flash && visual.flash.alpha > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = visual.flash.alpha;
+          ctx.fillStyle = visual.flash.color;
+          ctx.fillRect(0, 0, sequenceWidth, sequenceHeight);
+          ctx.restore();
+        }
       }
   }, [
     assets,
@@ -584,8 +623,11 @@ export default function Player() {
     ensureMedia,
     playbackResolution,
     playhead,
+    sequenceWidth,
+    sequenceHeight,
     sequence,
     session.playing,
+    frameVersion,
   ]);
   React.useEffect(() => {
     draw();
@@ -595,14 +637,23 @@ export default function Player() {
       cancelAnimationFrame(raf.current);
       return;
     }
-    const startedAt = performance.now();
-    const startPlayhead = timeToSeconds(store.getState().session.playhead);
+    let startedAt = performance.now();
+    let origin = timeToSeconds(store.getState().session.playhead);
+    let lastWritten = origin;
     const frameRate = sequence
       ? sequence.frameRate.numerator / sequence.frameRate.denominator
       : 25;
-    let displayedFrame = Math.floor(startPlayhead * frameRate);
+    const seekThreshold = 0.75 / frameRate;
+    let displayedFrame = Math.floor(origin * frameRate);
     const tick = (now: number) => {
-      const elapsedPlayhead = startPlayhead + (now - startedAt) / 1000;
+      const sessionHead = timeToSeconds(store.getState().session.playhead);
+      if (Math.abs(sessionHead - lastWritten) > seekThreshold) {
+        startedAt = now;
+        origin = sessionHead;
+        lastWritten = sessionHead;
+        displayedFrame = Math.floor(origin * frameRate);
+      }
+      const elapsedPlayhead = origin + (now - startedAt) / 1000;
       if (duration <= 0) {
         store.updateSession({ playing: false, playhead: secondsToTime(0) });
         return;
@@ -615,7 +666,8 @@ export default function Player() {
       const frame = Math.floor(next * frameRate);
       if (frame !== displayedFrame) {
         displayedFrame = frame;
-        store.updateSession({ playhead: secondsToTime(frame / frameRate) });
+        lastWritten = frame / frameRate;
+        store.updateSession({ playhead: secondsToTime(lastWritten) });
       }
       raf.current = requestAnimationFrame(tick);
     };
@@ -635,11 +687,13 @@ export default function Player() {
     rotation: number;
     transform: Transform2D;
     handle: ResizeHandle | null;
+    historyKey: string;
   } | null>(null);
   const resizeHandleAt = (clientX: number, clientY: number) => {
     if (
       !focusedAtPlayhead ||
       isAudioOnly(focusedAtPlayhead) ||
+      focusedAtPlayhead.kind === "transition" ||
       !canvas.current ||
       !sequence
     )
@@ -679,6 +733,7 @@ export default function Player() {
           !sourceItem ||
           !sourceItem.enabled ||
           isAudioOnly(sourceItem) ||
+          sourceItem.kind === "transition" ||
           !activeAt(sourceItem, playhead)
         )
           continue;
@@ -703,9 +758,15 @@ export default function Player() {
   };
   const focusItemAt = (clientX: number, clientY: number) => {
     const item = itemAt(clientX, clientY);
+    const trackId = item
+      ? sequence?.tracks.find((track) =>
+          track.items.some((candidate) => candidate.id === item.id),
+        )?.id
+      : undefined;
     store.updateSession({
       selectedItemIds: item ? [item.id] : [],
       focusedItemId: item?.id ?? null,
+      ...(trackId ? { focusedTrackId: trackId } : {}),
     });
     return item;
   };
@@ -717,7 +778,13 @@ export default function Player() {
     const state = store.getState();
     const currentSequence = selectActiveSequence(state);
     const sourceItem = selectFocusedItem(state);
-    if (!sourceItem || isAudioOnly(sourceItem) || !canvas.current || !currentSequence)
+    if (
+      !sourceItem ||
+      sourceItem.kind === "transition" ||
+      isAudioOnly(sourceItem) ||
+      !canvas.current ||
+      !currentSequence
+    )
       return;
     const currentPlayhead = timeToSeconds(state.session.playhead);
     const currentItem = evaluateTimelineItem(sourceItem, currentPlayhead);
@@ -749,6 +816,7 @@ export default function Player() {
       rotation: currentItem.transform.rotation,
       transform: currentItem.transform,
       handle: forcedHandle ?? resizeHandleAt(clientX, clientY)?.id ?? null,
+      historyKey: `canvas:${currentItem.id}:${crypto.randomUUID()}`,
     };
     return true;
   };
@@ -806,7 +874,7 @@ export default function Player() {
   const beginDrawing = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (store.getState().session.activeTool !== "pen" || !canvas.current || !sequence)
       return false;
-    const track = sequence.tracks.find((candidate) => candidate.kind !== "audio");
+    const track = selectDestinationTrack(store.getState());
     if (!track) return false;
     event.preventDefault();
     const rect = canvas.current.getBoundingClientRect();
@@ -835,7 +903,11 @@ export default function Player() {
       trackId: track.id,
       item,
     });
-    store.updateSession({ selectedItemIds: [itemId], focusedItemId: itemId });
+    store.updateSession({
+      selectedItemIds: [itemId],
+      focusedItemId: itemId,
+      focusedTrackId: track.id,
+    });
     const move = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== event.pointerId || !canvas.current) return;
       const bounds = canvas.current.getBoundingClientRect();
@@ -931,6 +1003,7 @@ export default function Player() {
           for (const item of track.items) {
             if (
               item.id === g.itemId ||
+              item.kind === "transition" ||
               !item.enabled ||
               !activeAt(item, currentPlayhead)
             )
@@ -1135,7 +1208,7 @@ export default function Player() {
           ...(currentTrack?.keyframesEnabled ? { keyframes } : {}),
         },
       },
-      { mergeKey: `canvas:${g.itemId}` },
+      { mergeKey: g.historyKey },
     );
   };
   return (
@@ -1147,18 +1220,8 @@ export default function Player() {
       className="h-full w-full"
     >
       <TabsList className="shrink-0">
-        <TabsTrigger
-          value="timeline"
-          className="data-active:rounded-t-sm data-active:rounded-b-none data-active:bg-background"
-        >
-          Timeline
-        </TabsTrigger>
-        <TabsTrigger
-          value="preview"
-          className="data-active:rounded-t-sm data-active:rounded-b-none data-active:bg-background"
-        >
-          Preview
-        </TabsTrigger>
+        <TabsTrigger value="timeline">Timeline</TabsTrigger>
+        <TabsTrigger value="preview">Preview</TabsTrigger>
       </TabsList>
       <TabsContent
         value="timeline"
@@ -1172,15 +1235,17 @@ export default function Player() {
           >
             <canvas
               ref={canvas}
-              width={sequence?.width ?? 1920}
-              height={sequence?.height ?? 1080}
+              width={canvasWidth}
+              height={canvasHeight}
               className={`max-h-full max-w-full touch-none ${session.activeTool === "pen" ? "cursor-crosshair" : ""}`}
+              style={{ width: sequenceWidth, height: sequenceHeight }}
               onMouseDown={(event) => mouseDown(event, null)}
               onPointerDown={(event) => {
                 if (!beginDrawing(event)) pointerDown(event, null);
               }}
             />
             {focusedAtPlayhead &&
+              focusedAtPlayhead.kind !== "transition" &&
               !isAudioOnly(focusedAtPlayhead) &&
               sequence &&
               canvasBounds &&
@@ -1244,6 +1309,28 @@ export default function Player() {
               <Button
                 size="icon-sm"
                 variant="ghost"
+                aria-label="Place marker"
+                disabled={!sequence}
+                onClick={() => {
+                  if (!sequence) return;
+                  const markerNumber = sequence.markers.length + 1;
+                  store.dispatch({
+                    type: "marker/add",
+                    sequenceId: sequence.id,
+                    marker: {
+                      id: createId("MarkerId"),
+                      time: session.playhead,
+                      name: `Marker ${markerNumber}`,
+                      color: "#eab308",
+                    },
+                  });
+                }}
+              >
+                <FlagIcon />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
                 onClick={() => store.updateSession({ playhead: secondsToTime(0) })}
               >
                 <SkipBackIcon />
@@ -1259,6 +1346,17 @@ export default function Player() {
                 }
               >
                 <SkipForwardIcon />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant={session.loopPlayback ? "secondary" : "ghost"}
+                aria-label="Toggle playback looping"
+                aria-pressed={session.loopPlayback}
+                onClick={() =>
+                  store.updateSession({ loopPlayback: !session.loopPlayback })
+                }
+              >
+                <RepeatIcon />
               </Button>
             </div>
             <div className="flex w-full items-center justify-end gap-2">

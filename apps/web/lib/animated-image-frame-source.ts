@@ -10,6 +10,8 @@ export class AnimatedImageFrameSource {
   private readonly cache = new Map<string, ImageBitmap>();
   private readonly pending = new Map<string, Promise<ImageBitmap | null>>();
   private current: ImageBitmap | null = null;
+  private currentKey = "";
+  private currentFrame = -1;
   private requestedKey = "";
 
   private constructor(
@@ -74,12 +76,37 @@ export class AnimatedImageFrameSource {
     return `${this.frameIndex(time)}:${resolution}`;
   }
 
-  frameAt(time: number, resolution: number) {
+  private adopt(key: string, frame: number, bitmap: ImageBitmap) {
+    this.current = bitmap;
+    this.currentKey = key;
+    this.currentFrame = frame;
+  }
+
+  private nearbyFrame(time: number, resolution: number) {
+    const frame = this.frameIndex(time);
+    for (let offset = 1; offset <= 12; offset += 1) {
+      const previous = this.cache.get(`${frame - offset}:${resolution}`);
+      if (previous) return previous;
+    }
+    if (
+      this.current &&
+      this.currentFrame >= 0 &&
+      this.currentFrame <= frame &&
+      frame - this.currentFrame <= 12
+    )
+      return this.current;
+    return null;
+  }
+
+  frameAt(time: number, resolution: number, holdPrevious = false) {
     const key = this.keyFor(time, resolution);
     this.requestedKey = key;
     const exact = this.cache.get(key);
-    if (exact) this.current = exact;
-    return exact ?? this.current;
+    if (exact) {
+      this.adopt(key, this.frameIndex(time), exact);
+      return exact;
+    }
+    return holdPrevious ? this.nearbyFrame(time, resolution) : null;
   }
 
   isFrameReady(time: number, resolution: number) {
@@ -91,17 +118,30 @@ export class AnimatedImageFrameSource {
     const key = `${frameIndex}:${resolution}`;
     this.requestedKey = key;
     const cached = this.cache.get(key);
-    if (cached) return Promise.resolve(cached);
+    if (cached) {
+      this.adopt(key, frameIndex, cached);
+      return Promise.resolve(cached);
+    }
     const existing = this.pending.get(key);
     if (existing) return existing;
-    const request = this.decode(frameIndex, resolution, key).finally(() => this.pending.delete(key));
+    const request = this.decode(frameIndex, resolution, key).finally(() =>
+      this.pending.delete(key),
+    );
     this.pending.set(key, request);
     return request;
   }
 
-  prefetch(time: number, resolution: number, onFrame: () => void) {
-    void this.requestFrame(time, resolution).then(() => onFrame()).catch(() => undefined);
-    void this.requestFrame(time + 1 / Math.max(1, this.frameRate), resolution).then(() => onFrame()).catch(() => undefined);
+  requestPreview(time: number, resolution: number) {
+    return this.requestFrame(time, resolution);
+  }
+
+  prefetch(time: number, resolution: number, onFrame?: () => void) {
+    void this.requestFrame(time, resolution)
+      .then(() => onFrame?.())
+      .catch(() => undefined);
+    void this.requestFrame(time + 1 / Math.max(1, this.frameRate), resolution)
+      .then(() => onFrame?.())
+      .catch(() => undefined);
   }
 
   private async decode(frameIndex: number, resolution: number, key: string) {
@@ -113,16 +153,21 @@ export class AnimatedImageFrameSource {
         : await createImageBitmap(frame, {
             resizeWidth: Math.max(1, Math.round(this.width * resolution)),
             resizeHeight: Math.max(1, Math.round(this.height * resolution)),
-            resizeQuality: "medium",
+            resizeQuality: resolution <= 0.25 ? "pixelated" : "low",
           });
       this.cache.set(key, bitmap);
-      if (key === this.requestedKey) this.current = bitmap;
+      if (key === this.requestedKey) this.adopt(key, frameIndex, bitmap);
       while (this.cache.size > CACHE_SIZE) {
-        const oldest = this.cache.keys().next().value as string | undefined;
-        if (!oldest) break;
-        const evicted = this.cache.get(oldest);
-        this.cache.delete(oldest);
-        if (evicted !== this.current) evicted?.close();
+        let evicted = false;
+        for (const oldest of this.cache.keys()) {
+          if (oldest === this.requestedKey || oldest === this.currentKey) continue;
+          const bitmapToClose = this.cache.get(oldest);
+          this.cache.delete(oldest);
+          if (bitmapToClose !== this.current) bitmapToClose?.close();
+          evicted = true;
+          break;
+        }
+        if (!evicted) break;
       }
       return bitmap;
     } finally {
@@ -134,6 +179,8 @@ export class AnimatedImageFrameSource {
     this.cache.forEach((frame) => frame.close());
     this.cache.clear();
     this.current = null;
+    this.currentKey = "";
+    this.currentFrame = -1;
     this.decoder.close();
   }
 }

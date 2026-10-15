@@ -4,6 +4,7 @@ import React from "react";
 import {
   createId,
   secondsToTime,
+  selectDestinationTrack,
   timeToSeconds,
   type ProjectCommand,
   type TimelineItem,
@@ -25,6 +26,7 @@ import {
   MenubarSubTrigger,
   MenubarTrigger,
 } from "@workspace/ui/components/menubar";
+import { Input } from "@workspace/ui/components/input";
 import AppPane from "./app-pane";
 import { useMediaWorkflow } from "./media-workflow";
 import type { OverlayKind } from "./editor-overlays";
@@ -33,6 +35,65 @@ import { useTheme } from "next-themes";
 import { APP_THEMES } from "./theme-provider";
 
 const AUTO_TRANSITION_KEY = "bramble:auto-transition:v1";
+
+const ThemeSubmenu = () => {
+  const { theme = "classic", setTheme } = useTheme();
+  const [query, setQuery] = React.useState("");
+  const normalized = query.trim().toLowerCase();
+  const matches = APP_THEMES.filter((option) => {
+    if (!normalized) return true;
+    const haystack =
+      `${option.label} ${option.value.replaceAll("-", " ")}`.toLowerCase();
+    return haystack.includes(normalized);
+  });
+  return (
+    <MenubarSub onOpenChange={(open) => { if (!open) setQuery(""); }}>
+      <MenubarSubTrigger>Themes</MenubarSubTrigger>
+      <MenubarSubContent className="w-56">
+        <div
+          className="px-1 pb-1"
+          onKeyDown={(event) => {
+            if (
+              event.key === "ArrowDown" ||
+              event.key === "ArrowUp" ||
+              event.key === "Enter" ||
+              event.key === "Escape" ||
+              event.key === "Tab"
+            )
+              return;
+            event.stopPropagation();
+          }}
+        >
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search themes"
+            aria-label="Search themes"
+            autoComplete="off"
+            autoFocus
+            className="h-7 text-xs"
+          />
+        </div>
+        <MenubarSeparator />
+        <MenubarRadioGroup value={theme} onValueChange={setTheme}>
+          <div className="max-h-64 overflow-y-auto">
+            {matches.length ? (
+              matches.map((option) => (
+                <MenubarRadioItem key={option.value} value={option.value}>
+                  {option.label}
+                </MenubarRadioItem>
+              ))
+            ) : (
+              <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                No themes match
+              </p>
+            )}
+          </div>
+        </MenubarRadioGroup>
+      </MenubarSubContent>
+    </MenubarSub>
+  );
+};
 
 const download = (name: string, blob: Blob) => {
   const url = URL.createObjectURL(blob);
@@ -49,13 +110,27 @@ export default function AppMenu({
   openOverlay(kind: Exclude<OverlayKind, null>): void;
 }) {
   const store = useEditorStore();
-  const { theme = "classic", setTheme } = useTheme();
-  const state = useEditorSelector((snapshot) => snapshot);
+  const project = useEditorSelector((snapshot) => snapshot.project);
+  const canUndo = useEditorSelector((snapshot) => snapshot.canUndo);
+  const canRedo = useEditorSelector((snapshot) => snapshot.canRedo);
+  const autoTransition = useEditorSelector(
+    (snapshot) => snapshot.preferences.autoTransition,
+  );
+  const activeSequenceId = useEditorSelector(
+    (snapshot) => snapshot.session.activeSequenceId,
+  );
+  const selectedItemIds = useEditorSelector(
+    (snapshot) => snapshot.session.selectedItemIds,
+  );
+  const snapping = useEditorSelector((snapshot) => snapshot.session.snapping);
+  const timelineZoom = useEditorSelector((snapshot) => snapshot.session.timelineZoom);
+  const loopPlayback = useEditorSelector((snapshot) => snapshot.session.loopPlayback);
   const {
     importFiles,
     addTrack,
     removeSelected,
     splitSelected,
+    duplicateSelected,
     exportProject,
     exportFrame,
     exporting,
@@ -66,7 +141,6 @@ export default function AppMenu({
     openRecentProject,
     assets,
     separateAudio,
-    mergeAudioAndVideo,
   } = useMediaWorkflow();
   const mediaInput = React.useRef<HTMLInputElement>(null);
   const projectInput = React.useRef<HTMLInputElement>(null);
@@ -75,31 +149,30 @@ export default function AppMenu({
     const saved = localStorage.getItem(AUTO_TRANSITION_KEY);
     if (saved !== null) store.updatePreferences({ autoTransition: saved === "true" });
   }, [store]);
-  const project = state.project;
   const sequence = project?.sequences.find(
-    (item) => item.id === state.session.activeSequenceId,
+    (item) => item.id === activeSequenceId,
   );
   const selected = React.useMemo(
     () =>
       sequence?.tracks.flatMap((track) =>
-        track.items.filter((item) => state.session.selectedItemIds.includes(item.id)),
+        track.items.filter((item) => selectedItemIds.includes(item.id)),
       ) ?? [],
-    [sequence, state.session.selectedItemIds],
+    [sequence, selectedItemIds],
   );
-  const selectedMediaKinds = selected.map((item) => {
-    const asset = item.assetId
-      ? project?.assets.find((candidate) => candidate.id === item.assetId)
-      : undefined;
-    return asset?.kind === "media" ? asset.mediaKind : undefined;
-  });
-  const canSeparateAudio =
-    selected.length === 1 &&
-    selectedMediaKinds[0] === "video" &&
-    Boolean(selected[0]?.assetId && assets.get(selected[0].assetId)?.waveform);
-  const canMergeAudioAndVideo =
-    selected.length === 2 &&
-    selectedMediaKinds.includes("video") &&
-    selectedMediaKinds.includes("audio");
+  const canSeparateAudio = (() => {
+    if (selected.length !== 1 || !selected[0]?.assetId) return false;
+    const item = selected[0];
+    const asset = project?.assets.find((candidate) => candidate.id === item.assetId);
+    const sourceTrack = sequence?.tracks.find((track) =>
+      track.items.some((candidate) => candidate.id === item.id),
+    );
+    return (
+      sourceTrack?.kind !== "audio" &&
+      asset?.kind === "media" &&
+      asset.mediaKind === "video" &&
+      Boolean(assets.get(item.assetId)?.waveform)
+    );
+  })();
   const reportMediaError = (fallback: string) => (error: unknown) =>
     window.alert(error instanceof Error ? error.message : fallback);
 
@@ -140,7 +213,7 @@ export default function AppMenu({
       (item) => item.id === current.session.activeSequenceId,
     );
     if (!active || clipboard.length === 0) return;
-    const target = active.tracks.find((track) => track.kind !== "audio");
+    const target = selectDestinationTrack(current);
     if (!target) return;
     const commands: ProjectCommand[] = clipboard.map((item, index) => ({
       type: "item/add",
@@ -161,35 +234,6 @@ export default function AppMenu({
     copy();
     removeSelected();
   }, [copy, removeSelected]);
-  const duplicate = React.useCallback(() => {
-    const current = store.getState();
-    const active = current.project?.sequences.find(
-      (item) => item.id === current.session.activeSequenceId,
-    );
-    if (!active || selected.length === 0) return;
-    const target = active.tracks.find((track) => track.kind !== "audio");
-    if (!target) return;
-    store.transaction(
-      selected.map((item, index) => ({
-        type: "item/add" as const,
-        sequenceId: active.id,
-        trackId: target.id,
-        item: {
-          ...structuredClone(item),
-          id: createId("ItemId"),
-          range: {
-            ...item.range,
-            start: secondsToTime(
-              timeToSeconds(item.range.start) +
-                timeToSeconds(item.range.duration) +
-                index * 0.1,
-            ),
-          },
-        },
-      })),
-      { label: "Duplicate clips" },
-    );
-  }, [selected, store]);
   const selectAll = React.useCallback(() => {
     if (!sequence) return;
     const ids = sequence.tracks.flatMap((track) => track.items.map((item) => item.id));
@@ -197,10 +241,10 @@ export default function AppMenu({
   }, [sequence, store]);
   const trim = (side: "start" | "end") => {
     if (!sequence) return;
-    const at = timeToSeconds(state.session.playhead);
+    const at = timeToSeconds(store.getState().session.playhead);
     const commands: ProjectCommand[] = sequence.tracks.flatMap((track) =>
       track.items
-        .filter((item) => state.session.selectedItemIds.includes(item.id))
+        .filter((item) => selectedItemIds.includes(item.id))
         .flatMap((item) => {
           const start = timeToSeconds(item.range.start),
             end = start + timeToSeconds(item.range.duration);
@@ -234,7 +278,7 @@ export default function AppMenu({
     if (!sequence) return;
     const commands: ProjectCommand[] = sequence.tracks.flatMap((track) =>
       track.items
-        .filter((item) => state.session.selectedItemIds.includes(item.id))
+        .filter((item) => selectedItemIds.includes(item.id))
         .map((item) => ({
           type: "item/update" as const,
           sequenceId: sequence.id,
@@ -303,7 +347,7 @@ export default function AppMenu({
         paste();
       } else if (matchesShortcut(event, "edit.duplicate")) {
         event.preventDefault();
-        duplicate();
+        duplicateSelected();
       } else if (matchesShortcut(event, "edit.selectAll")) {
         event.preventDefault();
         selectAll();
@@ -334,7 +378,7 @@ export default function AppMenu({
     addTrack,
     copy,
     cut,
-    duplicate,
+    duplicateSelected,
     openOverlay,
     paste,
     saveProject,
@@ -439,10 +483,10 @@ export default function AppMenu({
           <MenubarTrigger>Edit</MenubarTrigger>
           <MenubarContent className="w-56">
             <MenubarGroup>
-              <MenubarItem disabled={!state.canUndo} onClick={() => store.undo()}>
+              <MenubarItem disabled={!canUndo} onClick={() => store.undo()}>
                 Undo<MenubarShortcut>{shortcutLabel("edit.undo")}</MenubarShortcut>
               </MenubarItem>
-              <MenubarItem disabled={!state.canRedo} onClick={() => store.redo()}>
+              <MenubarItem disabled={!canRedo} onClick={() => store.redo()}>
                 Redo<MenubarShortcut>{shortcutLabel("edit.redo")}</MenubarShortcut>
               </MenubarItem>
             </MenubarGroup>
@@ -457,7 +501,7 @@ export default function AppMenu({
               <MenubarItem disabled={!clipboard.length} onClick={paste}>
                 Paste<MenubarShortcut>{shortcutLabel("edit.paste")}</MenubarShortcut>
               </MenubarItem>
-              <MenubarItem disabled={!selected.length} onClick={duplicate}>
+              <MenubarItem disabled={!selected.length} onClick={() => duplicateSelected()}>
                 Duplicate
                 <MenubarShortcut>{shortcutLabel("edit.duplicate")}</MenubarShortcut>
               </MenubarItem>
@@ -498,16 +542,6 @@ export default function AppMenu({
             >
               Separate Audio
             </MenubarItem>
-            <MenubarItem
-              disabled={!canMergeAudioAndVideo}
-              onClick={() =>
-                mergeAudioAndVideo().catch(
-                  reportMediaError("Could not merge audio and video."),
-                )
-              }
-            >
-              Merge Audio and Video
-            </MenubarItem>
           </MenubarContent>
         </MenubarMenu>
         <MenubarMenu>
@@ -520,7 +554,7 @@ export default function AppMenu({
             <MenubarItem onClick={deleteEmptyTracks}>Delete Empty Tracks</MenubarItem>
             <MenubarSeparator />
             <MenubarCheckboxItem
-              checked={state.preferences.autoTransition}
+              checked={autoTransition}
               onCheckedChange={(checked) => {
                 store.updatePreferences({ autoTransition: checked });
                 localStorage.setItem(AUTO_TRANSITION_KEY, String(checked));
@@ -533,21 +567,10 @@ export default function AppMenu({
         <MenubarMenu>
           <MenubarTrigger>View</MenubarTrigger>
           <MenubarContent className="w-52">
-            <MenubarSub>
-              <MenubarSubTrigger>Themes</MenubarSubTrigger>
-              <MenubarSubContent className="w-48">
-                <MenubarRadioGroup value={theme} onValueChange={setTheme}>
-                  {APP_THEMES.map((option) => (
-                    <MenubarRadioItem key={option.value} value={option.value}>
-                      {option.label}
-                    </MenubarRadioItem>
-                  ))}
-                </MenubarRadioGroup>
-              </MenubarSubContent>
-            </MenubarSub>
+            <ThemeSubmenu />
             <MenubarSeparator />
             <MenubarCheckboxItem
-              checked={state.session.snapping}
+              checked={snapping}
               onCheckedChange={(checked) => store.updateSession({ snapping: checked })}
             >
               Snapping
@@ -556,7 +579,7 @@ export default function AppMenu({
             <MenubarItem
               onClick={() =>
                 store.updateSession({
-                  timelineZoom: Math.min(4, state.session.timelineZoom + 0.25),
+                  timelineZoom: Math.min(4, timelineZoom + 0.25),
                 })
               }
             >
@@ -565,7 +588,7 @@ export default function AppMenu({
             <MenubarItem
               onClick={() =>
                 store.updateSession({
-                  timelineZoom: Math.max(0.5, state.session.timelineZoom - 0.25),
+                  timelineZoom: Math.max(0.5, timelineZoom - 0.25),
                 })
               }
             >
@@ -584,12 +607,13 @@ export default function AppMenu({
           <MenubarTrigger>Playback</MenubarTrigger>
           <MenubarContent className="w-52">
             <MenubarCheckboxItem
-              checked={state.session.loopPlayback}
+              checked={loopPlayback}
               onCheckedChange={(checked) =>
                 store.updateSession({ loopPlayback: checked })
               }
             >
               Loop Playback
+              <MenubarShortcut>{shortcutLabel("playback.loop")}</MenubarShortcut>
             </MenubarCheckboxItem>
           </MenubarContent>
         </MenubarMenu>

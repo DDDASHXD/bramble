@@ -41,10 +41,10 @@ const Shell = ({
       className={`max-h-full overflow-auto rounded border border-border bg-card shadow-2xl ${wide ? "w-[620px]" : "w-[460px]"}`}
     >
       <div className="flex h-11 items-center border-b border-border px-4">
-        <h2 className="flex-1 text-sm font-semibold text-white">{title}</h2>
+        <h2 className="flex-1 text-sm font-semibold text-card-foreground">{title}</h2>
         {onClose && (
           <button
-            className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-white"
+            className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-card-foreground"
             onClick={onClose}
           >
             <XIcon size={16} />
@@ -368,7 +368,7 @@ export function ExportSettingsOverlay({
 export const AboutOverlay = ({ onClose }: { onClose(): void }) => (
   <Shell title="About Bramble" onClose={onClose}>
     <div className="p-8 text-center">
-      <div className="text-3xl font-semibold text-white">Bramble</div>
+      <div className="text-3xl font-semibold text-card-foreground">Bramble</div>
       <p className="mt-2 text-xs text-muted-foreground">
         A focused, local-first video editor.
       </p>
@@ -379,28 +379,45 @@ export const AboutOverlay = ({ onClose }: { onClose(): void }) => (
   </Shell>
 );
 
+const ShortcutCategoryList = ({
+  category,
+}: {
+  category: (typeof shortcutCategories)[number];
+}) => (
+  <section>
+    <h3 className="mb-2 text-xs font-semibold text-foreground">{category}</h3>
+    <div className="divide-y divide-border/60 border-y border-border/60">
+      {keyboardShortcuts
+        .filter((shortcut) => shortcut.category === category)
+        .map((shortcut) => (
+          <div
+            key={shortcut.id}
+            className="flex min-h-8 items-center justify-between gap-4 py-1.5 text-[11px]"
+          >
+            <span className="text-muted-foreground">{shortcut.label}</span>
+            <kbd className="shrink-0 rounded border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-foreground shadow-sm">
+              {shortcutLabel(shortcut.id)}
+            </kbd>
+          </div>
+        ))}
+    </div>
+  </section>
+);
+
+const shortcutGridCategories: readonly (typeof shortcutCategories)[number][] = [
+  "File",
+  "Tools",
+  "Edit",
+  "Playback",
+  "View",
+  "Sequence",
+];
+
 export const KeyboardShortcutsOverlay = ({ onClose }: { onClose(): void }) => (
   <Shell title="Keyboard shortcuts" onClose={onClose} wide>
-    <div className="grid grid-cols-2 gap-x-8 gap-y-6 p-5">
-      {shortcutCategories.map((category) => (
-        <section key={category}>
-          <h3 className="mb-2 text-xs font-semibold text-foreground">{category}</h3>
-          <div className="divide-y divide-border/60 border-y border-border/60">
-            {keyboardShortcuts
-              .filter((shortcut) => shortcut.category === category)
-              .map((shortcut) => (
-                <div
-                  key={shortcut.id}
-                  className="flex min-h-8 items-center justify-between gap-4 py-1.5 text-[11px]"
-                >
-                  <span className="text-muted-foreground">{shortcut.label}</span>
-                  <kbd className="shrink-0 rounded border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-foreground shadow-sm">
-                    {shortcutLabel(shortcut.id)}
-                  </kbd>
-                </div>
-              ))}
-          </div>
-        </section>
+    <div className="grid grid-cols-2 items-start gap-x-8 gap-y-6 p-5">
+      {shortcutGridCategories.map((category) => (
+        <ShortcutCategoryList key={category} category={category} />
       ))}
     </div>
   </Shell>

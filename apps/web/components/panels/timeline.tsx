@@ -30,11 +30,18 @@ import {
   EyeIcon,
   EyeOffIcon,
   AudioLinesIcon,
-  MergeIcon,
   DiamondIcon,
+  BlendIcon,
 } from "lucide-react";
 import { Button } from "@workspace/ui/components/button";
 import { Input } from "@workspace/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select";
 import {
   Dialog,
   DialogClose,
@@ -93,21 +100,103 @@ import {
 import {
   createId,
   evaluateKeyframes,
+  itemPatchForPath,
+  KEYFRAME_LANE_PROPERTIES,
+  keyframeLaneLabel,
+  keyframePointId,
   secondsToTime,
   selectActiveSequence,
+  selectKeyframeLane,
   timeToSeconds,
   type ItemId,
+  type Track,
   type TrackId,
   type AssetId,
   type ProjectCommand,
   type Keyframe,
+  type TimelineItem,
+  type MarkerId,
+  type SessionState,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
 import { useMediaWorkflow } from "../media-workflow";
-import { overlapSeconds, transitionPairCommands } from "@/lib/transitions";
+import {
+  TRANSITION_DRAG_TYPE,
+  autoTransitionCommands,
+  createTransitionItem,
+  hasDragType,
+  isTransitionItem,
+  overlapSeconds,
+  parseTransitionDrag,
+  DEFAULT_TRANSITION_SECONDS,
+  commandsForRemovingItems,
+} from "@/lib/transitions";
+import { TransitionLines } from "./transition-lines";
 
 const HEADER = 144;
+const PLAYHEAD_COLOR = "#4ea3ff";
+const sessionEqualsIgnoringPlayhead = (a: SessionState, b: SessionState) =>
+  a.activeSequenceId === b.activeSequenceId &&
+  a.selectedItemIds === b.selectedItemIds &&
+  a.selectedKeyframeIds === b.selectedKeyframeIds &&
+  a.focusedItemId === b.focusedItemId &&
+  a.focusedTrackId === b.focusedTrackId &&
+  a.activeTool === b.activeTool &&
+  a.timelineZoom === b.timelineZoom &&
+  a.timelineScroll === b.timelineScroll &&
+  a.snapping === b.snapping &&
+  a.dragPreview === b.dragPreview &&
+  a.playbackResolution === b.playbackResolution &&
+  a.playing === b.playing &&
+  a.loopPlayback === b.loopPlayback;
+
+const TimelinePlayhead = ({ pixelsPerSecond }: { pixelsPerSecond: number }) => {
+  const playhead = useEditorSelector((state) => state.session.playhead);
+  return (
+    <div
+      className="pointer-events-none absolute inset-y-0 z-40"
+      style={{ left: HEADER + timeToSeconds(playhead) * pixelsPerSecond }}
+    >
+      <div className="sticky top-0 z-40 flex h-9 w-0 justify-center">
+        <span
+          className="mt-0.5 block"
+          style={{
+            width: 0,
+            height: 0,
+            borderLeft: "7px solid transparent",
+            borderRight: "7px solid transparent",
+            borderTop: `12px solid ${PLAYHEAD_COLOR}`,
+            filter: "drop-shadow(0 1px 1px rgba(0,0,0,.45))",
+          }}
+        />
+      </div>
+      <div
+        className="absolute top-0 bottom-0 w-px -translate-x-1/2"
+        style={{ backgroundColor: PLAYHEAD_COLOR }}
+      />
+    </div>
+  );
+};
+const CLIP_DRAG_THRESHOLD = 5;
+const MARKER_DRAG_THRESHOLD = 3;
+const NEW_TRACK_HOVER_MS = 250;
+const TRACK_HEIGHT_DEFAULT = 72;
+const TRACK_HEIGHT_MIN = 40;
+const TRACK_HEIGHT_MIN_KEYFRAMES = 58;
+const TRACK_HEIGHT_MAX = 160;
+const trackAutomationPath = (track: Track) =>
+  track.keyframeLane ?? (track.kind === "audio" ? "audio.volume" : "opacity");
+const trackLaneOptions = (track: Track) => {
+  const extra = track.items.flatMap((item) => Object.keys(item.keyframes ?? {}));
+  return [
+    ...new Map(
+      [...KEYFRAME_LANE_PROPERTIES.map((property) => property.path), ...extra].map(
+        (path) => [path, { path, label: keyframeLaneLabel(path) }],
+      ),
+    ).values(),
+  ];
+};
 const TRACK_COLORS = [
   "#0ea5e9",
   "#6366f1",
@@ -118,20 +207,209 @@ const TRACK_COLORS = [
   "#eab308",
   "#22c55e",
 ];
+const trackSwatch = (color: string | undefined, index: number) =>
+  color ?? TRACK_COLORS[index % TRACK_COLORS.length];
+const clipFillColor = (hex: string, transition = false) =>
+  `color-mix(in srgb, ${hex} calc(var(--timeline-clip-${transition ? "transition-fill" : "fill"}) * 100%), var(--background))`;
+const MARKER_COLORS = [
+  "#eab308",
+  "#f97316",
+  "#ef4444",
+  "#ec4899",
+  "#8b5cf6",
+  "#3b82f6",
+  "#06b6d4",
+  "#22c55e",
+];
 const restrictTrackToVerticalAxis: Modifier = ({ transform }) => ({
   ...transform,
   x: 0,
 });
+
+const laneY = (value: number, min: number, max: number, height: number) => {
+  const span = max - min || 1;
+  return (1 - Math.max(0, Math.min(1, (value - min) / span))) * height;
+};
+
+const ClipKeyframeLane = ({
+  item,
+  path,
+  clipWidth,
+  pixelsPerSecond,
+  selectedKeys,
+  drag,
+  onSelect,
+  onBeginDrag,
+  onGrabLine,
+}: {
+  item: TimelineItem;
+  path: string;
+  clipWidth: number;
+  pixelsPerSecond: number;
+  selectedKeys: string[];
+  drag: {
+    keys: string[];
+    timeDelta: number;
+    valueDelta: number;
+    path?: string;
+  } | null;
+  onSelect: (event: React.PointerEvent<HTMLElement>, keys: string[]) => void;
+  onBeginDrag: (event: React.PointerEvent<HTMLElement>, anchorKey: string) => void;
+  onGrabLine: (event: React.PointerEvent<HTMLElement>, localTime: number) => void;
+}) => {
+  const lane = selectKeyframeLane(item, path);
+  const duration = Math.max(0.001, timeToSeconds(item.range.duration));
+  const laneFrames = (item.keyframes?.[lane.path] ?? []).map((frame) => {
+    const id = keyframePointId(item.id, lane.path, frame.time);
+    if (!drag?.keys.includes(id)) return frame;
+    const nextTime = Math.max(
+      0,
+      Math.min(duration, timeToSeconds(frame.time) + drag.timeDelta),
+    );
+    const nextValue =
+      typeof frame.value === "number" && drag.path === lane.path
+        ? Math.max(lane.min, Math.min(lane.max, frame.value + drag.valueDelta))
+        : frame.value;
+    return { ...frame, time: secondsToTime(nextTime), value: nextValue };
+  });
+  const height = 28;
+  const steps = Math.max(2, Math.ceil(clipWidth));
+  const points = Array.from({ length: steps + 1 }, (_, index) => {
+    const time = (index / steps) * duration;
+    const evaluated = evaluateKeyframes(laneFrames, time);
+    const value = typeof evaluated === "number" ? evaluated : lane.fallback;
+    return `${(index / steps) * clipWidth},${laneY(value, lane.min, lane.max, height)}`;
+  }).join(" ");
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[25]">
+      <div
+        data-keyframe-lane={lane.path}
+        className="pointer-events-auto absolute inset-x-0 bottom-1 top-6"
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          if ((event.target as HTMLElement).closest("[data-keyframe-ids]")) return;
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const localTime = Math.max(
+            0,
+            Math.min(duration, (event.clientX - bounds.left) / pixelsPerSecond),
+          );
+          const y = ((event.clientY - bounds.top) / Math.max(1, bounds.height)) * height;
+          const evaluated = evaluateKeyframes(laneFrames, localTime);
+          const curveValue =
+            typeof evaluated === "number" ? evaluated : lane.fallback;
+          const curveY = laneY(curveValue, lane.min, lane.max, height);
+          if (Math.abs(y - curveY) > 10) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onGrabLine(event, localTime);
+        }}
+      >
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+          viewBox={`0 0 ${Math.max(1, clipWidth)} ${height}`}
+          preserveAspectRatio="none"
+        >
+          <polyline
+            fill="none"
+            points={points}
+            stroke="rgba(0,0,0,.55)"
+            strokeWidth="3"
+            strokeLinejoin="round"
+          />
+          <polyline
+            fill="none"
+            points={points}
+            stroke="rgba(255,255,255,.92)"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+        </svg>
+        {laneFrames.map((frame, index) => {
+          const source = (item.keyframes?.[lane.path] ?? [])[index] ?? frame;
+          const time = timeToSeconds(frame.time);
+          const id = keyframePointId(item.id, lane.path, source.time);
+          const selected = selectedKeys.includes(id) || drag?.keys.includes(id);
+          const value =
+            typeof frame.value === "number" ? frame.value : lane.fallback;
+          const left = Math.max(
+            6,
+            Math.min(clipWidth - 6, time * pixelsPerSecond),
+          );
+          return (
+            <button
+              key={id}
+              type="button"
+              data-keyframe-ids={JSON.stringify([id])}
+              aria-label={`${lane.path} keyframe at ${time.toFixed(2)} seconds`}
+              title={`${keyframeLaneLabel(lane.path)} · ${time.toFixed(2)}s`}
+              className="absolute z-30 flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
+              style={{
+                left,
+                top: `${(laneY(value, lane.min, lane.max, height) / height) * 100}%`,
+              }}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onSelect(event, [id]);
+                if (event.shiftKey && selectedKeys.includes(id)) return;
+                onBeginDrag(event, id);
+              }}
+            >
+              <span
+                className={`block size-2.5 rotate-45 border shadow-sm ${
+                  selected ? "border-white bg-sky-400" : "border-black/80 bg-white"
+                }`}
+              />
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+const TrackResizeHandle = ({
+  edge,
+  label,
+  onPointerDown,
+  onDoubleClick,
+}: {
+  edge: "top" | "bottom";
+  label: string;
+  onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
+  onDoubleClick: (event: React.MouseEvent<HTMLDivElement>) => void;
+}) => (
+  <div
+    data-track-resize
+    role="separator"
+    aria-label={label}
+    aria-orientation="horizontal"
+    className={`group absolute inset-x-0 z-30 h-1.5 cursor-row-resize touch-none ${
+      edge === "top" ? "top-0" : "bottom-0"
+    }`}
+    onPointerDown={onPointerDown}
+    onDoubleClick={onDoubleClick}
+  >
+    <span className="absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 bg-transparent transition-colors group-hover:bg-primary/50 group-active:bg-primary" />
+  </div>
+);
 
 /* dnd-kit exposes callback refs and reactive transform values as one hook result. */
 /* eslint-disable react-hooks/refs */
 const SortableTrackRow = ({
   id,
   height,
+  name,
+  focused,
+  onFocusTrack,
   children,
 }: {
   id: TrackId;
   height: number;
+  name: string;
+  focused: boolean;
+  onFocusTrack: () => void;
   children: (
     sortable: Pick<
       ReturnType<typeof useSortable>,
@@ -143,12 +421,25 @@ const SortableTrackRow = ({
   return (
     <div
       ref={sortable.setNodeRef}
-      className={`flex border-b border-border ${sortable.isDragging ? "relative z-40 opacity-90 shadow-2xl ring-1 ring-primary" : ""}`}
+      tabIndex={0}
+      role="group"
+      aria-label={name}
+      aria-current={focused ? "true" : undefined}
+      data-focused-track={focused ? "" : undefined}
+      className={`flex shrink-0 border-b border-border outline-none ${
+        sortable.isDragging
+          ? "relative z-40 opacity-90 shadow-2xl ring-1 ring-primary"
+          : focused
+            ? "ring-1 ring-inset ring-primary"
+            : ""
+      } focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring`}
       style={{
         height,
         transform: CSS.Transform.toString(sortable.transform),
         transition: sortable.transition,
       }}
+      onFocus={onFocusTrack}
+      onPointerDownCapture={onFocusTrack}
     >
       {children(sortable)}
     </div>
@@ -187,7 +478,10 @@ const AudioWaveformPreview = ({
       const context = element.getContext("2d");
       if (!context) return;
       context.clearRect(0, 0, element.width, element.height);
-      context.fillStyle = "rgba(255,255,255,.58)";
+      context.fillStyle =
+        getComputedStyle(element)
+          .getPropertyValue("--timeline-clip-waveform")
+          .trim() || "rgba(255,255,255,.42)";
       const center = element.height / 2;
       for (let x = 0; x < element.width; x += Math.max(1, Math.round(ratio))) {
         const timelineTime = x / ratio / pixelsPerSecond;
@@ -215,7 +509,15 @@ const AudioWaveformPreview = ({
     draw();
     const observer = new ResizeObserver(draw);
     observer.observe(element);
-    return () => observer.disconnect();
+    const themeObserver = new MutationObserver(draw);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    return () => {
+      observer.disconnect();
+      themeObserver.disconnect();
+    };
   }, [
     muted,
     peaks,
@@ -229,15 +531,64 @@ const AudioWaveformPreview = ({
   return (
     <canvas
       ref={canvas}
-      className="pointer-events-none absolute inset-1 h-[calc(100%-0.5rem)] w-[calc(100%-0.5rem)] opacity-70"
+      className="pointer-events-none absolute inset-1 z-[1] h-[calc(100%-0.5rem)] w-[calc(100%-0.5rem)]"
     />
+  );
+};
+
+const ClipFace = ({
+  item,
+  showThumbnail,
+  pixelsPerSecond,
+  thumbnail,
+  waveform,
+}: {
+  item: TimelineItem;
+  showThumbnail: boolean;
+  pixelsPerSecond: number;
+  thumbnail?: string;
+  waveform?: { peaks: Float32Array; samplesPerSecond: number };
+}) => {
+  const hasThumb = Boolean(showThumbnail && thumbnail);
+  return (
+    <>
+      {hasThumb && (
+        <div className="pointer-events-none absolute bottom-1 left-1 top-1 z-0 aspect-video max-w-[4.5rem] overflow-hidden rounded-sm bg-black/40">
+          {/* Blob/data URLs are local runtime media and cannot use next/image. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={thumbnail} alt="" className="size-full object-cover" />
+        </div>
+      )}
+      {waveform && (
+        <AudioWaveformPreview
+          peaks={waveform.peaks}
+          samplesPerSecond={waveform.samplesPerSecond}
+          sourceStart={timeToSeconds(item.sourceRange?.start ?? secondsToTime(0))}
+          playbackRate={item.playbackRate ?? 1}
+          pixelsPerSecond={pixelsPerSecond}
+          volume={item.audio?.volume ?? 1}
+          volumeKeyframes={item.keyframes?.["audio.volume"]}
+          muted={item.audio?.muted ?? false}
+        />
+      )}
+      <p
+        className={`pointer-events-none relative z-[2] truncate pr-3 pt-1.5 text-[10px] font-medium leading-tight text-[color:var(--timeline-clip-ink)] ${hasThumb ? "pl-[4.75rem]" : "pl-3"}`}
+      >
+        {item.name}
+      </p>
+      <p
+        className={`pointer-events-none relative z-[2] text-[8px] leading-tight text-[color:var(--timeline-clip-ink-muted)] ${hasThumb ? "pl-[4.75rem]" : "pl-3"}`}
+      >
+        {timeToSeconds(item.range.duration).toFixed(1)}s
+      </p>
+    </>
   );
 };
 
 export default function Timeline() {
   const store = useEditorStore();
   const sequence = useEditorSelector(selectActiveSequence);
-  const session = useEditorSelector((s) => s.session);
+  const session = useEditorSelector((s) => s.session, sessionEqualsIgnoringPlayhead);
   const autoTransition = useEditorSelector((s) => s.preferences.autoTransition);
   const {
     addAssetToTimeline,
@@ -246,20 +597,31 @@ export default function Timeline() {
     addShape,
     removeSelected,
     splitSelected,
+    duplicateSelected,
     importFiles,
     assets,
     separateAudio,
-    mergeAudioAndVideo,
   } = useMediaWorkflow();
   const [shapeMenu, setShapeMenu] = React.useState(false);
   const [drag, setDrag] = React.useState<{
     anchorItemId: ItemId;
     anchorTrackId: TrackId;
     anchorStart: number;
-    items: Array<{ itemId: ItemId; trackId: TrackId; start: number; duration: number }>;
+    items: Array<{
+      itemId: ItemId;
+      trackId: TrackId;
+      start: number;
+      duration: number;
+      kind: TimelineItem["kind"];
+    }>;
     offset: number;
     targetTrackId: TrackId;
     previewStart: number;
+  } | null>(null);
+  const [transitionPreview, setTransitionPreview] = React.useState<{
+    trackId: TrackId;
+    start: number;
+    duration: number;
   } | null>(null);
   const [assetPreview, setAssetPreview] = React.useState<{
     assetId?: AssetId;
@@ -278,9 +640,21 @@ export default function Timeline() {
     id: TrackId;
     name: string;
   } | null>(null);
+  const [renameMarker, setRenameMarker] = React.useState<{
+    id: MarkerId;
+    name: string;
+  } | null>(null);
+  const [markerName, setMarkerName] = React.useState("");
+  const [markerMenu, setMarkerMenu] = React.useState<{
+    id: MarkerId;
+    x: number;
+    y: number;
+  } | null>(null);
   const [keyframeDrag, setKeyframeDrag] = React.useState<{
     keys: string[];
-    delta: number;
+    timeDelta: number;
+    valueDelta: number;
+    path?: string;
   } | null>(null);
   const [keyframeMarquee, setKeyframeMarquee] = React.useState<{
     startX: number;
@@ -289,6 +663,8 @@ export default function Timeline() {
     currentY: number;
   } | null>(null);
   const timelineContent = React.useRef<HTMLDivElement>(null);
+  const timelinePane = React.useRef<HTMLDivElement>(null);
+  const markerRuler = React.useRef<HTMLDivElement>(null);
   const selectedKeyframes = session.selectedKeyframeIds;
   const setSelectedKeyframes = React.useCallback(
     (next: string[] | ((current: string[]) => string[])) => {
@@ -301,10 +677,27 @@ export default function Timeline() {
   );
   const newTrackTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const internalNewTrackIndex = React.useRef<number | null>(null);
+  const pendingNewTrackIndex = React.useRef<number | null>(null);
   const orderedTracks = React.useMemo(
     () => [...(sequence?.tracks ?? [])].sort((a, b) => a.order - b.order),
     [sequence],
   );
+  React.useEffect(() => {
+    if (!markerMenu) return;
+    const close = (event: PointerEvent) => {
+      if (!(event.target as HTMLElement).closest("[data-marker-menu]"))
+        setMarkerMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMarkerMenu(null);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [markerMenu]);
   const deleteSelectedKeyframes = React.useCallback(() => {
     if (!sequence || !selectedKeyframes.length) return false;
     const selected = new Set(selectedKeyframes);
@@ -315,7 +708,7 @@ export default function Timeline() {
         const entries = Object.entries(item.keyframes ?? {}).flatMap(
           ([path, frames]) => {
             const remaining = frames.filter((frame) => {
-              const key = `${item.id}|${path}|${timeToSeconds(frame.time)}`;
+              const key = keyframePointId(item.id, path, frame.time);
               if (!selected.has(key)) return true;
               changed = true;
               return false;
@@ -339,19 +732,25 @@ export default function Timeline() {
     return commands.length > 0;
   }, [selectedKeyframes, sequence, setSelectedKeyframes, store]);
   const beginKeyframeDrag = (
-    event: React.PointerEvent<HTMLButtonElement>,
+    event: React.PointerEvent<HTMLElement>,
     anchorKey: string,
     keys: string[],
+    lockTime = false,
   ) => {
     if (!sequence || !keys.length) return;
     event.preventDefault();
     const selected = new Set(keys);
-    const selectedPoints = sequence.tracks.flatMap((track) =>
+    const liveSequence =
+      store.getState().project?.sequences.find((candidate) => candidate.id === sequence.id) ??
+      sequence;
+    const selectedPoints = liveSequence.tracks.flatMap((track) =>
       track.items.flatMap((item) =>
         Object.entries(item.keyframes ?? {}).flatMap(([path, frames]) =>
           frames.flatMap((frame) => {
             const time = timeToSeconds(frame.time);
-            return selected.has(`${item.id}|${path}|${time}`) ? [{ item, time }] : [];
+            return selected.has(keyframePointId(item.id, path, frame.time))
+              ? [{ item, time, path, value: frame.value }]
+              : [];
           }),
         ),
       ),
@@ -363,58 +762,109 @@ export default function Timeline() {
         ({ item, time }) => timeToSeconds(item.range.duration) - time,
       ),
     );
+    const lane = event.currentTarget.closest<HTMLElement>("[data-keyframe-lane]");
+    const lanePath = lane?.dataset.keyframeLane;
+    const laneBounds = lane?.getBoundingClientRect();
+    const laneItem = selectedPoints.find((point) => point.path === lanePath)?.item;
+    const laneRange = laneItem
+      ? selectKeyframeLane(laneItem, lanePath)
+      : undefined;
     const startX = event.clientX;
-    let delta = 0;
-    setKeyframeDrag({ keys, delta });
+    const startY = event.clientY;
+    let timeDelta = 0;
+    let valueDelta = 0;
+    setKeyframeDrag({ keys, timeDelta, valueDelta, path: lanePath });
+    const snapLocal = (itemStart: number, local: number, item: TimelineItem) => {
+      if (!session.snapping) return local;
+      const threshold = 8 / pps;
+      const points = [
+        0,
+        timeToSeconds(item.range.duration),
+        timeToSeconds(store.getState().session.playhead) - itemStart,
+        ...sequence.markers.map((marker) => timeToSeconds(marker.time) - itemStart),
+      ];
+      let best = local;
+      let distance = threshold;
+      for (const point of points) {
+        const delta = Math.abs(point - local);
+        if (delta <= distance) {
+          best = point;
+          distance = delta;
+        }
+      }
+      return best;
+    };
     const move = (moveEvent: PointerEvent) => {
-      delta = Math.max(
-        minimumDelta,
-        Math.min(maximumDelta, (moveEvent.clientX - startX) / pps),
-      );
-      setKeyframeDrag({ keys, delta });
+      timeDelta = lockTime
+        ? 0
+        : Math.max(
+            minimumDelta,
+            Math.min(maximumDelta, (moveEvent.clientX - startX) / pps),
+          );
+      if (laneBounds && laneRange)
+        valueDelta =
+          -((moveEvent.clientY - startY) / Math.max(1, laneBounds.height)) *
+          (laneRange.max - laneRange.min);
+      setKeyframeDrag({ keys, timeDelta, valueDelta, path: lanePath });
     };
     const stop = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       setKeyframeDrag(null);
-      if (Math.abs(delta) < 0.000001) return;
+      if (Math.abs(timeDelta) < 0.000001 && Math.abs(valueDelta) < 0.000001) return;
       const currentSelected = new Set(keys);
       const commands: ProjectCommand[] = [];
       const movedKeys: string[] = [];
-      let anchorPlayhead: number | undefined;
-      for (const track of sequence.tracks)
+      for (const track of liveSequence.tracks)
         for (const item of track.items) {
           let changed = false;
           const keyframes = Object.fromEntries(
-            Object.entries(item.keyframes ?? {}).map(([path, frames]) => [
-              path,
-              frames
-                .map((frame) => {
-                  const time = timeToSeconds(frame.time);
-                  const oldKey = `${item.id}|${path}|${time}`;
-                  if (!currentSelected.has(oldKey)) return frame;
-                  changed = true;
-                  const movedTime = Math.max(
+            Object.entries(item.keyframes ?? {}).map(([path, frames]) => {
+              const moved = frames.map((frame) => {
+                const oldKey = keyframePointId(item.id, path, frame.time);
+                if (!currentSelected.has(oldKey)) return frame;
+                changed = true;
+                const nextLocal = snapLocal(
+                  timeToSeconds(item.range.start),
+                  Math.max(
                     0,
-                    Math.min(timeToSeconds(item.range.duration), time + delta),
-                  );
-                  const moved = {
-                    ...frame,
-                    time: secondsToTime(movedTime),
-                  };
-                  const movedKey = `${item.id}|${path}|${timeToSeconds(moved.time)}`;
-                  movedKeys.push(movedKey);
-                  if (oldKey === anchorKey)
-                    anchorPlayhead =
-                      timeToSeconds(item.range.start) + timeToSeconds(moved.time);
-                  return moved;
-                })
-                .sort(
+                    Math.min(
+                      timeToSeconds(item.range.duration),
+                      timeToSeconds(frame.time) + timeDelta,
+                    ),
+                  ),
+                  item,
+                );
+                const nextValue =
+                  typeof frame.value === "number" && path === lanePath && laneRange
+                    ? Math.max(
+                        laneRange.min,
+                        Math.min(laneRange.max, frame.value + valueDelta),
+                      )
+                    : frame.value;
+                const next = {
+                  ...frame,
+                  time: secondsToTime(nextLocal),
+                  value: nextValue,
+                };
+                movedKeys.push(keyframePointId(item.id, path, next.time));
+                return next;
+              });
+              const unique = new Map(
+                moved.map((frame) => [
+                  timeToSeconds(frame.time).toFixed(6),
+                  frame,
+                ]),
+              );
+              return [
+                path,
+                [...unique.values()].sort(
                   (first, second) =>
                     timeToSeconds(first.time) - timeToSeconds(second.time),
                 ),
-            ]),
+              ];
+            }),
           );
           if (changed)
             commands.push({
@@ -427,12 +877,7 @@ export default function Timeline() {
         }
       if (commands.length) {
         store.transaction(commands, { label: "Move keyframes" });
-        store.updateSession({
-          selectedKeyframeIds: movedKeys,
-          ...(anchorPlayhead === undefined
-            ? {}
-            : { playhead: secondsToTime(anchorPlayhead) }),
-        });
+        store.updateSession({ selectedKeyframeIds: movedKeys });
       }
     };
     window.addEventListener("pointermove", move);
@@ -446,48 +891,7 @@ export default function Timeline() {
       (candidate) => candidate.id === current.session.activeSequenceId,
     );
     if (!active) return;
-    const commands: ProjectCommand[] = [];
-    for (const track of active.tracks) {
-      const clips = track.items
-        .filter((item) => item.kind === "clip")
-        .sort((a, b) => timeToSeconds(a.range.start) - timeToSeconds(b.range.start));
-      for (const item of clips) {
-        if (item.transitionIn?.parameters.automatic === true)
-          commands.push({
-            type: "item/update",
-            sequenceId: active.id,
-            trackId: track.id,
-            itemId: item.id,
-            patch: { transitionIn: undefined },
-          });
-        if (item.transitionOut?.parameters.automatic === true)
-          commands.push({
-            type: "item/update",
-            sequenceId: active.id,
-            trackId: track.id,
-            itemId: item.id,
-            patch: { transitionOut: undefined },
-          });
-      }
-      for (let index = 0; index < clips.length - 1; index += 1) {
-        const first = clips[index]!;
-        const second = clips[index + 1]!;
-        const hasManualTransition =
-          (first.transitionOut && first.transitionOut.parameters.automatic !== true) ||
-          (second.transitionIn && second.transitionIn.parameters.automatic !== true);
-        if (overlapSeconds(first, second) > 0 && !hasManualTransition)
-          commands.push(
-            ...transitionPairCommands(
-              active,
-              track.id,
-              first,
-              second,
-              "cross-dissolve",
-              true,
-            ),
-          );
-      }
-    }
+    const commands = autoTransitionCommands(active);
     if (commands.length)
       store.transaction(commands, { label: "Update automatic transitions" });
   }, [autoTransition, store]);
@@ -533,6 +937,74 @@ export default function Timeline() {
     },
     [orderedTracks, sequence, store],
   );
+  const beginTrackResize = React.useCallback(
+    (
+      event: React.PointerEvent<HTMLDivElement>,
+      track: Track,
+      edge: "top" | "bottom",
+    ) => {
+      if (event.button !== 0 || event.detail >= 2 || !sequence) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const originY = event.clientY;
+      const originHeight = track.height;
+      const originScroll = timelinePane.current?.scrollTop ?? 0;
+      const minHeight = track.keyframesEnabled
+        ? TRACK_HEIGHT_MIN_KEYFRAMES
+        : TRACK_HEIGHT_MIN;
+      const mergeKey = `track-height:${track.id}:${event.timeStamp}`;
+      const move = (moveEvent: PointerEvent) => {
+        const delta =
+          edge === "bottom"
+            ? moveEvent.clientY - originY
+            : originY - moveEvent.clientY;
+        const nextHeight = Math.round(
+          Math.min(TRACK_HEIGHT_MAX, Math.max(minHeight, originHeight + delta)),
+        );
+        store.dispatch(
+          {
+            type: "track/update",
+            sequenceId: sequence.id,
+            trackId: track.id,
+            patch: { height: nextHeight },
+          },
+          { mergeKey },
+        );
+        if (edge === "top") {
+          const pane = timelinePane.current;
+          if (pane) pane.scrollTop = originScroll + (nextHeight - originHeight);
+        }
+      };
+      const stop = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", stop);
+        window.removeEventListener("pointercancel", stop);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+      window.addEventListener("pointercancel", stop);
+    },
+    [sequence, store],
+  );
+  const resetTrackHeight = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>, track: Track, edge: "top" | "bottom") => {
+      if (!sequence || track.height === TRACK_HEIGHT_DEFAULT) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const originScroll = timelinePane.current?.scrollTop ?? 0;
+      store.dispatch({
+        type: "track/update",
+        sequenceId: sequence.id,
+        trackId: track.id,
+        patch: { height: TRACK_HEIGHT_DEFAULT },
+      });
+      if (edge === "top") {
+        const pane = timelinePane.current;
+        if (pane) pane.scrollTop = originScroll + (TRACK_HEIGHT_DEFAULT - track.height);
+      }
+    },
+    [sequence, store],
+  );
   const zoom = Math.max(0.5, session.timelineZoom);
   const pps = 80 * zoom;
   const duration =
@@ -543,8 +1015,130 @@ export default function Timeline() {
           (i) => timeToSeconds(i.range.start) + timeToSeconds(i.range.duration),
         ),
       ) ?? [0]),
+      ...(sequence?.markers.map((marker) => timeToSeconds(marker.time)) ?? [0]),
     ) + 2;
   const width = duration * pps;
+  const placeTransition = (
+    trackId: TrackId,
+    start: number,
+    definitionId: ReturnType<typeof parseTransitionDrag>,
+  ) => {
+    if (!sequence || !definitionId) return;
+    const item = createTransitionItem(
+      definitionId,
+      start,
+      DEFAULT_TRANSITION_SECONDS,
+    );
+    store.transaction(
+      [
+        {
+          type: "item/add",
+          sequenceId: sequence.id,
+          trackId,
+          item,
+        },
+      ],
+      { label: `Place ${item.name}` },
+    );
+    store.updateSession({
+      selectedItemIds: [item.id],
+      focusedItemId: item.id,
+      focusedTrackId: trackId,
+    });
+  };
+  const dropTransitionAt = (
+    event: React.DragEvent,
+    track: Track,
+    boundsLeft: number,
+  ) => {
+    const definitionId = parseTransitionDrag(event.dataTransfer);
+    if (!definitionId || !sequence || track.locked) return Boolean(definitionId);
+    const start = snapStart(
+      Math.max(0, (event.clientX - boundsLeft) / pps),
+      DEFAULT_TRANSITION_SECONDS,
+    );
+    placeTransition(track.id, start, definitionId);
+    return true;
+  };
+  const previewTransitionAt = (
+    event: React.DragEvent,
+    track: Track,
+    boundsLeft: number,
+  ) => {
+    setTransitionPreview({
+      trackId: track.id,
+      start: snapStart(
+        Math.max(0, (event.clientX - boundsLeft) / pps),
+        DEFAULT_TRANSITION_SECONDS,
+      ),
+      duration: DEFAULT_TRANSITION_SECONDS,
+    });
+  };
+  const dropMediaOnNewTrack = async (
+    event: React.DragEvent,
+    insertionIndex: number,
+    bounds: DOMRect,
+  ) => {
+    const id = event.dataTransfer.getData("application/x-skx-asset");
+    const asset = id
+      ? store
+          .getState()
+          .project?.assets.find(
+            (candidate) => candidate.id === id && candidate.kind === "media",
+          )
+      : undefined;
+    const definitionId = parseTransitionDrag(event.dataTransfer);
+    const clipDuration = definitionId
+      ? DEFAULT_TRANSITION_SECONDS
+      : asset?.kind === "media"
+        ? timeToSeconds(asset.metadata?.duration ?? secondsToTime(5))
+        : 5;
+    const start = snapStart(
+      Math.max(0, (event.clientX - bounds.left - HEADER) / pps),
+      clipDuration,
+    );
+    const trackId = addTrack(insertionIndex);
+    setNewTrackIndex(null);
+    if (!trackId) return;
+    if (definitionId) {
+      placeTransition(trackId, start, definitionId);
+      return;
+    }
+    if (id) addAssetToTimeline(id as AssetId, { trackId, start });
+    else if (event.dataTransfer.files.length) {
+      const ids = await importFiles(event.dataTransfer.files);
+      ids.forEach((assetId, index) =>
+        addAssetToTimeline(assetId, {
+          trackId,
+          start: start + index * 0.25,
+        }),
+      );
+    }
+  };
+  React.useEffect(() => {
+    const ruler = markerRuler.current;
+    if (!ruler || !sequence) return;
+    const openMarkerMenu = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) || !ruler.contains(target)) return;
+      const bounds = ruler.getBoundingClientRect();
+      const pointerX = event.clientX - bounds.left;
+      const marker = sequence.markers
+        .map((candidate) => ({
+          marker: candidate,
+          distance: Math.abs(timeToSeconds(candidate.time) * pps - pointerX),
+        }))
+        .filter((candidate) => candidate.distance <= 12)
+        .sort((first, second) => first.distance - second.distance)[0]?.marker;
+      if (!marker) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      setMarkerMenu({ id: marker.id, x: event.clientX, y: event.clientY });
+    };
+    document.addEventListener("contextmenu", openMarkerMenu, true);
+    return () => document.removeEventListener("contextmenu", openMarkerMenu, true);
+  }, [pps, sequence]);
   React.useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (
@@ -591,7 +1185,8 @@ export default function Timeline() {
       const threshold = 10 / pps;
       const points = [
         0,
-        timeToSeconds(session.playhead),
+        timeToSeconds(store.getState().session.playhead),
+        ...sequence.markers.map((marker) => timeToSeconds(marker.time)),
         ...sequence.tracks.flatMap((track) =>
           track.items
             .filter((item) => !movingIds.includes(item.id))
@@ -614,7 +1209,7 @@ export default function Timeline() {
         }
       return best;
     },
-    [pps, sequence, session.playhead, session.snapping],
+    [pps, sequence, session.snapping, store],
   );
 
   React.useEffect(() => {
@@ -644,26 +1239,55 @@ export default function Timeline() {
           if (boundaryIndex >= 0) insertionIndex = boundaryIndex + 1;
         }
       }
+      const updateGapPreview = () => {
+        const anchor = drag.items.find((item) => item.itemId === drag.anchorItemId);
+        const timelineBounds = trackRows[0]?.getBoundingClientRect();
+        if (!anchor || !timelineBounds) return;
+        const movingOffsets = drag.items.flatMap((item) => {
+          const relativeStart = item.start - drag.anchorStart;
+          return [relativeStart, relativeStart + item.duration];
+        });
+        const snappedStart = snapStart(
+          (event.clientX - timelineBounds.left - drag.offset) / pps,
+          anchor.duration,
+          drag.items.map((item) => item.itemId),
+          movingOffsets,
+        );
+        const earliestStart = Math.min(...drag.items.map((item) => item.start));
+        const previewStart = Math.max(snappedStart, drag.anchorStart - earliestStart);
+        setDrag((current) => (current ? { ...current, previewStart } : null));
+      };
+      const clearPendingNewTrack = () => {
+        if (newTrackTimer.current) {
+          clearTimeout(newTrackTimer.current);
+          newTrackTimer.current = null;
+        }
+        pendingNewTrackIndex.current = null;
+      };
+      const isBetweenTracks =
+        insertionIndex !== null &&
+        Number.isFinite(insertionIndex) &&
+        insertionIndex > 0 &&
+        insertionIndex < trackRows.length;
+      if (isBetweenTracks) {
+        updateGapPreview();
+        if (pendingNewTrackIndex.current !== insertionIndex) {
+          clearPendingNewTrack();
+          pendingNewTrackIndex.current = insertionIndex;
+          internalNewTrackIndex.current = null;
+          setNewTrackIndex(null);
+          newTrackTimer.current = setTimeout(() => {
+            internalNewTrackIndex.current = insertionIndex;
+            setNewTrackIndex(insertionIndex);
+          }, NEW_TRACK_HOVER_MS);
+        }
+        return;
+      }
+      clearPendingNewTrack();
       if (insertionIndex !== null && Number.isFinite(insertionIndex)) {
         internalNewTrackIndex.current = insertionIndex;
         setNewTrackIndex(insertionIndex);
-        const anchor = drag.items.find((item) => item.itemId === drag.anchorItemId);
-        const timelineBounds = trackRows[0]?.getBoundingClientRect();
-        if (anchor && timelineBounds) {
-          const movingOffsets = drag.items.flatMap((item) => {
-            const relativeStart = item.start - drag.anchorStart;
-            return [relativeStart, relativeStart + item.duration];
-          });
-          const snappedStart = snapStart(
-            (event.clientX - timelineBounds.left - drag.offset) / pps,
-            anchor.duration,
-            drag.items.map((item) => item.itemId),
-            movingOffsets,
-          );
-          const earliestStart = Math.min(...drag.items.map((item) => item.start));
-          const previewStart = Math.max(snappedStart, drag.anchorStart - earliestStart);
-          setDrag((current) => (current ? { ...current, previewStart } : null));
-        }
+        updateGapPreview();
         return;
       }
       if (internalNewTrackIndex.current !== null) {
@@ -710,6 +1334,11 @@ export default function Timeline() {
       );
     };
     const pointerUp = () => {
+      if (newTrackTimer.current) {
+        clearTimeout(newTrackTimer.current);
+        newTrackTimer.current = null;
+      }
+      pendingNewTrackIndex.current = null;
       const insertionIndex = internalNewTrackIndex.current;
       if (insertionIndex !== null) {
         const trackId = addTrack(insertionIndex);
@@ -783,19 +1412,51 @@ export default function Timeline() {
         Preparing sequence…
       </AppPane>
     );
+  const markerMenuTarget = markerMenu
+    ? sequence.markers.find((marker) => marker.id === markerMenu.id)
+    : undefined;
+  const snapPlayhead = (raw: number, excludedMarkerId?: MarkerId) => {
+    const frameRate =
+      sequence.frameRate.numerator / Math.max(1, sequence.frameRate.denominator);
+    const quantized = Math.round(Math.max(0, Math.min(duration, raw)) * frameRate) / frameRate;
+    if (!session.snapping) return quantized;
+    const points = [
+      0,
+      ...sequence.markers
+        .filter((marker) => marker.id !== excludedMarkerId)
+        .map((marker) => timeToSeconds(marker.time)),
+      ...sequence.tracks.flatMap((track) =>
+        track.items.flatMap((item) => {
+          const start = timeToSeconds(item.range.start);
+          return [start, start + timeToSeconds(item.range.duration)];
+        }),
+      ),
+    ];
+    let best = quantized;
+    let distance = 8 / pps;
+    for (const point of points) {
+      const delta = Math.abs(point - quantized);
+      if (delta <= distance) {
+        best = point;
+        distance = delta;
+      }
+    }
+    return best;
+  };
   const seek = (e: React.PointerEvent<HTMLElement>) => {
     const bounds = e.currentTarget.getBoundingClientRect();
     store.updateSession({
-      selectedKeyframeIds: [],
-      playhead: secondsToTime(
-        Math.max(0, Math.min(duration, (e.clientX - bounds.left) / pps)),
-      ),
+      playhead: secondsToTime(snapPlayhead((e.clientX - bounds.left) / pps)),
     });
   };
   const beginKeyframeMarquee = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.shiftKey || event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest("[data-keyframe-id]") || target.closest("[data-timeline-item]"))
+    if (
+      target.closest("[data-keyframe-ids]") ||
+      target.closest("[data-timeline-item]") ||
+      target.closest("[data-track-resize]")
+    )
       return;
     event.preventDefault();
     event.stopPropagation();
@@ -814,7 +1475,7 @@ export default function Timeline() {
       const top = Math.min(startY, moveEvent.clientY);
       const bottom = Math.max(startY, moveEvent.clientY);
       const enclosed = Array.from(
-        timelineContent.current?.querySelectorAll<HTMLElement>("[data-keyframe-id]") ??
+        timelineContent.current?.querySelectorAll<HTMLElement>("[data-keyframe-ids]") ??
           [],
       ).flatMap((element) => {
         const bounds = element.getBoundingClientRect();
@@ -823,9 +1484,12 @@ export default function Timeline() {
           bounds.left <= right &&
           bounds.bottom >= top &&
           bounds.top <= bottom;
-        return intersects && element.dataset.keyframeId
-          ? [element.dataset.keyframeId]
-          : [];
+        if (!intersects || !element.dataset.keyframeIds) return [];
+        try {
+          return JSON.parse(element.dataset.keyframeIds) as string[];
+        } catch {
+          return [];
+        }
       });
       const selectedKeyframeIds = [...new Set([...baseSelection, ...enclosed])];
       const selectedItemIds = [
@@ -888,7 +1552,8 @@ export default function Timeline() {
         : sourceStart + sourceLength;
     const snapPoints = [
       0,
-      timeToSeconds(session.playhead),
+      timeToSeconds(store.getState().session.playhead),
+      ...sequence.markers.map((marker) => timeToSeconds(marker.time)),
       ...sequence.tracks.flatMap((candidateTrack) =>
         candidateTrack.items
           .filter((candidate) => candidate.id !== itemId)
@@ -961,7 +1626,7 @@ export default function Timeline() {
             playbackRate: stretch ? sourceLength / nextDuration : currentRate,
           },
         },
-        { mergeKey: `trim:${itemId}` },
+        { mergeKey: `trim:${itemId}:${startX}` },
       );
     };
     const done = () => {
@@ -1153,12 +1818,18 @@ export default function Timeline() {
           )}
         </AppPane>
       </TooltipProvider>
-      <AppPane className="z-10 h-full min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:outline-none">
+      <AppPane
+        ref={timelinePane}
+        className="z-10 block h-full min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:outline-none"
+      >
+        <div className="relative flex min-h-full min-w-max shrink-0 flex-col">
         <div className="sticky top-0 z-30 flex h-9 min-w-max border-b border-border bg-card">
           <div className="sticky left-0 z-40 flex w-36 items-center border-r border-border bg-card px-3 text-[10px] font-semibold">
             {sequence.name}
           </div>
           <div
+            ref={markerRuler}
+            data-marker-ruler
             className="relative touch-none cursor-ew-resize"
             style={{ width }}
             onPointerDown={(e) => {
@@ -1178,11 +1849,87 @@ export default function Timeline() {
                 {i % 5 === 0 ? `${i}s` : ""}
               </span>
             ))}
+            {sequence.markers.map((marker) => {
+              const markerTime = timeToSeconds(marker.time);
+              const color = marker.color ?? MARKER_COLORS[0];
+              return (
+                <button
+                  key={marker.id}
+                  type="button"
+                  aria-label={`${marker.name} at ${markerTime.toFixed(2)} seconds`}
+                  className="absolute top-0 z-20 flex h-full w-4 -translate-x-1/2 cursor-ew-resize items-start justify-center pt-0.5"
+                  style={{ left: markerTime * pps }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setMarkerMenu({
+                      id: marker.id,
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const ruler =
+                      event.currentTarget.closest<HTMLElement>("[data-marker-ruler]");
+                    if (!ruler) return;
+                    const bounds = ruler.getBoundingClientRect();
+                    const mergeKey = `marker:${marker.id}:${event.timeStamp}`;
+                    const originX = event.clientX;
+                    let moved = false;
+                    const move = (moveEvent: PointerEvent) => {
+                      if (
+                        !moved &&
+                        Math.abs(moveEvent.clientX - originX) < MARKER_DRAG_THRESHOLD
+                      )
+                        return;
+                      moved = true;
+                      const next = snapPlayhead(
+                        (moveEvent.clientX - bounds.left) / pps,
+                        marker.id,
+                      );
+                      store.dispatch(
+                        {
+                          type: "marker/update",
+                          sequenceId: sequence.id,
+                          markerId: marker.id,
+                          patch: { time: secondsToTime(next) },
+                        },
+                        { mergeKey },
+                      );
+                    };
+                    const stop = () => {
+                      window.removeEventListener("pointermove", move);
+                      window.removeEventListener("pointerup", stop);
+                      window.removeEventListener("pointercancel", stop);
+                      if (!moved)
+                        store.updateSession({
+                          playhead: secondsToTime(markerTime),
+                        });
+                    };
+                    window.addEventListener("pointermove", move);
+                    window.addEventListener("pointerup", stop, { once: true });
+                    window.addEventListener("pointercancel", stop, { once: true });
+                  }}
+                >
+                  <span
+                    className="mt-px block h-3 w-2.5 shadow-sm"
+                    style={{
+                      backgroundColor: color,
+                      clipPath:
+                        "polygon(0 0, 100% 0, 100% 58%, 50% 100%, 0 58%)",
+                    }}
+                  />
+                </button>
+              );
+            })}
           </div>
         </div>
         <div
           ref={timelineContent}
-          className="relative min-w-max"
+          className="relative flex grow shrink-0 flex-col"
           onPointerDownCapture={beginKeyframeMarquee}
         >
           {keyframeMarquee && (
@@ -1198,7 +1945,7 @@ export default function Timeline() {
           )}
           <div
             data-new-track-index={0}
-            className={`flex overflow-hidden border-b transition-all ${newTrackIndex === 0 ? "h-6 border-primary bg-primary/50" : "h-1 border-transparent"}`}
+            className={`flex shrink-0 overflow-hidden border-b transition-all ${newTrackIndex === 0 ? "h-6 border-primary bg-primary/50" : "h-1 border-transparent"}`}
             onDragEnter={(e) => {
               e.preventDefault();
               if (!e.dataTransfer.types.includes("application/x-skx-track"))
@@ -1240,35 +1987,7 @@ export default function Timeline() {
                   );
                 return;
               }
-              const id = e.dataTransfer.getData("application/x-skx-asset");
-              const asset = id
-                ? store
-                    .getState()
-                    .project?.assets.find(
-                      (candidate) => candidate.id === id && candidate.kind === "media",
-                    )
-                : undefined;
-              const clipDuration =
-                asset?.kind === "media"
-                  ? timeToSeconds(asset.metadata?.duration ?? secondsToTime(5))
-                  : 5;
-              const start = snapStart(
-                Math.max(0, (e.clientX - bounds.left - HEADER) / pps),
-                clipDuration,
-              );
-              const trackId = addTrack(0);
-              setNewTrackIndex(null);
-              if (!trackId) return;
-              if (id) addAssetToTimeline(id as AssetId, { trackId, start });
-              else if (e.dataTransfer.files.length) {
-                const ids = await importFiles(e.dataTransfer.files);
-                ids.forEach((assetId, index) =>
-                  addAssetToTimeline(assetId, {
-                    trackId,
-                    start: start + index * 0.25,
-                  }),
-                );
-              }
+              await dropMediaOnNewTrack(e, 0, bounds);
             }}
           >
             {newTrackIndex === 0 && (
@@ -1289,7 +2008,16 @@ export default function Timeline() {
             >
               {orderedTracks.map((track, index) => (
                 <React.Fragment key={track.id}>
-                  <SortableTrackRow id={track.id} height={track.height}>
+                  <SortableTrackRow
+                    id={track.id}
+                    height={track.height}
+                    name={track.name}
+                    focused={session.focusedTrackId === track.id}
+                    onFocusTrack={() => {
+                      if (store.getState().session.focusedTrackId === track.id) return;
+                      store.updateSession({ focusedTrackId: track.id });
+                    }}
+                  >
                     {({ attributes, listeners, setActivatorNodeRef }) => (
                       <>
                         <ContextMenu>
@@ -1298,8 +2026,9 @@ export default function Timeline() {
                               <div
                                 ref={setActivatorNodeRef}
                                 {...attributes}
+                                tabIndex={-1}
                                 {...listeners}
-                                className="sticky left-0 z-20 flex w-36 shrink-0 touch-none cursor-grab items-center gap-2 border-r border-border bg-card px-3 active:cursor-grabbing"
+                                className="sticky left-0 z-20 flex w-36 shrink-0 touch-none cursor-grab items-center gap-1 overflow-hidden border-r border-border bg-card px-2 py-1 active:cursor-grabbing"
                               />
                             }
                           >
@@ -1311,27 +2040,96 @@ export default function Timeline() {
                                   TRACK_COLORS[index % TRACK_COLORS.length],
                               }}
                             />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-[11px]">{track.name}</p>
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <div className="flex min-w-0 items-center gap-1">
+                                <p className="min-w-0 flex-1 truncate text-[11px]">
+                                  {track.name}
+                                </p>
+                                <Button
+                                  size="icon-xs"
+                                  variant={
+                                    track.keyframesEnabled ? "secondary" : "ghost"
+                                  }
+                                  aria-label={`${track.keyframesEnabled ? "Hide" : "Show"} automation for ${track.name}`}
+                                  title={`${track.keyframesEnabled ? "Hide" : "Show"} clip automation`}
+                                  onPointerDown={(event) => event.stopPropagation()}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    store.dispatch({
+                                      type: "track/update",
+                                      sequenceId: sequence.id,
+                                      trackId: track.id,
+                                      patch: {
+                                        keyframesEnabled: !track.keyframesEnabled,
+                                      },
+                                    });
+                                  }}
+                                >
+                                  <DiamondIcon />
+                                </Button>
+                              </div>
+                              {track.keyframesEnabled && (
+                                <div
+                                  onPointerDown={(event) => event.stopPropagation()}
+                                  onPointerUp={(event) => event.stopPropagation()}
+                                >
+                                  <Select
+                                    value={trackAutomationPath(track)}
+                                    onValueChange={(value) => {
+                                      if (!value) return;
+                                      store.dispatch({
+                                        type: "track/update",
+                                        sequenceId: sequence.id,
+                                        trackId: track.id,
+                                        patch: { keyframeLane: value },
+                                      });
+                                    }}
+                                  >
+                                    <SelectTrigger
+                                      size="sm"
+                                      aria-label={`Automation property for ${track.name}`}
+                                      className="h-6 w-full min-w-0 rounded-md px-1.5 text-[10px]"
+                                    >
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent
+                                      align="start"
+                                      alignItemWithTrigger={false}
+                                      className="min-w-40"
+                                    >
+                                      {trackLaneOptions(track).map((option) => (
+                                        <SelectItem
+                                          key={option.path}
+                                          value={option.path}
+                                        >
+                                          {option.label}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                              )}
                             </div>
-                            <Button
-                              size="icon-xs"
-                              variant={track.keyframesEnabled ? "secondary" : "ghost"}
-                              aria-label={`${track.keyframesEnabled ? "Disable" : "Enable"} keyframes for ${track.name}`}
-                              title={`${track.keyframesEnabled ? "Disable" : "Enable"} keyframe mode`}
-                              onPointerDown={(event) => event.stopPropagation()}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                store.dispatch({
-                                  type: "track/update",
-                                  sequenceId: sequence.id,
-                                  trackId: track.id,
-                                  patch: { keyframesEnabled: !track.keyframesEnabled },
-                                });
-                              }}
-                            >
-                              <DiamondIcon />
-                            </Button>
+                            <TrackResizeHandle
+                              edge="top"
+                              label={`Resize ${track.name} from top`}
+                              onPointerDown={(event) =>
+                                beginTrackResize(event, track, "top")
+                              }
+                              onDoubleClick={(event) =>
+                                resetTrackHeight(event, track, "top")
+                              }
+                            />
+                            <TrackResizeHandle
+                              edge="bottom"
+                              label={`Resize ${track.name} from bottom`}
+                              onPointerDown={(event) =>
+                                beginTrackResize(event, track, "bottom")
+                              }
+                              onDoubleClick={(event) =>
+                                resetTrackHeight(event, track, "bottom")
+                              }
+                            />
                             <Button
                               size="icon-xs"
                               variant="ghost"
@@ -1426,6 +2224,17 @@ export default function Timeline() {
                           onDragOver={(e) => {
                             e.preventDefault();
                             const bounds = e.currentTarget.getBoundingClientRect();
+                            if (
+                              hasDragType(
+                                e.dataTransfer.types,
+                                TRANSITION_DRAG_TYPE,
+                              )
+                            ) {
+                              setAssetPreview(null);
+                              previewTransitionAt(e, track, bounds.left);
+                              return;
+                            }
+                            setTransitionPreview(null);
                             const id = e.dataTransfer.getData(
                               "application/x-skx-asset",
                             ) as AssetId;
@@ -1459,16 +2268,21 @@ export default function Timeline() {
                             });
                           }}
                           onDragLeave={(e) => {
-                            if (!e.currentTarget.contains(e.relatedTarget as Node))
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
                               setAssetPreview(null);
+                              setTransitionPreview(null);
+                            }
                           }}
                           onDrop={async (e) => {
                             e.preventDefault();
+                            const bounds = e.currentTarget.getBoundingClientRect();
+                            const preview = assetPreview;
+                            setAssetPreview(null);
+                            setTransitionPreview(null);
+                            if (dropTransitionAt(e, track, bounds.left)) return;
                             const id = e.dataTransfer.getData(
                               "application/x-skx-asset",
                             );
-                            const preview = assetPreview;
-                            setAssetPreview(null);
                             if (id && preview)
                               addAssetToTimeline(id as AssetId, {
                                 trackId: track.id,
@@ -1489,6 +2303,7 @@ export default function Timeline() {
                             store.updateSession({
                               selectedItemIds: [],
                               focusedItemId: null,
+                              selectedKeyframeIds: [],
                             });
                             seek(e);
                             e.currentTarget.setPointerCapture(e.pointerId);
@@ -1528,12 +2343,29 @@ export default function Timeline() {
                                 timeToSeconds(item.range.duration) * pps,
                               ),
                               selected = session.selectedItemIds.includes(item.id);
+                            const transitionClip = item.kind === "transition";
+                            const orderedItems = track.items.filter(
+                              (candidate) => !isTransitionItem(candidate),
+                            );
+                            const itemIndex = orderedItems.findIndex(
+                              (candidate) => candidate.id === item.id,
+                            );
+                            const previousItem = orderedItems[itemIndex - 1];
+                            const nextItem = orderedItems[itemIndex + 1];
+                            const pairedIn =
+                              Boolean(item.transitionIn) &&
+                              previousItem &&
+                              overlapSeconds(previousItem, item) > 0;
+                            const pairedOut =
+                              Boolean(item.transitionOut) &&
+                              nextItem &&
+                              overlapSeconds(item, nextItem) > 0;
                             return (
                               <ContextMenu key={item.id}>
                                 <ContextMenuTrigger
                                   render={<div />}
                                   data-timeline-item={item.id}
-                                  className={`absolute bottom-1 top-1 overflow-hidden rounded border ${selected ? "ring-1 ring-primary" : ""}`}
+                                  className={`absolute rounded border ${transitionClip ? "top-1/2 z-20 h-1/2 -translate-y-1/2" : "bottom-1 top-1"} ${track.keyframesEnabled && !transitionClip ? "overflow-visible" : "overflow-hidden"} ${selected ? "ring-1 ring-primary" : ""}`}
                                   style={{
                                     left,
                                     width: w,
@@ -1541,14 +2373,21 @@ export default function Timeline() {
                                       draggedItem && draggedDestination?.id !== track.id
                                         ? 0
                                         : 1,
-                                    borderColor:
-                                      track.color ??
-                                      TRACK_COLORS[index % TRACK_COLORS.length],
-                                    backgroundColor: `${track.color ?? TRACK_COLORS[index % TRACK_COLORS.length]}33`,
+                                    borderColor: trackSwatch(track.color, index),
+                                    backgroundColor: clipFillColor(
+                                      trackSwatch(track.color, index),
+                                      transitionClip,
+                                    ),
                                   }}
                                   onPointerDown={(e) => {
                                     if (e.button !== 0) return;
                                     if ((e.target as HTMLElement).dataset.trim) return;
+                                    if (
+                                      (e.target as HTMLElement).closest(
+                                        "[data-keyframe-ids]",
+                                      )
+                                    )
+                                      return;
                                     e.stopPropagation();
                                     const selectedIds = selected
                                       ? session.selectedItemIds
@@ -1563,6 +2402,7 @@ export default function Timeline() {
                                     store.updateSession({
                                       selectedItemIds: selectedIds,
                                       focusedItemId: item.id,
+                                      selectedKeyframeIds: [],
                                     });
                                     const draggedItems = sequence.tracks.flatMap(
                                       (candidateTrack) =>
@@ -1577,16 +2417,42 @@ export default function Timeline() {
                                             duration: timeToSeconds(
                                               candidate.range.duration,
                                             ),
+                                            kind: candidate.kind,
                                           })),
                                     );
-                                    setDrag({
-                                      anchorItemId: item.id,
-                                      anchorTrackId: track.id,
-                                      anchorStart: timeToSeconds(item.range.start),
-                                      items: draggedItems,
-                                      offset: e.nativeEvent.offsetX,
-                                      targetTrackId: track.id,
-                                      previewStart: timeToSeconds(item.range.start),
+                                    const originX = e.clientX;
+                                    const originY = e.clientY;
+                                    const offset =
+                                      e.clientX -
+                                      e.currentTarget.getBoundingClientRect().left;
+                                    const start = timeToSeconds(item.range.start);
+                                    const move = (event: PointerEvent) => {
+                                      if (
+                                        Math.hypot(
+                                          event.clientX - originX,
+                                          event.clientY - originY,
+                                        ) < CLIP_DRAG_THRESHOLD
+                                      )
+                                        return;
+                                      window.removeEventListener("pointermove", move);
+                                      window.removeEventListener("pointerup", stop);
+                                      setDrag({
+                                        anchorItemId: item.id,
+                                        anchorTrackId: track.id,
+                                        anchorStart: start,
+                                        items: draggedItems,
+                                        offset,
+                                        targetTrackId: track.id,
+                                        previewStart: start,
+                                      });
+                                    };
+                                    const stop = () => {
+                                      window.removeEventListener("pointermove", move);
+                                      window.removeEventListener("pointerup", stop);
+                                    };
+                                    window.addEventListener("pointermove", move);
+                                    window.addEventListener("pointerup", stop, {
+                                      once: true,
                                     });
                                   }}
                                   onContextMenu={() =>
@@ -1606,43 +2472,36 @@ export default function Timeline() {
                                       trim(e, item.id, track.id, "left")
                                     }
                                   />
-                                  {item.assetId &&
-                                    assets.get(item.assetId)?.thumbnail && (
-                                      // Blob/data URLs are local runtime media and cannot use next/image.
-                                      // eslint-disable-next-line @next/next/no-img-element
-                                      <img
-                                        src={assets.get(item.assetId)!.thumbnail}
-                                        alt=""
-                                        className="pointer-events-none absolute bottom-1 left-2 top-1 aspect-video rounded-sm object-cover opacity-70"
+                                  <ClipFace
+                                    item={item}
+                                    showThumbnail={track.kind !== "audio"}
+                                    pixelsPerSecond={pps}
+                                    thumbnail={
+                                      item.assetId
+                                        ? assets.get(item.assetId)?.thumbnail
+                                        : undefined
+                                    }
+                                    waveform={
+                                      item.assetId
+                                        ? assets.get(item.assetId)?.waveform
+                                        : undefined
+                                    }
+                                  />
+                                  {transitionClip && (
+                                    <div className="pointer-events-none absolute inset-0 z-[5] text-primary">
+                                      <TransitionLines
+                                        definitionId={
+                                          item.transitionOut?.definitionId ??
+                                          item.transitionIn?.definitionId ??
+                                          "cross-dissolve"
+                                        }
+                                        className="h-full w-full"
+                                        title={item.name}
                                       />
-                                    )}
-                                  {item.assetId &&
-                                    assets.get(item.assetId)?.waveform && (
-                                      <AudioWaveformPreview
-                                        peaks={
-                                          assets.get(item.assetId)!.waveform!.peaks
-                                        }
-                                        samplesPerSecond={
-                                          assets.get(item.assetId)!.waveform!
-                                            .samplesPerSecond
-                                        }
-                                        sourceStart={timeToSeconds(
-                                          item.sourceRange?.start ?? secondsToTime(0),
-                                        )}
-                                        playbackRate={item.playbackRate ?? 1}
-                                        pixelsPerSecond={pps}
-                                        volume={item.audio?.volume ?? 1}
-                                        volumeKeyframes={
-                                          item.keyframes?.["audio.volume"]
-                                        }
-                                        muted={item.audio?.muted ?? false}
-                                      />
-                                    )}
-                                  {item.transitionIn && (
-                                    <svg
-                                      aria-hidden="true"
-                                      viewBox="0 0 100 100"
-                                      preserveAspectRatio="none"
+                                    </div>
+                                  )}
+                                  {!transitionClip && item.transitionIn && !pairedIn && (
+                                    <div
                                       className="pointer-events-none absolute bottom-1 left-0 top-1 z-[5] text-primary"
                                       style={{
                                         width: Math.min(
@@ -1652,26 +2511,16 @@ export default function Timeline() {
                                         ),
                                       }}
                                     >
-                                      <path
-                                        d="M 0 96 C 32 96, 68 4, 100 4"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeWidth="3"
+                                      <TransitionLines
+                                        definitionId={item.transitionIn.definitionId}
+                                        className="h-full w-full"
+                                        side="in"
+                                        title="Fade in"
                                       />
-                                      <path
-                                        d="M 0 0 L 100 100"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeOpacity="0.45"
-                                        strokeWidth="1.5"
-                                      />
-                                    </svg>
+                                    </div>
                                   )}
-                                  {item.transitionOut && (
-                                    <svg
-                                      aria-hidden="true"
-                                      viewBox="0 0 100 100"
-                                      preserveAspectRatio="none"
+                                  {item.transitionOut && !pairedOut && (
+                                    <div
                                       className="pointer-events-none absolute bottom-1 right-0 top-1 z-[5] text-primary"
                                       style={{
                                         width: Math.min(
@@ -1681,96 +2530,193 @@ export default function Timeline() {
                                         ),
                                       }}
                                     >
-                                      <path
-                                        d="M 0 4 C 32 4, 68 96, 100 96"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeWidth="3"
+                                      <TransitionLines
+                                        definitionId={item.transitionOut.definitionId}
+                                        className="h-full w-full"
+                                        side="out"
+                                        title="Fade out"
                                       />
-                                      <path
-                                        d="M 0 100 L 100 0"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeOpacity="0.45"
-                                        strokeWidth="1.5"
-                                      />
-                                    </svg>
+                                    </div>
                                   )}
-                                  {track.keyframesEnabled &&
-                                    Object.entries(item.keyframes ?? {}).flatMap(
-                                      ([path, frames], pathIndex) =>
-                                        frames.map((frame) => {
-                                          const time = timeToSeconds(frame.time);
-                                          const key = `${item.id}|${path}|${time}`;
-                                          const keyframeSelected =
-                                            selectedKeyframes.includes(key);
-                                          const dragTime = keyframeDrag?.keys.includes(
-                                            key,
-                                          )
-                                            ? time + keyframeDrag.delta
-                                            : time;
-                                          return (
-                                            <button
-                                              key={key}
-                                              type="button"
-                                              data-keyframe-id={key}
-                                              aria-label={`${path} keyframe at ${time.toFixed(2)} seconds`}
-                                              title={`${path} · ${time.toFixed(2)}s · ${frame.easing}`}
-                                              className={`absolute z-20 size-2.5 rotate-45 border ${keyframeSelected ? "border-primary-foreground bg-primary" : "border-white bg-card"}`}
-                                              style={{
-                                                left: Math.min(
-                                                  w - 7,
-                                                  Math.max(3, dragTime * pps - 5),
-                                                ),
-                                                bottom: 5 + (pathIndex % 3) * 9,
-                                              }}
-                                              onPointerDown={(event) => {
-                                                event.stopPropagation();
-                                                if (
-                                                  event.shiftKey &&
-                                                  selectedKeyframes.includes(key)
-                                                ) {
-                                                  setSelectedKeyframes((current) =>
-                                                    current.filter(
-                                                      (candidate) => candidate !== key,
-                                                    ),
-                                                  );
-                                                  return;
-                                                }
-                                                const nextSelection = event.shiftKey
-                                                  ? [...selectedKeyframes, key]
-                                                  : keyframeSelected
-                                                    ? selectedKeyframes
-                                                    : [key];
-                                                store.updateSession({
-                                                  selectedKeyframeIds: nextSelection,
-                                                  selectedItemIds: [item.id],
-                                                  focusedItemId: item.id,
-                                                  playhead: secondsToTime(
-                                                    timeToSeconds(item.range.start) +
-                                                      time,
-                                                  ),
-                                                });
-                                                beginKeyframeDrag(
-                                                  event,
-                                                  key,
-                                                  nextSelection,
-                                                );
-                                              }}
-                                            />
+                                  {track.keyframesEnabled && !transitionClip && (
+                                    <ClipKeyframeLane
+                                      item={item}
+                                      path={trackAutomationPath(track)}
+                                      clipWidth={w}
+                                      pixelsPerSecond={pps}
+                                      selectedKeys={selectedKeyframes}
+                                      drag={keyframeDrag}
+                                      onSelect={(event, keys) => {
+                                        const selected = keys.some((key) =>
+                                          selectedKeyframes.includes(key),
+                                        );
+                                        if (event.shiftKey && selected) {
+                                          setSelectedKeyframes((current) =>
+                                            current.filter(
+                                              (candidate) => !keys.includes(candidate),
+                                            ),
                                           );
-                                        }),
-                                    )}
-                                  <p
-                                    className={`pointer-events-none relative truncate pr-3 pt-2 text-[10px] font-medium text-white ${item.assetId ? "pl-[4.5rem]" : "pl-3"}`}
-                                  >
-                                    {item.name}
-                                  </p>
-                                  <p
-                                    className={`pointer-events-none text-[8px] text-white/60 ${item.assetId ? "pl-[4.5rem]" : "pl-3"}`}
-                                  >
-                                    {timeToSeconds(item.range.duration).toFixed(1)}s
-                                  </p>
+                                          return;
+                                        }
+                                        const nextSelection = event.shiftKey
+                                          ? [...new Set([...selectedKeyframes, ...keys])]
+                                          : selected
+                                            ? selectedKeyframes.length
+                                              ? selectedKeyframes
+                                              : keys
+                                            : keys;
+                                        store.updateSession({
+                                          selectedKeyframeIds: nextSelection,
+                                          selectedItemIds: [item.id],
+                                          focusedItemId: item.id,
+                                        });
+                                      }}
+                                      onBeginDrag={(event, anchorKey) => {
+                                        const selected = store.getState().session
+                                          .selectedKeyframeIds;
+                                        const keys = selected.includes(anchorKey)
+                                          ? selected
+                                          : [anchorKey];
+                                        beginKeyframeDrag(event, anchorKey, keys);
+                                      }}
+                                      onGrabLine={(event, localTime) => {
+                                        const path = trackAutomationPath(track);
+                                        const lane = selectKeyframeLane(item, path);
+                                        const frames = [
+                                          ...(item.keyframes?.[path] ?? []),
+                                        ];
+                                        const near = frames.find(
+                                          (frame) =>
+                                            Math.abs(
+                                              timeToSeconds(frame.time) - localTime,
+                                            ) *
+                                              pps <
+                                            8,
+                                        );
+                                        if (near) {
+                                          const key = keyframePointId(
+                                            item.id,
+                                            path,
+                                            near.time,
+                                          );
+                                          store.updateSession({
+                                            selectedKeyframeIds: [key],
+                                            selectedItemIds: [item.id],
+                                            focusedItemId: item.id,
+                                          });
+                                          beginKeyframeDrag(event, key, [key]);
+                                          return;
+                                        }
+                                        if (event.altKey || event.metaKey || event.ctrlKey) {
+                                          const evaluated = evaluateKeyframes(
+                                            frames,
+                                            localTime,
+                                          );
+                                          const value =
+                                            typeof evaluated === "number"
+                                              ? evaluated
+                                              : lane.fallback;
+                                          const next = [
+                                            ...frames,
+                                            {
+                                              time: secondsToTime(localTime),
+                                              value,
+                                              easing: "linear" as const,
+                                            },
+                                          ].sort(
+                                            (first, second) =>
+                                              timeToSeconds(first.time) -
+                                              timeToSeconds(second.time),
+                                          );
+                                          store.dispatch({
+                                            type: "item/update",
+                                            sequenceId: sequence.id,
+                                            trackId: track.id,
+                                            itemId: item.id,
+                                            patch: {
+                                              keyframes: {
+                                                ...item.keyframes,
+                                                [path]: next,
+                                              },
+                                            },
+                                          });
+                                          const key = keyframePointId(
+                                            item.id,
+                                            path,
+                                            secondsToTime(localTime),
+                                          );
+                                          store.updateSession({
+                                            selectedKeyframeIds: [key],
+                                            selectedItemIds: [item.id],
+                                            focusedItemId: item.id,
+                                          });
+                                          beginKeyframeDrag(event, key, [key]);
+                                          return;
+                                        }
+                                        if (frames.length) {
+                                          const keys = frames.map((frame) =>
+                                            keyframePointId(item.id, path, frame.time),
+                                          );
+                                          store.updateSession({
+                                            selectedKeyframeIds: keys,
+                                            selectedItemIds: [item.id],
+                                            focusedItemId: item.id,
+                                          });
+                                          beginKeyframeDrag(event, keys[0]!, keys, true);
+                                          return;
+                                        }
+                                        const startY = event.clientY;
+                                        const origin = lane.fallback;
+                                        const mergeKey = `lane:${item.id}:${path}`;
+                                        const laneEl = event.currentTarget;
+                                        const bounds = laneEl.getBoundingClientRect();
+                                        const move = (moveEvent: PointerEvent) => {
+                                          const next = Math.max(
+                                            lane.min,
+                                            Math.min(
+                                              lane.max,
+                                              origin -
+                                                ((moveEvent.clientY - startY) /
+                                                  Math.max(1, bounds.height)) *
+                                                  (lane.max - lane.min),
+                                            ),
+                                          );
+                                          store.dispatch(
+                                            {
+                                              type: "item/update",
+                                              sequenceId: sequence.id,
+                                              trackId: track.id,
+                                              itemId: item.id,
+                                              patch: itemPatchForPath(
+                                                item,
+                                                path,
+                                                next,
+                                              ),
+                                            },
+                                            { mergeKey },
+                                          );
+                                        };
+                                        const stop = () => {
+                                          window.removeEventListener(
+                                            "pointermove",
+                                            move,
+                                          );
+                                          window.removeEventListener("pointerup", stop);
+                                          window.removeEventListener(
+                                            "pointercancel",
+                                            stop,
+                                          );
+                                        };
+                                        window.addEventListener("pointermove", move);
+                                        window.addEventListener("pointerup", stop, {
+                                          once: true,
+                                        });
+                                        window.addEventListener("pointercancel", stop, {
+                                          once: true,
+                                        });
+                                      }}
+                                    />
+                                  )}
                                   <button
                                     data-trim="right"
                                     aria-label="Trim clip end"
@@ -1786,9 +2732,9 @@ export default function Timeline() {
                                   </ContextMenuGroup>
                                   <ContextMenuItem
                                     disabled={
-                                      timeToSeconds(session.playhead) <=
+                                      timeToSeconds(store.getState().session.playhead) <=
                                         timeToSeconds(item.range.start) ||
-                                      timeToSeconds(session.playhead) >=
+                                      timeToSeconds(store.getState().session.playhead) >=
                                         timeToSeconds(item.range.start) +
                                           timeToSeconds(item.range.duration)
                                     }
@@ -1798,7 +2744,7 @@ export default function Timeline() {
                                         sequenceId: sequence.id,
                                         trackId: track.id,
                                         itemId: item.id,
-                                        at: session.playhead,
+                                        at: store.getState().session.playhead,
                                         rightItemId: createId("ItemId"),
                                       })
                                     }
@@ -1806,24 +2752,7 @@ export default function Timeline() {
                                     <ScissorsIcon /> Split at playhead
                                   </ContextMenuItem>
                                   <ContextMenuItem
-                                    onClick={() =>
-                                      store.dispatch({
-                                        type: "item/add",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        item: {
-                                          ...structuredClone(item),
-                                          id: createId("ItemId"),
-                                          range: {
-                                            ...item.range,
-                                            start: secondsToTime(
-                                              timeToSeconds(item.range.start) +
-                                                timeToSeconds(item.range.duration),
-                                            ),
-                                          },
-                                        },
-                                      })
-                                    }
+                                    onClick={() => duplicateSelected([item.id])}
                                   >
                                     <CopyIcon /> Duplicate
                                   </ContextMenuItem>
@@ -1867,7 +2796,8 @@ export default function Timeline() {
                                       {item.audio.muted ? "Unmute" : "Mute"}
                                     </ContextMenuItem>
                                   )}
-                                  {item.assetId &&
+                                  {track.kind !== "audio" &&
+                                    item.assetId &&
                                     store
                                       .getState()
                                       .project?.assets.find(
@@ -1891,72 +2821,86 @@ export default function Timeline() {
                                         <AudioLinesIcon /> Separate audio
                                       </ContextMenuItem>
                                     )}
-                                  {(() => {
-                                    const selectedItems = sequence.tracks.flatMap(
-                                      (candidateTrack) =>
-                                        candidateTrack.items.filter((candidate) =>
-                                          session.selectedItemIds.includes(
-                                            candidate.id,
-                                          ),
-                                        ),
-                                    );
-                                    const kinds = selectedItems.map((candidate) =>
-                                      store
-                                        .getState()
-                                        .project?.assets.find(
-                                          (asset) => asset.id === candidate.assetId,
-                                        ),
-                                    );
-                                    const canMerge =
-                                      selectedItems.length === 2 &&
-                                      kinds.some(
-                                        (asset) =>
-                                          asset?.kind === "media" &&
-                                          asset.mediaKind === "video",
-                                      ) &&
-                                      kinds.some(
-                                        (asset) =>
-                                          asset?.kind === "media" &&
-                                          asset.mediaKind === "audio",
-                                      );
-                                    return canMerge ? (
-                                      <ContextMenuItem
-                                        onClick={() =>
-                                          mergeAudioAndVideo().catch((error) =>
-                                            window.alert(
-                                              error instanceof Error
-                                                ? error.message
-                                                : "Could not merge audio and video.",
-                                            ),
-                                          )
-                                        }
-                                      >
-                                        <MergeIcon /> Merge audio and video
-                                      </ContextMenuItem>
-                                    ) : null;
-                                  })()}
+                                  {!transitionClip &&
+                                  (item.transitionIn || item.transitionOut) ? (
+                                    <ContextMenuItem
+                                      onClick={() =>
+                                        store.transaction(
+                                          [
+                                            {
+                                              type: "item/update",
+                                              sequenceId: sequence.id,
+                                              trackId: track.id,
+                                              itemId: item.id,
+                                              patch: {
+                                                transitionIn: undefined,
+                                                transitionOut: undefined,
+                                              },
+                                            },
+                                            ...(previousItem && pairedIn
+                                              ? [
+                                                  {
+                                                    type: "item/update" as const,
+                                                    sequenceId: sequence.id,
+                                                    trackId: track.id,
+                                                    itemId: previousItem.id,
+                                                    patch: { transitionOut: undefined },
+                                                  },
+                                                ]
+                                              : []),
+                                            ...(nextItem && pairedOut
+                                              ? [
+                                                  {
+                                                    type: "item/update" as const,
+                                                    sequenceId: sequence.id,
+                                                    trackId: track.id,
+                                                    itemId: nextItem.id,
+                                                    patch: { transitionIn: undefined },
+                                                  },
+                                                ]
+                                              : []),
+                                          ],
+                                          { label: "Remove transition" },
+                                        )
+                                      }
+                                    >
+                                      <BlendIcon /> Remove transition
+                                    </ContextMenuItem>
+                                  ) : null}
                                   <ContextMenuSeparator />
                                   <ContextMenuItem
                                     variant="destructive"
                                     onClick={() => {
-                                      store.dispatch({
-                                        type: "item/remove",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        itemId: item.id,
+                                      const commands = commandsForRemovingItems(
+                                        sequence,
+                                        [{ trackId: track.id, itemId: item.id }],
+                                      );
+                                      const removed = new Set(
+                                        commands.flatMap((command) =>
+                                          command.type === "item/remove"
+                                            ? [command.itemId]
+                                            : [],
+                                        ),
+                                      );
+                                      store.transaction(commands, {
+                                        label: transitionClip
+                                          ? "Delete transition"
+                                          : "Delete clip",
                                       });
                                       store.updateSession({
                                         selectedItemIds: session.selectedItemIds.filter(
-                                          (id) => id !== item.id,
+                                          (id) => !removed.has(id),
                                         ),
                                         focusedItemId:
-                                          session.focusedItemId === item.id
+                                          session.focusedItemId &&
+                                          removed.has(session.focusedItemId)
                                             ? null
                                             : session.focusedItemId,
                                       });
                                     }}
                                   >
-                                    <Trash2Icon /> Delete clip
+                                    <Trash2Icon />{" "}
+                                    {transitionClip ? "Delete transition" : "Delete clip"}
                                   </ContextMenuItem>
                                 </ContextMenuContent>
                               </ContextMenu>
@@ -1981,29 +2925,62 @@ export default function Timeline() {
                                 draggedItem.trackId === track.id
                               )
                                 return null;
+                              const sourceItem = sequence.tracks
+                                .flatMap((candidate) => candidate.items)
+                                .find(
+                                  (candidate) => candidate.id === draggedItem.itemId,
+                                );
+                              if (!sourceItem) return null;
                               const previewStart =
                                 draggedItem.start +
                                 drag.previewStart -
                                 drag.anchorStart;
+                              const destIndex = orderedTracks.findIndex(
+                                (candidate) => candidate.id === destination.id,
+                              );
+                              const destColor = trackSwatch(
+                                destination.color,
+                                Math.max(0, destIndex),
+                              );
+                              const runtime = sourceItem.assetId
+                                ? assets.get(sourceItem.assetId)
+                                : undefined;
                               return (
                                 <div
                                   key={draggedItem.itemId}
-                                  className="pointer-events-none absolute bottom-1 top-1 z-30 overflow-hidden rounded border border-primary bg-primary/30 shadow-lg"
+                                  className={`pointer-events-none absolute z-30 overflow-hidden rounded border border-primary shadow-lg ${draggedItem.kind === "transition" ? "top-1/2 h-1/2 -translate-y-1/2" : "bottom-1 top-1"}`}
                                   style={{
                                     left: previewStart * pps,
                                     width: Math.max(18, draggedItem.duration * pps),
+                                    backgroundColor: clipFillColor(
+                                      destColor,
+                                      draggedItem.kind === "transition",
+                                    ),
                                   }}
                                 >
-                                  <p className="truncate px-3 pt-2 text-[10px] font-medium text-white">
-                                    Moving{" "}
-                                    {drag.items.length > 1
-                                      ? `${drag.items.length} clips`
-                                      : "clip"}{" "}
-                                    · {previewStart.toFixed(2)}s
-                                  </p>
+                                  <ClipFace
+                                    item={sourceItem}
+                                    showThumbnail={destination.kind !== "audio"}
+                                    pixelsPerSecond={pps}
+                                    thumbnail={runtime?.thumbnail}
+                                    waveform={runtime?.waveform}
+                                  />
                                 </div>
                               );
                             })}
+                          {transitionPreview?.trackId === track.id && (
+                            <div
+                              className="pointer-events-none absolute top-1/2 z-30 h-1/2 -translate-y-1/2 overflow-hidden rounded border-2 border-primary bg-primary/20"
+                              style={{
+                                left: transitionPreview.start * pps,
+                                width: Math.max(12, transitionPreview.duration * pps),
+                              }}
+                            >
+                              <p className="truncate px-2 pt-1 text-[10px] font-semibold text-[color:var(--timeline-clip-ink)]">
+                                Place transition
+                              </p>
+                            </div>
+                          )}
                           {assetPreview?.trackId === track.id && (
                             <div
                               className="pointer-events-none absolute bottom-1 top-1 z-30 overflow-hidden rounded border-2 border-primary bg-primary/25"
@@ -2012,7 +2989,7 @@ export default function Timeline() {
                                 width: Math.max(18, assetPreview.duration * pps),
                               }}
                             >
-                              <p className="truncate px-3 pt-2 text-[10px] font-semibold text-white">
+                              <p className="truncate px-3 pt-2 text-[10px] font-semibold text-[color:var(--timeline-clip-ink)]">
                                 Place at {assetPreview.start.toFixed(2)}s
                               </p>
                             </div>
@@ -2021,79 +2998,199 @@ export default function Timeline() {
                       </>
                     )}
                   </SortableTrackRow>
-                  <div
-                    data-new-track-index={index + 1}
-                    className={`flex overflow-hidden border-b transition-all ${newTrackIndex === index + 1 ? "h-[22px] border-primary bg-primary/50" : "h-1 border-transparent"}`}
-                    onDragEnter={(e) => {
-                      e.preventDefault();
-                      if (e.dataTransfer.types.includes("application/x-skx-track"))
-                        return;
-                      if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                      newTrackTimer.current = setTimeout(
-                        () => setNewTrackIndex(index + 1),
-                        250,
-                      );
-                    }}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDragLeave={() => {
-                      if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                      setNewTrackIndex(null);
-                    }}
-                    onDrop={async (e) => {
-                      e.preventDefault();
-                      const bounds = e.currentTarget.getBoundingClientRect();
-                      if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                      if (newTrackIndex !== index + 1) return;
-                      const id = e.dataTransfer.getData("application/x-skx-asset");
-                      const asset = id
-                        ? store
-                            .getState()
-                            .project?.assets.find(
-                              (candidate) =>
-                                candidate.id === id && candidate.kind === "media",
-                            )
-                        : undefined;
-                      const clipDuration =
-                        asset?.kind === "media"
-                          ? timeToSeconds(asset.metadata?.duration ?? secondsToTime(5))
-                          : 5;
-                      const start = snapStart(
-                        Math.max(0, (e.clientX - bounds.left - HEADER) / pps),
-                        clipDuration,
-                      );
-                      const trackId = addTrack(index + 1);
-                      setNewTrackIndex(null);
-                      if (!trackId) return;
-                      if (id) addAssetToTimeline(id as AssetId, { trackId, start });
-                      else if (e.dataTransfer.files.length) {
-                        const ids = await importFiles(e.dataTransfer.files);
-                        ids.forEach((assetId, offset) =>
-                          addAssetToTimeline(assetId, {
-                            trackId,
-                            start: start + offset * 0.25,
-                          }),
+                  {index < orderedTracks.length - 1 && (
+                    <div
+                      data-new-track-index={index + 1}
+                      className={`flex shrink-0 overflow-hidden border-b transition-all ${newTrackIndex === index + 1 ? "h-[22px] border-primary bg-primary/50" : "h-1 border-transparent"}`}
+                      onDragEnter={(e) => {
+                        e.preventDefault();
+                        if (e.dataTransfer.types.includes("application/x-skx-track"))
+                          return;
+                        if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+                        newTrackTimer.current = setTimeout(
+                          () => setNewTrackIndex(index + 1),
+                          NEW_TRACK_HOVER_MS,
                         );
-                      }
-                    }}
-                  >
-                    {newTrackIndex === index + 1 && (
-                      <div className="sticky left-0 flex w-36 items-center justify-center gap-1 text-[10px] font-semibold text-primary-foreground">
-                        <PlusIcon size={12} /> New track
-                      </div>
-                    )}
-                  </div>
+                      }}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDragLeave={() => {
+                        if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+                        setNewTrackIndex(null);
+                      }}
+                      onDrop={async (e) => {
+                        e.preventDefault();
+                        const bounds = e.currentTarget.getBoundingClientRect();
+                        if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+                        if (newTrackIndex !== index + 1) return;
+                        await dropMediaOnNewTrack(e, index + 1, bounds);
+                      }}
+                    >
+                      {newTrackIndex === index + 1 && (
+                        <div className="sticky left-0 flex w-36 items-center justify-center gap-1 text-[10px] font-semibold text-primary-foreground">
+                          <PlusIcon size={12} /> New track
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </React.Fragment>
               ))}
             </SortableContext>
           </DndContext>
           <div
-            className="pointer-events-none absolute bottom-0 top-0 z-20 w-px bg-red-500"
-            style={{ left: HEADER + timeToSeconds(session.playhead) * pps }}
+            data-new-track-index={orderedTracks.length}
+            className={`flex min-h-[4.5rem] flex-1 overflow-hidden border-b transition-colors ${
+              newTrackIndex === orderedTracks.length
+                ? "border-primary bg-primary/20"
+                : "border-transparent"
+            }`}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer.types.includes("application/x-skx-track")) return;
+              if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+              setNewTrackIndex(orderedTracks.length);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer.types.includes("application/x-skx-track")) return;
+              e.dataTransfer.dropEffect = "copy";
+              setNewTrackIndex(orderedTracks.length);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node))
+                setNewTrackIndex(null);
+            }}
+            onDrop={async (e) => {
+              e.preventDefault();
+              if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+              const sourceId = e.dataTransfer.getData("application/x-skx-track");
+              if (sourceId) return;
+              const bounds = e.currentTarget.getBoundingClientRect();
+              await dropMediaOnNewTrack(e, orderedTracks.length, bounds);
+            }}
           >
-            <span className="absolute -left-1 top-0 size-2 rotate-45 bg-red-500" />
+            {newTrackIndex === orderedTracks.length && (
+              <div className="sticky left-0 flex h-6 w-36 items-center justify-center gap-1 self-start text-[10px] font-semibold text-primary-foreground">
+                <PlusIcon size={12} /> New track
+              </div>
+            )}
           </div>
         </div>
+          <TimelinePlayhead pixelsPerSecond={pps} />
+        </div>
       </AppPane>
+      {markerMenu && markerMenuTarget && (
+        <div
+          data-marker-menu
+          role="menu"
+          aria-label={`Actions for ${markerMenuTarget.name}`}
+          className="fixed z-[100] w-48 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+          style={{
+            left: Math.min(markerMenu.x, window.innerWidth - 200),
+            top: Math.min(markerMenu.y, window.innerHeight - 190),
+          }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <p className="px-1.5 py-1 text-xs font-medium text-muted-foreground">
+            {markerMenuTarget.name}
+          </p>
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-sm hover:bg-accent hover:text-accent-foreground"
+            onClick={() => {
+              setMarkerName(markerMenuTarget.name);
+              setRenameMarker({
+                id: markerMenuTarget.id,
+                name: markerMenuTarget.name,
+              });
+              setMarkerMenu(null);
+            }}
+          >
+            <RenameIcon className="size-4" /> Rename marker…
+          </button>
+          <p className="px-1.5 pb-0.5 pt-2 text-[10px] text-muted-foreground">
+            Marker color
+          </p>
+          <div className="grid grid-cols-4 gap-1 p-1">
+            {MARKER_COLORS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={`Set marker color ${color}`}
+                aria-pressed={color === markerMenuTarget.color}
+                className="size-7 rounded border border-white/20 hover:ring-2 hover:ring-ring aria-pressed:ring-2 aria-pressed:ring-ring"
+                style={{ backgroundColor: color }}
+                onClick={() => {
+                  store.dispatch({
+                    type: "marker/update",
+                    sequenceId: sequence.id,
+                    markerId: markerMenuTarget.id,
+                    patch: { color },
+                  });
+                  setMarkerMenu(null);
+                }}
+              />
+            ))}
+          </div>
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-sm text-destructive hover:bg-destructive/10"
+            onClick={() => {
+              store.dispatch({
+                type: "marker/remove",
+                sequenceId: sequence.id,
+                markerId: markerMenuTarget.id,
+              });
+              setMarkerMenu(null);
+            }}
+          >
+            <Trash2Icon className="size-4" /> Delete marker
+          </button>
+        </div>
+      )}
+      <Dialog
+        open={renameMarker !== null}
+        onOpenChange={(open) => !open && setRenameMarker(null)}
+      >
+        <DialogContent>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!renameMarker || !markerName.trim()) return;
+              store.dispatch({
+                type: "marker/update",
+                sequenceId: sequence.id,
+                markerId: renameMarker.id,
+                patch: { name: markerName.trim() },
+              });
+              setRenameMarker(null);
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Rename marker</DialogTitle>
+              <DialogDescription>
+                Choose a name for “{renameMarker?.name}”.
+              </DialogDescription>
+            </DialogHeader>
+            <Input
+              className="my-4"
+              autoFocus
+              aria-label="Marker name"
+              value={markerName}
+              onChange={(event) => setMarkerName(event.target.value)}
+            />
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+              <Button type="submit" disabled={!markerName.trim()}>
+                Rename
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={renameTrack !== null}
         onOpenChange={(open) => !open && setRenameTrack(null)}
