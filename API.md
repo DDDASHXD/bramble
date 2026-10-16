@@ -43,6 +43,7 @@ apps/web/components/
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
   panels/properties.tsx        Focused-item editing
+  font-picker.tsx              Searchable font popover with live typeface previews
   pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
 apps/web/lib/
   video-frame-source.ts        Mediabunny video decoder/cache
@@ -50,8 +51,12 @@ apps/web/lib/
   ffmpeg-client.ts             Promise client for the FFmpeg worker
   clipboard-media.ts           System-clipboard media paste helpers and focus routing
   canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
+  text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
+  google-fonts.ts              Google Fonts catalog helpers and on-demand loading
   keyboard-shortcuts.ts        Shortcut registry and matching
   transitions.ts               Transition library (disabled via TRANSITIONS_ENABLED)
+apps/web/data/
+  google-fonts.json            Bundled Google Fonts family/weight catalog
 apps/web/public/ffmpeg-worker.js  @ffmpeg/ffmpeg module worker
 
 packages/editor-core/src/
@@ -143,7 +148,10 @@ on a clip belong to that selected path only.
 
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
 sequence with two mixed-media tracks. The UI currently creates root-level media assets
-and clip, text, shape, and drawing items.
+and clip, text, shape, and drawing items. Text items store `TextContent`: `content`,
+`style` (`fontFamily`, `fontSize`, `fontWeight`, `color`, `align`, optional
+`verticalAlign`), `sizing` (`auto` | `fixed`), and optional `boxWidth`/`boxHeight` for
+fixed boxes. Missing `sizing` on older documents is treated as `auto`.
 
 Persisted times are integer `MediaTime { ticks, timebase }`; UI/decoder boundaries use
 `secondsToTime` and `timeToSeconds`. Frame rates are rational values.
@@ -334,9 +342,10 @@ the marker. Markers expose rename, color, and delete actions in their app-owned 
 menu, which explicitly suppresses the native browser menu on the ruler's native
 capture-phase event when the pointer is within 12 pixels of a marker. Clip moves and
 trims snap to markers. The pointer returns the editor to selection mode and is bound to
-`V`. Text creation uses `T`, square creation uses `R`, circle creation uses `O`, and
-the drawing tool uses `D`. The shape menu (and `O`/`R` for circle/square) arms a shape
-tool; click or drag on the player canvas to place it (see Player). Snapping considers
+`V`. The text tool uses `T`, square creation uses `R`, circle creation uses `O`, and
+the drawing tool uses `D`. The text tool button/`T` and the shape menu (and `O`/`R` for
+circle/square) arm placement tools; click or drag on the player canvas to place them
+(see Player). Snapping considers
 playhead and clip boundaries. Commits use
 commands/merge keys; selection/playhead use session state. Each track row is keyboard-
 focusable (`tabIndex={0}`) and stores `session.focusedTrackId` on pointer-down or focus.
@@ -442,12 +451,23 @@ Clicking empty track space clears clip and keyframe selection.
 Edits the focused item: common transform/opacity plus text style/content, shape
 geometry/fill/stroke, drawing color/width, clip crop, and per-clip audio volume, pan,
 and mute. Text-clip content uses `PcTextArea` (themed shadcn `Textarea`), not PCUI's
-`TextAreaInput`. Volume is presented from 0–200% and stored internally as a 0–2 gain.
+`TextAreaInput`. The Text section also exposes Figma-like controls: font family, weight,
+size, color, horizontal text alignment, sizing mode (`auto` vs `fixed`/`manual`), and
+when fixed, box width/height plus vertical alignment inside the box. Font family uses a
+searchable popover (same pattern as View > Themes) listing system fonts plus the bundled
+Google Fonts catalog (~1950 families in `data/google-fonts.json`); the empty list shows
+popular faces and search reaches the full catalog. Each row renders in its own typeface
+after that face is lazy-loaded from `fonts.googleapis.com`. Weight options are filtered
+to cuts available for the selected family. The player also preloads fonts used by text
+items so the canvas redraws with the real faces. Volume is presented
+from 0–200% and stored internally as a 0–2 gain.
 Audio-only clips omit the inapplicable transform and crop panels. Changes use
-`item/update` with a per-item merge key. Visual clips, shapes, and drawings also expose left/center/right and
+`item/update` with a per-item merge key. Visual clips, text, shapes, and drawings also
+expose left/center/right and
 top/middle/bottom alignment buttons. Alignment uses each item's scaled, rotated bounds to
-place it against the active sequence canvas: media dimensions for clips, shape
-width/height for shapes, and the drawing-point bounding box for drawings. The Transform
+place it against the active sequence canvas: media dimensions for clips, measured or
+fixed text box for text, shape width/height for shapes, and the drawing-point bounding
+box for drawings. The Transform
 section also has Flip Horizontal / Flip Vertical toggles (`⇧H` / `⇧V`). Flip negates
 `transform.scale.x` or `transform.scale.y` (and matching scale keyframes) so the
 compositor mirrors the item; pressing again restores the original orientation. The same
@@ -472,8 +492,12 @@ chosen in the track automation Select (`Track.keyframeLane`).
 
 The player owns and registers the display Canvas. It finds active enabled items at the
 playhead, composites visible tracks, and draws clip media, text, shapes, and drawings
-with transforms, opacity, blend mode, and crop. With the shape tool armed, the canvas
-accepts click/drag placement (rubber-band preview) instead of selection gestures.
+with transforms, opacity, blend mode, and crop. Text is laid out by `text-layout.ts`:
+`auto` sizing measures the content box from font metrics; `fixed` wraps to
+`boxWidth`/`boxHeight` with horizontal and vertical alignment. With the shape or text
+tool armed, the canvas accepts click/drag placement (rubber-band preview) instead of
+selection gestures. Resizing a text item on the canvas converts it to `fixed` sizing and
+updates the box dimensions without changing font size via scale.
 Audio-only clips can be focused from the timeline but do not render canvas transform
 controls or participate in canvas transform gestures.
 
@@ -627,14 +651,17 @@ unlocked track, falling back to the first unlocked track. Duplicate (menu, short
 and clip context menu) stays on the source clip's track and starts at that clip's end.
 It then selects the copy, focuses it, and seeks the playhead to the copy's start so
 repeating Duplicate places the next copy after the previous one.
-Text and drawing creation use the same focused-track destination as paste. Choosing a
-shape arms the shape tool (crosshair on the Timeline player canvas): click places the
-preset at that point with its default size; click-drag sets width and height freely from
-the drag rectangle (no locked aspect ratio). Escape cancels the tool. Placement still uses the
-destination track when the playhead is on empty space; if the playhead falls inside an
-existing non-audio item, the shape uses the nearest unlocked non-audio track above that
-is free at the playhead, and only inserts a new mixed track above the clip when none is
-free, so the shape composites on top without spawning extra empty rows.
+Drawing creation still uses the focused-track destination as paste. Choosing a shape or
+arming the text tool (`T` / tool rack) sets a crosshair on the Timeline player canvas:
+for shapes, click places the preset at that point with its default size and click-drag
+sets width and height freely from the drag rectangle (no locked aspect ratio); for text,
+click places an auto-sized title at that point and click-drag creates a fixed text box
+from the drag rectangle. Escape cancels either tool. Text and shape placement share
+overlay-track resolution: when the playhead is on empty space they use the destination
+track; if the playhead falls inside an existing non-audio item, they use the nearest
+unlocked non-audio track above that is free at the playhead, and only insert a new mixed
+track above the occupied clip when none is free, so overlays composite on top without
+spawning extra empty rows.
 
 Tool-rack tooltips show their registered shortcuts and use arrows to identify the
 corresponding controls. The pointer tool's `V` binding is handled by the timeline panel.

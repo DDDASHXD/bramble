@@ -53,6 +53,8 @@ import {
   snapResize,
   type ActiveSnapLines,
 } from "@/lib/canvas-snapping";
+import { ensureTextFontsLoaded } from "@/lib/google-fonts";
+import { drawTextContent, textItemSize } from "@/lib/text-layout";
 import { CanvasRulers, RULER_SIZE } from "./canvas-rulers";
 
 const format = (seconds: number, fps = 25) => {
@@ -129,8 +131,9 @@ export default function Player() {
     exporting,
     shapeToolPreset,
     addShape,
+    addText,
   } = useMediaWorkflow();
-  const [shapeDraft, setShapeDraft] = React.useState<{
+  const [placementDraft, setPlacementDraft] = React.useState<{
     x0: number;
     y0: number;
     x1: number;
@@ -543,12 +546,7 @@ export default function Player() {
       return {
         width:
           item.kind === "text"
-            ? Math.max(
-                180,
-                (item.text?.content.length ?? 1) *
-                  (item.text?.style.fontSize ?? 50) *
-                  0.6,
-              )
+            ? textItemSize(item).width
             : item.kind === "shape"
               ? (shapeData?.width ?? 340)
               : item.kind === "drawing"
@@ -556,7 +554,7 @@ export default function Player() {
                 : asset?.width || 400,
         height:
           item.kind === "text"
-            ? (item.text?.style.fontSize ?? 80) * 1.3
+            ? textItemSize(item).height
             : item.kind === "shape"
               ? (shapeData?.height ?? 340)
               : item.kind === "drawing"
@@ -624,11 +622,7 @@ export default function Player() {
           item.transform.scale.y * visual.scale,
         );
         if (item.kind === "text" && item.text) {
-          ctx.fillStyle = item.text.style.color;
-          ctx.font = `${item.text.style.fontWeight} ${item.text.style.fontSize}px ${item.text.style.fontFamily}`;
-          ctx.textAlign = item.text.style.align;
-          ctx.textBaseline = "middle";
-          ctx.fillText(item.text.content, 0, 0);
+          drawTextContent(ctx, item.text);
         } else if (item.kind === "shape" && item.shape) {
           const data = item.shape.data as {
             width?: number;
@@ -810,6 +804,29 @@ export default function Player() {
   React.useEffect(() => {
     draw();
   }, [draw]);
+  React.useEffect(() => {
+    if (!sequence) return;
+    const families = sequence.tracks.flatMap((track) =>
+      track.items.flatMap((item) =>
+        item.kind === "text" && item.text
+          ? [
+              {
+                family: item.text.style.fontFamily,
+                weight: item.text.style.fontWeight,
+              },
+            ]
+          : [],
+      ),
+    );
+    if (!families.length) return;
+    let cancelled = false;
+    void ensureTextFontsLoaded(families).then(() => {
+      if (!cancelled) invalidateFrame();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [invalidateFrame, sequence]);
   React.useEffect(() => {
     if (!session.playing) {
       cancelAnimationFrame(raf.current);
@@ -1029,6 +1046,25 @@ export default function Player() {
       height: Math.max(8, Math.abs(dy)),
     };
   };
+  const textPlacementFromDrag = (
+    origin: { x: number; y: number },
+    end: { x: number; y: number },
+  ) => {
+    const dx = end.x - origin.x;
+    const dy = end.y - origin.y;
+    if (Math.hypot(dx, dy) < 4) {
+      return {
+        position: origin,
+        sizing: "auto" as const,
+      };
+    }
+    return {
+      position: { x: (origin.x + end.x) / 2, y: (origin.y + end.y) / 2 },
+      width: Math.max(8, Math.abs(dx)),
+      height: Math.max(8, Math.abs(dy)),
+      sizing: "fixed" as const,
+    };
+  };
   const beginShapePlacement = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (
       store.getState().session.activeTool !== "shape" ||
@@ -1041,19 +1077,58 @@ export default function Player() {
     const preset = shapeToolPreset;
     const origin = canvasPoint(event.clientX, event.clientY);
     let current = origin;
-    setShapeDraft({ x0: origin.x, y0: origin.y, x1: origin.x, y1: origin.y });
+    setPlacementDraft({ x0: origin.x, y0: origin.y, x1: origin.x, y1: origin.y });
     const move = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== event.pointerId) return;
       current = canvasPoint(moveEvent.clientX, moveEvent.clientY);
-      setShapeDraft({ x0: origin.x, y0: origin.y, x1: current.x, y1: current.y });
+      setPlacementDraft({
+        x0: origin.x,
+        y0: origin.y,
+        x1: current.x,
+        y1: current.y,
+      });
     };
     const end = (endEvent: PointerEvent) => {
       if (endEvent.pointerId !== event.pointerId) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", end);
       window.removeEventListener("pointercancel", end);
-      setShapeDraft(null);
+      setPlacementDraft(null);
       addShape(preset, shapePlacementFromDrag(preset, origin, current));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    return true;
+  };
+  const beginTextPlacement = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (
+      store.getState().session.activeTool !== "text" ||
+      !canvas.current ||
+      !sequence
+    )
+      return false;
+    event.preventDefault();
+    const origin = canvasPoint(event.clientX, event.clientY);
+    let current = origin;
+    setPlacementDraft({ x0: origin.x, y0: origin.y, x1: origin.x, y1: origin.y });
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== event.pointerId) return;
+      current = canvasPoint(moveEvent.clientX, moveEvent.clientY);
+      setPlacementDraft({
+        x0: origin.x,
+        y0: origin.y,
+        x1: current.x,
+        y1: current.y,
+      });
+    };
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== event.pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setPlacementDraft(null);
+      addText(textPlacementFromDrag(origin, current));
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end);
@@ -1066,7 +1141,8 @@ export default function Player() {
   ) => {
     if (
       store.getState().session.activeTool === "pen" ||
-      store.getState().session.activeTool === "shape"
+      store.getState().session.activeTool === "shape" ||
+      store.getState().session.activeTool === "text"
     )
       return;
     if (!forcedHandle && !focusItemAt(event.clientX, event.clientY)) return;
@@ -1095,7 +1171,8 @@ export default function Player() {
     if (event.pointerType === "mouse") return;
     if (
       store.getState().session.activeTool === "pen" ||
-      store.getState().session.activeTool === "shape"
+      store.getState().session.activeTool === "shape" ||
+      store.getState().session.activeTool === "text"
     )
       return;
     if (!forcedHandle && !focusItemAt(event.clientX, event.clientY)) return;
@@ -1279,15 +1356,27 @@ export default function Player() {
     if (!gesture.current) return;
     if (!canvas.current) return;
     const rect = canvas.current.getBoundingClientRect();
-    const g = gesture.current,
-      x = ((clientX - rect.left) * g.sequenceSize.width) / rect.width,
-      y = ((clientY - rect.top) * g.sequenceSize.height) / rect.height;
+    const g = gesture.current;
+    const x = ((clientX - rect.left) * g.sequenceSize.width) / rect.width;
+    const y = ((clientY - rect.top) * g.sequenceSize.height) / rect.height;
+    const state = store.getState();
+    const currentSequence = state.project?.sequences.find(
+      (candidate) => candidate.id === g.sequenceId,
+    );
+    const currentTrack = currentSequence?.tracks.find(
+      (candidate) => candidate.id === g.trackId,
+    );
+    const currentItem = currentTrack?.items.find(
+      (candidate) => candidate.id === g.itemId,
+    );
+    const textBoxMode = currentItem?.kind === "text";
+    const allowFreeAspect = freeAspect || textBoxMode;
     let transform = {
       ...g.transform,
       position: { x: g.position.x + x - g.x, y: g.position.y + y - g.y },
     };
     let snapLines: ActiveSnapLines | null = null;
-    const snappingEnabled = store.getState().session.snapping;
+    const snappingEnabled = state.session.snapping;
     const thresholdX = (8 * g.sequenceSize.width) / rect.width;
     const thresholdY = (8 * g.sequenceSize.height) / rect.height;
 
@@ -1306,6 +1395,7 @@ export default function Player() {
       };
       snapLines = snapped.lines;
     }
+    let resizedBox: { width: number; height: number } | null = null;
     if (g.handle) {
       const handle = resizeHandles.find((candidate) => candidate.id === g.handle)!;
       const angle = (g.rotation * Math.PI) / 180,
@@ -1337,8 +1427,8 @@ export default function Player() {
               : Math.abs(widthFactor - 1) >= Math.abs(heightFactor - 1)
                 ? widthFactor
                 : heightFactor;
-      let newWidth = freeAspect ? unconstrainedWidth : oldWidth * factor;
-      let newHeight = freeAspect ? unconstrainedHeight : oldHeight * factor;
+      let newWidth = allowFreeAspect ? unconstrainedWidth : oldWidth * factor;
+      let newHeight = allowFreeAspect ? unconstrainedHeight : oldHeight * factor;
       const centerLocalX = handle.x === 0 ? 0 : (handle.x * (newWidth - oldWidth)) / 2;
       const centerLocalY = handle.y === 0 ? 0 : (handle.y * (newHeight - oldHeight)) / 2;
       let nextPosition = {
@@ -1356,7 +1446,7 @@ export default function Player() {
           minWidth,
           minHeight,
           rotation: g.rotation,
-          freeAspect,
+          freeAspect: allowFreeAspect,
           fromCenter,
           aspectWidth: oldWidth,
           aspectHeight: oldHeight,
@@ -1371,30 +1461,41 @@ export default function Player() {
         snapLines = snapped.lines;
       }
 
-      transform = {
-        ...g.transform,
-        position: nextPosition,
-        scale: {
-          x: (newWidth / g.size.width) * scaleSignX,
-          y: (newHeight / g.size.height) * scaleSignY,
-        },
-      };
+      if (textBoxMode) {
+        resizedBox = {
+          width: Math.max(8, newWidth / (Math.abs(g.scale.x) || 1)),
+          height: Math.max(8, newHeight / (Math.abs(g.scale.y) || 1)),
+        };
+        transform = {
+          ...g.transform,
+          position: nextPosition,
+          scale: { ...g.scale },
+        };
+      } else {
+        transform = {
+          ...g.transform,
+          position: nextPosition,
+          scale: {
+            x: (newWidth / g.size.width) * scaleSignX,
+            y: (newHeight / g.size.height) * scaleSignY,
+          },
+        };
+      }
     }
     setActiveSnap(
       snapLines && (snapLines.vertical !== null || snapLines.horizontal !== null)
         ? snapLines
         : null,
     );
-    const state = store.getState();
-    const currentSequence = state.project?.sequences.find(
-      (candidate) => candidate.id === g.sequenceId,
-    );
-    const currentTrack = currentSequence?.tracks.find(
-      (candidate) => candidate.id === g.trackId,
-    );
-    const currentItem = currentTrack?.items.find(
-      (candidate) => candidate.id === g.itemId,
-    );
+    const textBoxResize =
+      resizedBox && currentItem?.kind === "text" && currentItem.text
+        ? {
+            ...currentItem.text,
+            sizing: "fixed" as const,
+            boxWidth: resizedBox.width,
+            boxHeight: resizedBox.height,
+          }
+        : null;
     let keyframes = currentItem?.keyframes;
     if (currentTrack?.keyframesEnabled && currentItem) {
       const localTime = Math.max(
@@ -1405,7 +1506,7 @@ export default function Player() {
         ["transform.position.x", transform.position.x],
         ["transform.position.y", transform.position.y],
       ];
-      if (g.handle) {
+      if (g.handle && !textBoxResize) {
         values.push(
           ["transform.scale.x", transform.scale.x],
           ["transform.scale.y", transform.scale.y],
@@ -1438,6 +1539,7 @@ export default function Player() {
         itemId: g.itemId,
         patch: {
           transform,
+          ...(textBoxResize ? { text: textBoxResize } : {}),
           ...(currentTrack?.keyframesEnabled ? { keyframes } : {}),
         },
       },
@@ -1472,7 +1574,9 @@ export default function Player() {
               width={canvasWidth}
               height={canvasHeight}
               className={`absolute touch-none ${
-                session.activeTool === "pen" || session.activeTool === "shape"
+                session.activeTool === "pen" ||
+                session.activeTool === "shape" ||
+                session.activeTool === "text"
                   ? "cursor-crosshair"
                   : ""
               }`}
@@ -1484,7 +1588,12 @@ export default function Player() {
               }}
               onMouseDown={(event) => mouseDown(event, null)}
               onPointerDown={(event) => {
-                if (beginShapePlacement(event) || beginDrawing(event)) return;
+                if (
+                  beginTextPlacement(event) ||
+                  beginShapePlacement(event) ||
+                  beginDrawing(event)
+                )
+                  return;
                 pointerDown(event, null);
               }}
             />
@@ -1508,24 +1617,45 @@ export default function Player() {
                 }
               />
             ) : null}
-            {shapeDraft && sequence && canvasBounds && (
+            {placementDraft && sequence && canvasBounds && (
               <div
                 className="pointer-events-none absolute z-20 border border-dashed border-primary bg-primary/10"
                 style={(() => {
-                  const placement = shapeToolPreset
-                    ? shapePlacementFromDrag(
-                        shapeToolPreset,
-                        { x: shapeDraft.x0, y: shapeDraft.y0 },
-                        { x: shapeDraft.x1, y: shapeDraft.y1 },
-                      )
-                    : {
-                        position: {
-                          x: (shapeDraft.x0 + shapeDraft.x1) / 2,
-                          y: (shapeDraft.y0 + shapeDraft.y1) / 2,
-                        },
-                        width: Math.abs(shapeDraft.x1 - shapeDraft.x0),
-                        height: Math.abs(shapeDraft.y1 - shapeDraft.y0),
-                      };
+                  const origin = {
+                    x: placementDraft.x0,
+                    y: placementDraft.y0,
+                  };
+                  const end = {
+                    x: placementDraft.x1,
+                    y: placementDraft.y1,
+                  };
+                  const placement =
+                    session.activeTool === "shape" && shapeToolPreset
+                      ? shapePlacementFromDrag(shapeToolPreset, origin, end)
+                      : session.activeTool === "text"
+                        ? (() => {
+                            const text = textPlacementFromDrag(origin, end);
+                            if (text.sizing === "auto") {
+                              return {
+                                position: text.position,
+                                width: 24,
+                                height: 24,
+                              };
+                            }
+                            return {
+                              position: text.position,
+                              width: text.width ?? 8,
+                              height: text.height ?? 8,
+                            };
+                          })()
+                        : {
+                            position: {
+                              x: (origin.x + end.x) / 2,
+                              y: (origin.y + end.y) / 2,
+                            },
+                            width: Math.abs(end.x - origin.x),
+                            height: Math.abs(end.y - origin.y),
+                          };
                   return {
                     left:
                       canvasBounds.left +
@@ -1533,10 +1663,12 @@ export default function Player() {
                         canvasBounds.width,
                     top:
                       canvasBounds.top +
-                      ((placement.position.y - placement.height / 2) / sequence.height) *
+                      ((placement.position.y - placement.height / 2) /
+                        sequence.height) *
                         canvasBounds.height,
                     width: (placement.width / sequence.width) * canvasBounds.width,
-                    height: (placement.height / sequence.height) * canvasBounds.height,
+                    height:
+                      (placement.height / sequence.height) * canvasBounds.height,
                     borderRadius:
                       shapeToolPreset === "circle" ? "9999px" : undefined,
                   };
@@ -1550,6 +1682,7 @@ export default function Player() {
               canvasBounds &&
               session.activeTool !== "pen" &&
               session.activeTool !== "shape" &&
+              session.activeTool !== "text" &&
               activeAt(focusedAtPlayhead, playhead) &&
               (() => {
                 const { width, height } = itemSize(focusedAtPlayhead);

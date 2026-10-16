@@ -113,7 +113,7 @@ export const keyboardShortcuts = [
     category: "Tools",
     bindings: [{ key: "v" }],
   },
-  { id: "tool.text", label: "Add text", category: "Tools", bindings: [{ key: "t" }] },
+  { id: "tool.text", label: "Text tool", category: "Tools", bindings: [{ key: "t" }] },
   {
     id: "tool.square",
     label: "Add square",

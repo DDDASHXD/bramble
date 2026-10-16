@@ -106,6 +106,21 @@ export interface TextStyle {
   fontWeight: number;
   color: string;
   align: "left" | "center" | "right";
+  /** Vertical packing inside a fixed text box. Ignored for auto sizing. */
+  verticalAlign?: "top" | "middle" | "bottom";
+}
+export type TextSizing = "auto" | "fixed";
+export interface TextContent {
+  content: string;
+  style: TextStyle;
+  /**
+   * `auto` — outer box follows text length and font size (Figma auto width).
+   * `fixed` — text wraps inside `boxWidth` × `boxHeight`.
+   * Older documents may omit this; treat missing as `auto`.
+   */
+  sizing?: TextSizing;
+  boxWidth?: number;
+  boxHeight?: number;
 }
 export interface ShapeGeometry {
   kind: "rectangle" | "ellipse" | "polygon" | "line";
@@ -135,7 +150,7 @@ export interface TimelineItem {
   playbackRate?: number;
   transitionIn?: TransitionInstance;
   transitionOut?: TransitionInstance;
-  text?: { content: string; style: TextStyle };
+  text?: TextContent;
   shape?: ShapeGeometry;
   drawing?: PenPath;
   /** Property paths map to clip-relative keyframes. */

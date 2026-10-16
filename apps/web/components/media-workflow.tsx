@@ -12,6 +12,7 @@ import {
   type AssetId,
   type MediaAsset,
   type EditorProject,
+  type Sequence,
   type TrackId,
   type TimelineItem,
   type ProjectCommand,
@@ -95,7 +96,13 @@ type Workflow = {
   openProjectPackage(file: File): Promise<void>;
   recentProjects: Array<Pick<EditorProject, "id" | "name" | "updatedAt">>;
   openRecentProject(projectId: string): Promise<void>;
-  addText(): void;
+  armTextTool(): void;
+  addText(placement?: {
+    position: { x: number; y: number };
+    width?: number;
+    height?: number;
+    sizing?: "auto" | "fixed";
+  }): void;
   shapeToolPreset: ShapePreset | null;
   armShapeTool(preset: ShapePreset): void;
   addShape(
@@ -357,6 +364,76 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       setShapeToolPreset(preset);
       store.updateSession({ activeTool: "shape" });
       setPlayerTab("timeline");
+    },
+    [store],
+  );
+
+  const armTextTool = React.useCallback(() => {
+    store.updateSession({ activeTool: "text" });
+    setPlayerTab("timeline");
+  }, [store]);
+
+  const resolveOverlayDestination = React.useCallback(
+    (sequence: Sequence) => {
+      const state = store.getState();
+      const playhead = timeToSeconds(state.session.playhead);
+      const ordered = [...sequence.tracks].sort((a, b) => a.order - b.order);
+      const occupiesPlayhead = (entry: (typeof ordered)[number]["items"][number]) => {
+        if (!entry.enabled || entry.kind === "transition") return false;
+        const start = timeToSeconds(entry.range.start);
+        const end = start + timeToSeconds(entry.range.duration);
+        return playhead >= start && playhead < end;
+      };
+      const coveredIndex = ordered.findIndex(
+        (candidate) =>
+          candidate.kind !== "audio" && candidate.items.some(occupiesPlayhead),
+      );
+      const covered = coveredIndex >= 0 ? ordered[coveredIndex] : undefined;
+      const freeAbove =
+        coveredIndex > 0
+          ? [...ordered.slice(0, coveredIndex)].reverse().find(
+              (candidate) =>
+                candidate.kind !== "audio" &&
+                !candidate.locked &&
+                !candidate.items.some(occupiesPlayhead),
+            )
+          : undefined;
+      const destination = selectDestinationTrack(state);
+      const commands: ProjectCommand[] = [];
+      let trackId: TrackId | undefined;
+      if (freeAbove) {
+        trackId = freeAbove.id;
+      } else if (covered) {
+        const insertionOrder = coveredIndex;
+        trackId = createId("TrackId");
+        commands.push(
+          ...ordered.map((track, index) => ({
+            type: "track/update" as const,
+            sequenceId: sequence.id,
+            trackId: track.id,
+            patch: { order: index >= insertionOrder ? index + 1 : index },
+          })),
+          {
+            type: "track/add",
+            sequenceId: sequence.id,
+            track: {
+              id: trackId,
+              name: `Track ${ordered.length + 1}`,
+              kind: "mixed" as const,
+              order: insertionOrder,
+              visible: true,
+              muted: false,
+              solo: false,
+              locked: false,
+              height: 72,
+              items: [],
+            },
+          },
+        );
+      } else if (destination) {
+        trackId = destination.id;
+      }
+      return trackId ? { trackId, commands } : null;
     },
     [store],
   );
@@ -864,50 +941,83 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     [recentProjectSnapshots, store],
   );
 
-  const addText = React.useCallback(() => {
-    const state = store.getState();
-    const sequence = state.project?.sequences.find(
-      (s) => s.id === state.session.activeSequenceId,
-    );
-    const track = selectDestinationTrack(state);
-    if (!sequence || !track) return;
-    const item: TimelineItem = {
-      id: createId("ItemId"),
-      kind: "text",
-      name: "Title",
-      range: { start: state.session.playhead, duration: secondsToTime(5) },
-      enabled: true,
-      transform: {
-        ...defaultTransform(),
-        position: { x: sequence.width / 2, y: sequence.height / 2 },
-      },
-      opacity: 1,
-      blendMode: "source-over",
-      effects: [],
-      masks: [],
-      text: {
-        content: "Your title",
-        style: {
-          fontFamily: "Arial",
-          fontSize: 96,
-          fontWeight: 700,
-          color: "#ffffff",
-          align: "center",
+  const addText = React.useCallback(
+    (placement?: {
+      position: { x: number; y: number };
+      width?: number;
+      height?: number;
+      sizing?: "auto" | "fixed";
+    }) => {
+      const state = store.getState();
+      const sequence = state.project?.sequences.find(
+        (candidate) => candidate.id === state.session.activeSequenceId,
+      );
+      if (!sequence) return;
+      const destination = resolveOverlayDestination(sequence);
+      if (!destination) return;
+      const sizing =
+        placement?.sizing ??
+        (placement?.width !== undefined && placement?.height !== undefined
+          ? "fixed"
+          : "auto");
+      const position = placement?.position ?? {
+        x: sequence.width / 2,
+        y: sequence.height / 2,
+      };
+      const item: TimelineItem = {
+        id: createId("ItemId"),
+        kind: "text",
+        name: "Title",
+        range: { start: state.session.playhead, duration: secondsToTime(5) },
+        enabled: true,
+        transform: {
+          ...defaultTransform(),
+          position,
         },
-      },
-    };
-    store.dispatch({
-      type: "item/add",
-      sequenceId: sequence.id,
-      trackId: track.id,
-      item,
-    });
-    store.updateSession({
-      selectedItemIds: [item.id],
-      focusedItemId: item.id,
-      focusedTrackId: track.id,
-    });
-  }, [store]);
+        opacity: 1,
+        blendMode: "source-over",
+        effects: [],
+        masks: [],
+        text: {
+          content: "Your title",
+          sizing,
+          ...(sizing === "fixed"
+            ? {
+                boxWidth: Math.max(8, placement?.width ?? 320),
+                boxHeight: Math.max(8, placement?.height ?? 120),
+              }
+            : {}),
+          style: {
+            fontFamily: "Arial",
+            fontSize: 96,
+            fontWeight: 700,
+            color: "#ffffff",
+            align: "center",
+            verticalAlign: sizing === "fixed" ? "top" : "middle",
+          },
+        },
+      };
+      store.transaction(
+        [
+          ...destination.commands,
+          {
+            type: "item/add",
+            sequenceId: sequence.id,
+            trackId: destination.trackId,
+            item,
+          },
+        ],
+        { label: "Add text" },
+      );
+      store.updateSession({
+        selectedItemIds: [item.id],
+        focusedItemId: item.id,
+        focusedTrackId: destination.trackId,
+        activeTool: "select",
+      });
+    },
+    [resolveOverlayDestination, store],
+  );
 
   const addShape = React.useCallback(
     (
@@ -923,30 +1033,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         (candidate) => candidate.id === state.session.activeSequenceId,
       );
       if (!sequence) return;
-      const playhead = timeToSeconds(state.session.playhead);
-      const ordered = [...sequence.tracks].sort((a, b) => a.order - b.order);
-      const occupiesPlayhead = (entry: (typeof ordered)[number]["items"][number]) => {
-        if (!entry.enabled || entry.kind === "transition") return false;
-        const start = timeToSeconds(entry.range.start);
-        const end = start + timeToSeconds(entry.range.duration);
-        return playhead >= start && playhead < end;
-      };
-      const coveredIndex = ordered.findIndex(
-        (candidate) =>
-          candidate.kind !== "audio" && candidate.items.some(occupiesPlayhead),
-      );
-      const covered = coveredIndex >= 0 ? ordered[coveredIndex] : undefined;
-      const freeAbove =
-        coveredIndex > 0
-          ? [...ordered.slice(0, coveredIndex)].reverse().find(
-              (candidate) =>
-                candidate.kind !== "audio" &&
-                !candidate.locked &&
-                !candidate.items.some(occupiesPlayhead),
-            )
-          : undefined;
-      const destination = selectDestinationTrack(state);
-      if (!covered && !destination) return;
+      const destination = resolveOverlayDestination(sequence);
+      if (!destination) return;
       const dimensions = placement
         ? {
             width: Math.max(8, placement.width),
@@ -1002,56 +1090,27 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           },
         },
       };
-      const commands: ProjectCommand[] = [];
-      let trackId: TrackId;
-      if (freeAbove) {
-        trackId = freeAbove.id;
-      } else if (covered) {
-        const insertionOrder = coveredIndex;
-        trackId = createId("TrackId");
-        commands.push(
-          ...ordered.map((track, index) => ({
-            type: "track/update" as const,
-            sequenceId: sequence.id,
-            trackId: track.id,
-            patch: { order: index >= insertionOrder ? index + 1 : index },
-          })),
+      store.transaction(
+        [
+          ...destination.commands,
           {
-            type: "track/add",
+            type: "item/add",
             sequenceId: sequence.id,
-            track: {
-              id: trackId,
-              name: `Track ${ordered.length + 1}`,
-              kind: "mixed" as const,
-              order: insertionOrder,
-              visible: true,
-              muted: false,
-              solo: false,
-              locked: false,
-              height: 72,
-              items: [],
-            },
+            trackId: destination.trackId,
+            item,
           },
-        );
-      } else {
-        trackId = destination!.id;
-      }
-      commands.push({
-        type: "item/add",
-        sequenceId: sequence.id,
-        trackId,
-        item,
-      });
-      store.transaction(commands, { label: "Add shape" });
+        ],
+        { label: "Add shape" },
+      );
       setShapeToolPreset(null);
       store.updateSession({
         selectedItemIds: [item.id],
         focusedItemId: item.id,
-        focusedTrackId: trackId,
+        focusedTrackId: destination.trackId,
         activeTool: "select",
       });
     },
-    [store],
+    [resolveOverlayDestination, store],
   );
 
   const addTrack = React.useCallback(
@@ -1689,6 +1748,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           updatedAt,
         })),
         openRecentProject,
+        armTextTool,
         addText,
         shapeToolPreset,
         armShapeTool,

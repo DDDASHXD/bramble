@@ -45,9 +45,24 @@ import {
   transitionFor,
 } from "@/lib/transitions";
 import { flippedScalePatch, type FlipAxis } from "@/lib/item-flip";
+import { fontEntryFor } from "@/lib/google-fonts";
+import { measureTextBox, textItemSize } from "@/lib/text-layout";
+import { FontPicker } from "../font-picker";
 import { useShortcutLabel } from "../shortcut-label";
 import { TransitionGrid } from "./transition-grid";
 import { useMediaWorkflow } from "../media-workflow";
+
+const TEXT_WEIGHTS = [
+  { value: 100, label: "Thin" },
+  { value: 200, label: "Extra light" },
+  { value: 300, label: "Light" },
+  { value: 400, label: "Regular" },
+  { value: 500, label: "Medium" },
+  { value: 600, label: "Semi bold" },
+  { value: 700, label: "Bold" },
+  { value: 800, label: "Extra bold" },
+  { value: 900, label: "Black" },
+] as const;
 
 const EASINGS: Array<{ value: KeyframeEasing; label: string }> = [
   { value: "linear", label: "Linear" },
@@ -319,22 +334,28 @@ export default function Properties() {
     ? Math.max(...drawingPoints.map((point) => point.y)) -
       Math.min(...drawingPoints.map((point) => point.y))
     : 0;
+  const textSize =
+    item.kind === "text" ? textItemSize(displayedItem) : { width: 0, height: 0 };
   const clipWidth =
-    item.kind === "shape"
-      ? (shapeData?.width ?? 340)
-      : item.kind === "drawing"
-        ? Math.max(20, drawingWidth)
-        : focusedAsset?.kind === "media"
-          ? (focusedAsset.metadata?.width ?? 400)
-          : 400;
+    item.kind === "text"
+      ? textSize.width
+      : item.kind === "shape"
+        ? (shapeData?.width ?? 340)
+        : item.kind === "drawing"
+          ? Math.max(20, drawingWidth)
+          : focusedAsset?.kind === "media"
+            ? (focusedAsset.metadata?.width ?? 400)
+            : 400;
   const clipHeight =
-    item.kind === "shape"
-      ? (shapeData?.height ?? 340)
-      : item.kind === "drawing"
-        ? Math.max(20, drawingHeight)
-        : focusedAsset?.kind === "media"
-          ? (focusedAsset.metadata?.height ?? 225)
-          : 225;
+    item.kind === "text"
+      ? textSize.height
+      : item.kind === "shape"
+        ? (shapeData?.height ?? 340)
+        : item.kind === "drawing"
+          ? Math.max(20, drawingHeight)
+          : focusedAsset?.kind === "media"
+            ? (focusedAsset.metadata?.height ?? 225)
+            : 225;
   const rotation = (transform.rotation * Math.PI) / 180;
   const scaledWidth = clipWidth * Math.abs(transform.scale.x);
   const scaledHeight = clipHeight * Math.abs(transform.scale.y);
@@ -392,7 +413,8 @@ export default function Properties() {
   const canAlign =
     ((item.kind === "clip" && !isAudioOnly) ||
       item.kind === "shape" ||
-      item.kind === "drawing") &&
+      item.kind === "drawing" ||
+      item.kind === "text") &&
     !isTransitionItem(item);
   return (
     <KeyframeFieldContext.Provider
@@ -476,6 +498,60 @@ export default function Properties() {
                 }
               />
             </div>
+            <PcField label="Font">
+              <FontPicker
+                value={item.text.style.fontFamily}
+                onChange={(fontFamily) => {
+                  const available =
+                    fontEntryFor(fontFamily)?.weights ??
+                    TEXT_WEIGHTS.map((weight) => weight.value);
+                  const fontWeight = available.includes(item.text!.style.fontWeight)
+                    ? item.text!.style.fontWeight
+                    : (available.find((weight) => weight >= 700) ??
+                      available[available.length - 1] ??
+                      400);
+                  patch({
+                    text: {
+                      ...item.text!,
+                      style: { ...item.text!.style, fontFamily, fontWeight },
+                    },
+                  });
+                }}
+              />
+            </PcField>
+            <PcField label="Weight">
+              <Select
+                value={String(item.text.style.fontWeight)}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  patch({
+                    text: {
+                      ...item.text!,
+                      style: {
+                        ...item.text!.style,
+                        fontWeight: Number(value),
+                      },
+                    },
+                  });
+                }}
+              >
+                <SelectTrigger className="h-7 w-full text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TEXT_WEIGHTS.filter((weight) => {
+                    const available = fontEntryFor(
+                      item.text!.style.fontFamily,
+                    )?.weights;
+                    return !available || available.includes(weight.value);
+                  }).map((weight) => (
+                    <SelectItem key={weight.value} value={String(weight.value)}>
+                      {weight.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </PcField>
             <KeyframeField
               label="Font size"
               path="text.style.fontSize"
@@ -486,7 +562,10 @@ export default function Properties() {
                 value={displayedItem.text?.style.fontSize ?? item.text.style.fontSize}
                 onChange={(fontSize) =>
                   keyframedPatch("text.style.fontSize", fontSize, {
-                    text: { ...item.text!, style: { ...item.text!.style, fontSize } },
+                    text: {
+                      ...item.text!,
+                      style: { ...item.text!.style, fontSize },
+                    },
                   })
                 }
               />
@@ -500,11 +579,172 @@ export default function Properties() {
                 value={displayedItem.text?.style.color ?? item.text.style.color}
                 onChange={(color) =>
                   keyframedPatch("text.style.color", color, {
-                    text: { ...item.text!, style: { ...item.text!.style, color } },
+                    text: {
+                      ...item.text!,
+                      style: { ...item.text!.style, color },
+                    },
                   })
                 }
               />
             </KeyframeField>
+            <PcField label="Align">
+              <div className="flex overflow-hidden rounded-lg bg-muted">
+                {(
+                  [
+                    ["left", "Align text left", AlignStartVerticalIcon],
+                    ["center", "Align text center", AlignCenterVerticalIcon],
+                    ["right", "Align text right", AlignEndVerticalIcon],
+                  ] as const
+                ).map(([align, label, Icon], index) => (
+                  <Button
+                    key={align}
+                    type="button"
+                    size="icon-sm"
+                    variant={
+                      item.text!.style.align === align ? "secondary" : "ghost"
+                    }
+                    className={index ? "rounded-none border-l" : "rounded-none"}
+                    aria-label={label}
+                    title={label}
+                    onClick={() =>
+                      patch({
+                        text: {
+                          ...item.text!,
+                          style: { ...item.text!.style, align },
+                        },
+                      })
+                    }
+                  >
+                    <Icon />
+                  </Button>
+                ))}
+              </div>
+            </PcField>
+            <PcField label="Sizing">
+              <Select
+                value={item.text.sizing ?? "auto"}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  const sizing = value === "fixed" ? "fixed" : "auto";
+                  if (sizing === "fixed") {
+                    const measured = measureTextBox({
+                      ...item.text!,
+                      sizing: "auto",
+                    });
+                    patch({
+                      text: {
+                        ...item.text!,
+                        sizing,
+                        boxWidth: item.text!.boxWidth ?? measured.width,
+                        boxHeight: item.text!.boxHeight ?? measured.height,
+                        style: {
+                          ...item.text!.style,
+                          verticalAlign: item.text!.style.verticalAlign ?? "top",
+                        },
+                      },
+                    });
+                    return;
+                  }
+                  patch({
+                    text: {
+                      ...item.text!,
+                      sizing,
+                      style: {
+                        ...item.text!.style,
+                        verticalAlign: "middle",
+                      },
+                    },
+                  });
+                }}
+              >
+                <SelectTrigger className="h-7 w-full text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Automatic</SelectItem>
+                  <SelectItem value="fixed">Manual</SelectItem>
+                </SelectContent>
+              </Select>
+            </PcField>
+            {(item.text.sizing ?? "auto") === "fixed" && (
+              <>
+                <PcField label="Box width">
+                  <PcNumber
+                    min={8}
+                    value={item.text.boxWidth ?? textSize.width}
+                    onChange={(boxWidth) =>
+                      patch({
+                        text: {
+                          ...item.text!,
+                          sizing: "fixed",
+                          boxWidth: Math.max(8, boxWidth),
+                        },
+                      })
+                    }
+                  />
+                </PcField>
+                <PcField label="Box height">
+                  <PcNumber
+                    min={8}
+                    value={item.text.boxHeight ?? textSize.height}
+                    onChange={(boxHeight) =>
+                      patch({
+                        text: {
+                          ...item.text!,
+                          sizing: "fixed",
+                          boxHeight: Math.max(8, boxHeight),
+                        },
+                      })
+                    }
+                  />
+                </PcField>
+                <PcField label="V align">
+                  <div className="flex overflow-hidden rounded-lg bg-muted">
+                    {(
+                      [
+                        ["top", "Align text top", AlignStartHorizontalIcon],
+                        [
+                          "middle",
+                          "Align text middle",
+                          AlignCenterHorizontalIcon,
+                        ],
+                        ["bottom", "Align text bottom", AlignEndHorizontalIcon],
+                      ] as const
+                    ).map(([verticalAlign, label, Icon], index) => (
+                      <Button
+                        key={verticalAlign}
+                        type="button"
+                        size="icon-sm"
+                        variant={
+                          (item.text!.style.verticalAlign ?? "top") ===
+                          verticalAlign
+                            ? "secondary"
+                            : "ghost"
+                        }
+                        className={
+                          index ? "rounded-none border-l" : "rounded-none"
+                        }
+                        aria-label={label}
+                        title={label}
+                        onClick={() =>
+                          patch({
+                            text: {
+                              ...item.text!,
+                              style: {
+                                ...item.text!.style,
+                                verticalAlign,
+                              },
+                            },
+                          })
+                        }
+                      >
+                        <Icon />
+                      </Button>
+                    ))}
+                  </div>
+                </PcField>
+              </>
+            )}
           </CollapsiblePanel>
         )}
         {item.kind === "shape" && item.shape && shapeData && (

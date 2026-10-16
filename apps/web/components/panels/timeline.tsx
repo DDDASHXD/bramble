@@ -597,7 +597,7 @@ export default function Timeline() {
   const {
     addAssetToTimeline,
     addTrack,
-    addText,
+    armTextTool,
     armShapeTool,
     shapeToolPreset,
     removeSelected,
@@ -1187,17 +1187,18 @@ export default function Timeline() {
       }
       if (matchesShortcut(e, "edit.clearSelection")) {
         setSelectedKeyframes([]);
+        const tool = store.getState().session.activeTool;
         store.updateSession({
           selectedItemIds: [],
           focusedItemId: null,
-          ...(store.getState().session.activeTool === "shape"
+          ...(tool === "shape" || tool === "text"
             ? { activeTool: "select" as const }
             : {}),
         });
       }
       if (matchesShortcut(e, "tool.pointer"))
         store.updateSession({ activeTool: "select" });
-      if (matchesShortcut(e, "tool.text")) addText();
+      if (matchesShortcut(e, "tool.text")) armTextTool();
       if (matchesShortcut(e, "tool.square")) armShapeTool("square");
       if (matchesShortcut(e, "tool.circle")) armShapeTool("circle");
       if (matchesShortcut(e, "tool.draw")) store.updateSession({ activeTool: "pen" });
@@ -1206,7 +1207,7 @@ export default function Timeline() {
     return () => window.removeEventListener("keydown", key);
   }, [
     armShapeTool,
-    addText,
+    armTextTool,
     deleteSelectedKeyframes,
     removeSelected,
     selectedKeyframes.length,
@@ -1719,12 +1720,16 @@ export default function Timeline() {
           )}
           <div className="h-px w-full bg-border" />
           {toolButton(
-            "Add text",
+            "Text tool",
             <Button
               size="icon-sm"
-              variant="ghost"
-              aria-label="Add text"
-              onClick={addText}
+              variant={session.activeTool === "text" ? "secondary" : "ghost"}
+              aria-label="Text tool"
+              onClick={() =>
+                session.activeTool === "text"
+                  ? store.updateSession({ activeTool: "select" })
+                  : armTextTool()
+              }
             >
               <TypeIcon />
             </Button>,
