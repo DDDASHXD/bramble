@@ -69,7 +69,7 @@ import {
 } from "@workspace/ui/components/tooltip";
 import AppPane from "./app-pane";
 import IconButton from "./icon-button";
-import { PcColor, PcField, PcNumber, PcText } from "./pcui-fields";
+import { PcColor, PcField, PcNumber, PcText, PcTextArea } from "./pcui-fields";
 import { TransitionGrid } from "./panels/transition-grid";
 import type { TransitionDefinitionId } from "@/lib/transitions";
 
@@ -105,6 +105,7 @@ const Section = ({
 export const ExampleGallery = () => {
   const [name, setName] = React.useState("Untitled project");
   const [fileName, setFileName] = React.useState("export");
+  const [caption, setCaption] = React.useState("Sample text clip");
   const [width, setWidth] = React.useState(1920);
   const [background, setBackground] = React.useState("#20292b");
   const [format, setFormat] = React.useState("mp4");
@@ -161,7 +162,7 @@ export const ExampleGallery = () => {
 
         <Section
           title="Input"
-          description="Shared text field used for project name, export file name, and media rename."
+          description="Shared text field used for project name, export file name, and media rename. Multiline text uses Textarea."
         >
           <div className="max-w-md space-y-1">
             <PcField label="Project name">
@@ -174,6 +175,10 @@ export const ExampleGallery = () => {
                 className="h-7 rounded-sm text-xs md:text-xs"
               />
             </PcField>
+            <div className="space-y-1 px-2 py-1">
+              <span className="text-[11px] text-muted-foreground">Text content</span>
+              <PcTextArea value={caption} onChange={setCaption} />
+            </div>
           </div>
         </Section>
 

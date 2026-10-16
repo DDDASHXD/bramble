@@ -38,15 +38,18 @@ apps/web/components/
   project-utils.ts             Initial project construction
   panels/browser.tsx           Media bin and import/drop UI
   panels/player.tsx            Canvas compositor, playback and stage gestures
+  panels/canvas-rulers.tsx     Optional player rulers and canvas guide lines
   panels/timeline.tsx          Tracks, clips, snapping and timeline gestures
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
   panels/properties.tsx        Focused-item editing
-  pcui-fields.tsx              Field layout, scrubbable number/color controls; text uses shadcn Input
+  pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
 apps/web/lib/
   video-frame-source.ts        Mediabunny video decoder/cache
   animated-image-frame-source.ts  Animated-image decoder/cache
   ffmpeg-client.ts             Promise client for the FFmpeg worker
+  clipboard-media.ts           System-clipboard media paste helpers and focus routing
+  canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
   keyboard-shortcuts.ts        Shortcut registry and matching
   transitions.ts               Transition library (disabled via TRANSITIONS_ENABLED)
 apps/web/public/ffmpeg-worker.js  @ffmpeg/ffmpeg module worker
@@ -76,7 +79,8 @@ fills with `--primary` and animates diagonal stripes left to right using a mix o
 chrome in `editor-overlays.tsx` uses `bg-card` with `text-card-foreground` for titles
 and close-button hover, so the same dialogs stay readable on light and dark class
 themes. Dialog text fields such as project name and export file name use the shared
-`Input`. The web app
+`Input`. Multiline editors such as text-clip content use the shared `Textarea` via
+`PcTextArea`, matching the same semantic tokens as `Input`. The web app
 also uses `@playcanvas/pcui` controls directly. Shared `PcNumber` fields expose a
 left-edge drag handle that scrub-adjusts the value (Shift = 10×, Option/Alt = 0.1×).
 Mouse scrubbing requests Pointer Lock so the cursor disappears and horizontal movement
@@ -152,8 +156,10 @@ numeric invariants. Archive input is therefore only partially validated.
 
 `EditorState` contains the project plus:
 
-- `session`: active sequence, selection/focus (including `focusedTrackId`), tool, playhead, zoom/scroll, snapping,
-  gesture preview, selected keyframe IDs, playback state and resolution;
+- `session`: active sequence, selection/focus (including `focusedTrackId`), tool, playhead, timeline zoom/scroll,
+  snapping, optional canvas rulers (`showRulers`, mirrored from `project.settings.showRulers`), canvas
+  guide lines (`canvasGuides`), canvas view (`canvasZoom` / `canvasFit` / `canvasPan`), gesture preview,
+  selected keyframe IDs, playback state and resolution;
 - `runtime`: hydration/dirty/capabilities/storage/engine/jobs/errors/notifications;
 - `preferences`: shortcuts, layout, browser mode and recents; and
 - `canUndo`/`canRedo`.
@@ -238,7 +244,8 @@ The New dialog edits name, dimensions, frame rate, sample rate and background.
 `makeProject` adds the first sequence/tracks. Creating loads it, disposes current
 runtime media, imports chosen files, and places them 0.25 seconds apart.
 
-Media enters through menu/browser inputs, browser drop, timeline drop, or New Project.
+Media enters through menu/browser inputs, browser drop, timeline drop, system-clipboard
+paste (browser or timeline focus), or New Project.
 For each file the workflow:
 
 1. creates a video/GIF frame source or probes with image/audio DOM elements;
@@ -258,7 +265,11 @@ bitmaps alone ignore rotation and used to appear sideways or stretched.
 
 There is no OPFS write, hashing/deduplication, durable artifact generation, or complete
 codec probe. Double-click appends to the focused unlocked track, or the first unlocked
-track if none is focused; timeline drop places at the pointer. Every track accepts audio, video, and still media. Clips get the asset
+track if none is focused; timeline drop places at the pointer. System-clipboard paste of
+importable media (images, video, audio, SVG) while the timeline is focused places clips at
+the playhead: onto the focused track row when that row has DOM focus; otherwise onto the
+first empty unlocked track, creating a new track when none is empty. Browser-focused paste
+imports without placing clips. Every track accepts audio, video, and still media. Clips get the asset
 duration (or five seconds), source range, centered default transform, unity playback
 rate, and default audio controls.
 
@@ -289,7 +300,9 @@ raw JSON. Do not equate `.skx` and `.bramble` without implementing conversion.
 ### Browser
 
 Shows runtime-backed thumbnail cards. It supports import/drop and drag payload
-`application/x-skx-asset`. Double-clicking a card selects that source in the
+`application/x-skx-asset`. Pasting an image (or other importable media) from the system
+clipboard while the browser pane is focused imports it into the bin only. Double-clicking
+a card selects that source in the
 player’s Preview tab; timeline placement remains available by dragging the card onto a
 track or onto the empty area below the last track, which creates a new bottom track.
 Right-clicking a card opens a context menu for previewing, renaming, or deleting
@@ -428,7 +441,8 @@ Clicking empty track space clears clip and keyframe selection.
 
 Edits the focused item: common transform/opacity plus text style/content, shape
 geometry/fill/stroke, drawing color/width, clip crop, and per-clip audio volume, pan,
-and mute. Volume is presented from 0–200% and stored internally as a 0–2 gain.
+and mute. Text-clip content uses `PcTextArea` (themed shadcn `Textarea`), not PCUI's
+`TextAreaInput`. Volume is presented from 0–200% and stored internally as a 0–2 gain.
 Audio-only clips omit the inapplicable transform and crop panels. Changes use
 `item/update` with a per-item merge key. Visual clips, shapes, and drawings also expose left/center/right and
 top/middle/bottom alignment buttons. Alignment uses each item's scaled, rotated bounds to
@@ -525,15 +539,41 @@ and rotation instead of using the stored endpoint transform. Moving or resizing 
 those controls while keyframe mode is enabled creates or updates the corresponding
 transform points at the playhead.
 
+Canvas snapping (`apps/web/lib/canvas-snapping.ts`) magnets move and resize gestures to
+the sequence frame edges and center, other visible items' axis-aligned bounds
+(left/center/right and top/center/bottom), and user guide lines. Resize snaps the
+moving edge(s) for axis-aligned items (and the active handle for rotated items), not
+only the four frame corners. While a snap is active, magenta guide lines draw on the
+stage. View > Rulers toggles optional top and left rulers on the Timeline player stage
+(`CanvasRulers`). Ruler `0` is the clip/frame origin (canvas top-left); the letterbox
+padding outside the canvas reads as negative. Drag down from the top ruler to create a
+horizontal guide, or right from the left ruler for a vertical guide; drag a guide back
+into its ruler (or off the stage) to remove it. While creating or moving a guide (and
+when session snapping is on), the line magnets to the frame edges/center, other item
+bounds, and other guides; hold Shift to suppress that snap for the gesture. Guides live
+in `session.canvasGuides` and still snap when rulers are hidden. View > Rulers and
+`⌘⌥R` / `Ctrl+Alt+R` (`view.toggleRulers`) toggle the rulers. Rulers default on; the
+toggle is stored in `project.settings.showRulers` and restored when the project loads
+(missing values on older projects default to on).
+
+Canvas view zoom is independent of timeline (sequence) zoom. Session fields:
+`canvasFit` (default true) letterboxes the sequence in the stage; `canvasZoom` is CSS
+pixels per sequence pixel (1 = 100%) when not fitting; `canvasPan` offsets from center.
+On the Timeline stage, two-finger trackpad scroll pans freely on both axes (like a map);
+Shift+wheel still maps vertical mouse-wheel motion to horizontal pan; Cmd/Ctrl+scroll (or
+trackpad pinch) zooms toward the pointer and clears fit mode. Rulers remeasure from live
+canvas bounds so ticks and guides stay aligned. View menu splits Sequence Zoom In/Out /
+Fit Sequence to View from Canvas Zoom In/Out / Canvas Zoom to 100% (centered 1:1) / Fit
+Canvas to View (centered fit). Shortcuts: sequence uses the existing `⌘+` / `⌘-`
+bindings; canvas uses `⌘⌥=` / `⌘⌥-` / `⌘⌥0` (100%) / `⌘⌥1` (fit).
+
 Playback resolution uses the shared shadcn Select and semantic theme tokens instead of
 PCUI's `SelectInput`; its trigger maps stored scale values to the visible labels Full,
 1/2, 1/4, 1/8, and 1/16. Interactive preview (not export) sizes the canvas backing store
 and compositor transform to that scale, and decodes into matching bitmaps, so lower
 settings reduce fill rate instead of only looking softer when stretched onto a full-size
-canvas. The stage fits the canvas with a uniform scale that preserves sequence aspect
-ratio (letterboxed in the pane); it does not set independent max-width and max-height
-on both axes, which previously sheared vertical sequences and rotated clips. Export
-forces scale 1.
+canvas. The stage scales the canvas uniformly (no independent max-width/max-height shear).
+Export forces compositor scale 1.
 
 ## Export
 
@@ -580,8 +620,9 @@ Edit column. `AppMenu`
 handles project/media actions,
 the recent-project submenu, undo/redo, clipboard, duplicate/select all, split,
 horizontal/vertical flip, tracks, and zoom. Player/timeline add playback/navigation/delete
-handlers. The clipboard is
-React memory, not the system clipboard. Paste creates IDs and targets the focused
+handlers. Edit clipboard for timeline clips is
+React memory, not the system clipboard. Paste prefers system-clipboard media when present
+(see Browser / import above), otherwise pastes copied clips with new IDs onto the focused
 unlocked track, falling back to the first unlocked track. Duplicate (menu, shortcut,
 and clip context menu) stays on the source clip's track and starts at that clip's end.
 It then selects the copy, focuses it, and seeks the playhead to the copy's start so

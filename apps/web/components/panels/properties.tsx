@@ -13,9 +13,8 @@ import {
   type TimelineItem,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
-import { TextAreaInput } from "@playcanvas/pcui/react";
 import AppPane from "../app-pane";
-import { PcColor, PcField, PcNumber } from "../pcui-fields";
+import { PcColor, PcField, PcNumber, PcTextArea } from "../pcui-fields";
 import { Button } from "@workspace/ui/components/button";
 import { CollapsiblePanel } from "@workspace/ui/components/collapsible-panel";
 import {
@@ -469,12 +468,11 @@ export default function Properties() {
         )}
         {item.kind === "text" && item.text && (
           <CollapsiblePanel title="Text">
-            <div className="px-2 py-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
-              <TextAreaInput
+            <div className="px-2 py-1">
+              <PcTextArea
                 value={item.text.content}
-                keyChange
                 onChange={(content) =>
-                  patch({ text: { ...item.text!, content: String(content) } })
+                  patch({ text: { ...item.text!, content } })
                 }
               />
             </div>

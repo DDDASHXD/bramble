@@ -6,6 +6,7 @@ import {
   defaultTransform,
   secondsToTime,
   selectDestinationTrack,
+  selectOrderedTracks,
   timeToSeconds,
   validateProject,
   type AssetId,
@@ -21,6 +22,11 @@ import { FfmpegClient, fetchBytes, toBlobUrl } from "@/lib/ffmpeg-client";
 import { VideoFrameSource } from "@/lib/video-frame-source";
 import { AnimatedImageFrameSource } from "@/lib/animated-image-frame-source";
 import { analyzeAudioWaveform, type AudioWaveform } from "@/lib/audio-waveform";
+import {
+  filesFromClipboardItems,
+  mediaPasteFocusForAction,
+  rememberMediaPasteFocus,
+} from "@/lib/clipboard-media";
 import { clipTransitionFades, commandsForRemovingItems } from "@/lib/transitions";
 import { strFromU8, strToU8, unzip, zip } from "fflate";
 import {
@@ -78,6 +84,8 @@ type Workflow = {
   registerCanvas(canvas: HTMLCanvasElement | null): void;
   registerFrameRenderer(renderer: ((time: number) => Promise<void>) | null): void;
   importFiles(files: FileList | File[]): Promise<AssetId[]>;
+  pasteClipboardMedia(files: File[]): Promise<boolean>;
+  readClipboardMedia(): Promise<File[]>;
   addAssetToTimeline(
     assetId: AssetId,
     placement?: { trackId?: TrackId; start?: number },
@@ -1089,6 +1097,64 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     },
     [store],
   );
+
+  const readClipboardMedia = React.useCallback(async () => {
+    if (!navigator.clipboard?.read) return [];
+    try {
+      return await filesFromClipboardItems(await navigator.clipboard.read());
+    } catch {
+      return [];
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element) rememberMediaPasteFocus(event.target);
+    };
+    window.addEventListener("focusin", onFocusIn);
+    return () => window.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  const pasteClipboardMedia = React.useCallback(
+    async (files: File[]) => {
+      if (!files.length) return false;
+      const focus = mediaPasteFocusForAction();
+      const ids = await importFiles(files);
+      if (!ids.length) return true;
+      if (focus.pane === "browser") return true;
+
+      // Track-row focus pastes onto that track; otherwise use the first empty
+      // unlocked track, or create one when the timeline pane itself is focused.
+      let trackId = focus.trackId;
+      if (trackId) {
+        const state = store.getState();
+        const sequence = state.project?.sequences.find(
+          (s) => s.id === state.session.activeSequenceId,
+        );
+        const track = sequence?.tracks.find(
+          (candidate) => candidate.id === trackId && !candidate.locked,
+        );
+        if (!track) trackId = undefined;
+      }
+      if (!trackId) {
+        const empty = selectOrderedTracks(store.getState()).find(
+          (track) => !track.locked && track.items.length === 0,
+        );
+        trackId = empty?.id ?? addTrack();
+      }
+      if (!trackId) return true;
+      const start = timeToSeconds(store.getState().session.playhead);
+      ids.forEach((assetId, index) =>
+        addAssetToTimeline(assetId, {
+          trackId,
+          start: start + index * 0.25,
+        }),
+      );
+      return true;
+    },
+    [addAssetToTimeline, addTrack, importFiles, store],
+  );
+
   const removeSelected = React.useCallback(() => {
     const state = store.getState();
     const sequence = state.project?.sequences.find(
@@ -1611,6 +1677,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         registerCanvas,
         registerFrameRenderer,
         importFiles,
+        pasteClipboardMedia,
+        readClipboardMedia,
         addAssetToTimeline,
         createProject,
         saveProjectPackage,

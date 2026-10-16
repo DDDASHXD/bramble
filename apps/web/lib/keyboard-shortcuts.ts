@@ -159,7 +159,7 @@ export const keyboardShortcuts = [
   },
   {
     id: "view.zoomIn",
-    label: "Zoom in",
+    label: "Sequence zoom in",
     category: "View",
     bindings: [
       { key: "+", primary: true, shift: true },
@@ -170,13 +170,43 @@ export const keyboardShortcuts = [
   },
   {
     id: "view.zoomOut",
-    label: "Zoom out",
+    label: "Sequence zoom out",
     category: "View",
     bindings: [
       { key: "-", primary: true },
       { code: "Minus", primary: true },
       { code: "NumpadSubtract", primary: true },
     ],
+  },
+  {
+    id: "view.canvasZoomIn",
+    label: "Canvas zoom in",
+    category: "View",
+    bindings: [{ key: "=", primary: true, alt: true }],
+  },
+  {
+    id: "view.canvasZoomOut",
+    label: "Canvas zoom out",
+    category: "View",
+    bindings: [{ key: "-", primary: true, alt: true }],
+  },
+  {
+    id: "view.canvasZoom100",
+    label: "Canvas zoom to 100%",
+    category: "View",
+    bindings: [{ key: "0", primary: true, alt: true }],
+  },
+  {
+    id: "view.canvasFit",
+    label: "Fit canvas to view",
+    category: "View",
+    bindings: [{ key: "1", primary: true, alt: true }],
+  },
+  {
+    id: "view.toggleRulers",
+    label: "Toggle rulers",
+    category: "View",
+    bindings: [{ key: "r", primary: true, alt: true }],
   },
   {
     id: "playback.toggle",

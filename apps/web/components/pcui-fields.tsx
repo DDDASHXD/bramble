@@ -3,6 +3,7 @@
 import React from "react";
 import { Button } from "@playcanvas/pcui/react";
 import { Input } from "@workspace/ui/components/input";
+import { Textarea } from "@workspace/ui/components/textarea";
 import { MoveHorizontalIcon } from "lucide-react";
 
 export const PcField = ({
@@ -190,6 +191,26 @@ export const PcText = ({
     placeholder={placeholder}
     onChange={(event) => onChange(event.currentTarget.value)}
     className="h-7 rounded-sm text-xs md:text-xs"
+  />
+);
+
+export const PcTextArea = ({
+  value,
+  onChange,
+  placeholder,
+  rows = 3,
+}: {
+  value: string;
+  onChange(value: string): void;
+  placeholder?: string;
+  rows?: number;
+}) => (
+  <Textarea
+    value={value}
+    placeholder={placeholder}
+    rows={rows}
+    onChange={(event) => onChange(event.currentTarget.value)}
+    className="min-h-16 rounded-sm px-2 py-1.5 text-xs md:text-xs"
   />
 );
 

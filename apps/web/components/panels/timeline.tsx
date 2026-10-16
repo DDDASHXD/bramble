@@ -120,6 +120,7 @@ import {
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
+import { rememberMediaPasteFocus } from "@/lib/clipboard-media";
 import { useMediaWorkflow } from "../media-workflow";
 import {
   TRANSITION_DRAG_TYPE,
@@ -427,6 +428,7 @@ const SortableTrackRow = ({
       role="group"
       aria-label={name}
       aria-current={focused ? "true" : undefined}
+      data-timeline-track={id}
       data-focused-track={focused ? "" : undefined}
       className={`flex shrink-0 border-b border-border outline-none ${
         sortable.isDragging
@@ -1872,7 +1874,16 @@ export default function Timeline() {
       </TooltipProvider>
       <AppPane
         ref={timelinePane}
+        data-editor-pane="timeline"
         className="z-10 block h-full min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:outline-none"
+        onPointerDownCapture={(event) => {
+          if (!(event.target instanceof Element)) return;
+          if (event.target.closest("[data-timeline-track]")) return;
+          // Empty timeline chrome should own focus so media paste uses the first
+          // empty track instead of a previously focused track row.
+          event.currentTarget.focus({ preventScroll: true });
+          rememberMediaPasteFocus(event.currentTarget);
+        }}
       >
         <div className="relative flex min-h-full min-w-max shrink-0 flex-col">
         <div className="sticky top-0 z-30 flex h-9 min-w-max border-b border-border bg-card">

@@ -31,6 +31,13 @@ export interface PanelLayout {
   properties: number;
   upper: number;
 }
+export type CanvasGuide = {
+  id: string;
+  orientation: "horizontal" | "vertical";
+  /** Sequence pixels; 0 is the clip/frame origin (top-left of the canvas). */
+  position: number;
+};
+
 export interface SessionState {
   activeSequenceId: SequenceId | null;
   selectedItemIds: ItemId[];
@@ -42,6 +49,17 @@ export interface SessionState {
   timelineZoom: number;
   timelineScroll: { x: number; y: number };
   snapping: boolean;
+  showRulers: boolean;
+  canvasGuides: CanvasGuide[];
+  /**
+   * Canvas display scale in CSS pixels per sequence pixel (1 = 100%).
+   * Ignored while `canvasFit` is true.
+   */
+  canvasZoom: number;
+  /** When true, the stage fits the sequence in view (centered). */
+  canvasFit: boolean;
+  /** Pan offset from the centered position, in CSS pixels. */
+  canvasPan: { x: number; y: number };
   dragPreview: unknown | null;
   playbackResolution: number;
   playing: boolean;
@@ -125,6 +143,11 @@ const defaults = (): Omit<EditorState, "project"> => ({
     timelineZoom: 1,
     timelineScroll: { x: 0, y: 0 },
     snapping: true,
+    showRulers: true,
+    canvasGuides: [],
+    canvasZoom: 1,
+    canvasFit: true,
+    canvasPan: { x: 0, y: 0 },
     dragPreview: null,
     playbackResolution: 1,
     playing: false,
@@ -305,18 +328,28 @@ export const createEditorStore = (
       undoStack = [];
       redoStack = [];
       previewBase = null;
+      const showRulers = project.settings.showRulers ?? true;
+      const normalized =
+        project.settings.showRulers === showRulers
+          ? project
+          : {
+              ...project,
+              settings: { ...project.settings, showRulers },
+            };
       setState({
         ...state,
-        project,
+        project: normalized,
         canUndo: false,
         canRedo: false,
         session: {
           ...state.session,
-          activeSequenceId: project.sequences[0]?.id ?? null,
+          activeSequenceId: normalized.sequences[0]?.id ?? null,
           selectedItemIds: [],
           selectedKeyframeIds: [],
           focusedItemId: null,
           focusedTrackId: null,
+          snapping: normalized.settings.snapping ?? state.session.snapping,
+          showRulers,
         },
         runtime: { ...state.runtime, hydrated: true, dirty: false },
       });

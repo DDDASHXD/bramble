@@ -37,6 +37,10 @@ import {
   type FlipAxis,
 } from "@/lib/item-flip";
 import { ShortcutLabel } from "./shortcut-label";
+import {
+  filesFromDataTransfer,
+  isEditableEventTarget,
+} from "@/lib/clipboard-media";
 import { useTheme } from "next-themes";
 import { APP_THEMES } from "./theme-provider";
 
@@ -124,6 +128,7 @@ export default function AppMenu({
     (snapshot) => snapshot.session.selectedItemIds,
   );
   const snapping = useEditorSelector((snapshot) => snapshot.session.snapping);
+  const showRulers = useEditorSelector((snapshot) => snapshot.session.showRulers);
   const timelineZoom = useEditorSelector((snapshot) => snapshot.session.timelineZoom);
   const loopPlayback = useEditorSelector((snapshot) => snapshot.session.loopPlayback);
   const {
@@ -132,6 +137,8 @@ export default function AppMenu({
     removeSelected,
     splitSelected,
     duplicateSelected,
+    pasteClipboardMedia,
+    readClipboardMedia,
     exportProject,
     exportFrame,
     exporting,
@@ -205,7 +212,7 @@ export default function AppMenu({
   const copy = React.useCallback(() => {
     setClipboard(selected.map((item) => structuredClone(item)));
   }, [selected]);
-  const paste = React.useCallback(() => {
+  const pasteClips = React.useCallback(() => {
     const current = store.getState();
     const active = current.project?.sequences.find(
       (item) => item.id === current.session.activeSequenceId,
@@ -228,6 +235,11 @@ export default function AppMenu({
     }));
     store.transaction(commands, { label: "Paste clips" });
   }, [clipboard, store]);
+  const paste = React.useCallback(async () => {
+    const media = await readClipboardMedia();
+    if (media.length && (await pasteClipboardMedia(media))) return;
+    pasteClips();
+  }, [pasteClips, pasteClipboardMedia, readClipboardMedia]);
   const cut = React.useCallback(() => {
     copy();
     removeSelected();
@@ -355,12 +367,7 @@ export default function AppMenu({
 
   React.useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement
-      )
-        return;
+      if (isEditableEventTarget(event.target)) return;
       const run = (action: () => void) => {
         event.preventDefault();
         event.stopPropagation();
@@ -384,8 +391,6 @@ export default function AppMenu({
         run(cut);
       } else if (matchesShortcut(event, "edit.copy")) {
         run(copy);
-      } else if (matchesShortcut(event, "edit.paste")) {
-        run(paste);
       } else if (matchesShortcut(event, "edit.duplicate")) {
         run(() => duplicateSelected());
       } else if (matchesShortcut(event, "edit.selectAll")) {
@@ -412,19 +417,78 @@ export default function AppMenu({
             timelineZoom: Math.max(0.5, store.getState().session.timelineZoom - 0.25),
           }),
         );
+      } else if (matchesShortcut(event, "view.canvasZoomIn")) {
+        run(() => {
+          const zoom = store.getState().session.canvasZoom;
+          store.updateSession({
+            canvasFit: false,
+            canvasZoom: Math.min(16, Math.max(0.05, zoom * 1.25)),
+          });
+        });
+      } else if (matchesShortcut(event, "view.canvasZoomOut")) {
+        run(() => {
+          const zoom = store.getState().session.canvasZoom;
+          store.updateSession({
+            canvasFit: false,
+            canvasZoom: Math.min(16, Math.max(0.05, zoom / 1.25)),
+          });
+        });
+      } else if (matchesShortcut(event, "view.canvasZoom100")) {
+        run(() =>
+          store.updateSession({
+            canvasFit: false,
+            canvasZoom: 1,
+            canvasPan: { x: 0, y: 0 },
+          }),
+        );
+      } else if (matchesShortcut(event, "view.canvasFit")) {
+        run(() =>
+          store.updateSession({
+            canvasFit: true,
+            canvasPan: { x: 0, y: 0 },
+          }),
+        );
+      } else if (matchesShortcut(event, "view.toggleRulers")) {
+        run(() => {
+          const next = !store.getState().session.showRulers;
+          store.dispatch({ type: "project/settings", patch: { showRulers: next } });
+          store.updateSession({ showRulers: next });
+        });
       }
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      if (isEditableEventTarget(event.target)) return;
+      const media = filesFromDataTransfer(event.clipboardData);
+      if (media.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        void pasteClipboardMedia(media).then((handled) => {
+          if (!handled) pasteClips();
+        });
+        return;
+      }
+      if (!clipboard.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      pasteClips();
     };
     // Capture phase so we beat browser UI for overridable chords (Save, Open, …).
     window.addEventListener("keydown", shortcut, true);
-    return () => window.removeEventListener("keydown", shortcut, true);
+    window.addEventListener("paste", onPaste, true);
+    return () => {
+      window.removeEventListener("keydown", shortcut, true);
+      window.removeEventListener("paste", onPaste, true);
+    };
   }, [
     addTrack,
+    clipboard.length,
     copy,
     cut,
     duplicateSelected,
     flipSelected,
     openOverlay,
-    paste,
+    pasteClips,
+    pasteClipboardMedia,
     saveProject,
     selectAll,
     splitSelected,
@@ -542,7 +606,7 @@ export default function AppMenu({
               <MenubarItem disabled={!selected.length} onClick={copy}>
                 Copy<MenubarShortcut><ShortcutLabel id="edit.copy" /></MenubarShortcut>
               </MenubarItem>
-              <MenubarItem disabled={!clipboard.length} onClick={paste}>
+              <MenubarItem onClick={() => void paste()}>
                 Paste<MenubarShortcut><ShortcutLabel id="edit.paste" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!selected.length} onClick={() => duplicateSelected()}>
@@ -614,7 +678,7 @@ export default function AppMenu({
         </MenubarMenu>
         <MenubarMenu>
           <MenubarTrigger>View</MenubarTrigger>
-          <MenubarContent className="w-52">
+          <MenubarContent className="w-64">
             <ThemeSubmenu />
             <MenubarSeparator />
             <MenubarCheckboxItem
@@ -622,6 +686,21 @@ export default function AppMenu({
               onCheckedChange={(checked) => store.updateSession({ snapping: checked })}
             >
               Snapping
+            </MenubarCheckboxItem>
+            <MenubarCheckboxItem
+              checked={showRulers}
+              onCheckedChange={(checked) => {
+                store.dispatch({
+                  type: "project/settings",
+                  patch: { showRulers: checked },
+                });
+                store.updateSession({ showRulers: checked });
+              }}
+            >
+              Rulers
+              <MenubarShortcut>
+                <ShortcutLabel id="view.toggleRulers" />
+              </MenubarShortcut>
             </MenubarCheckboxItem>
             <MenubarSeparator />
             <MenubarItem
@@ -631,7 +710,10 @@ export default function AppMenu({
                 })
               }
             >
-              Zoom In<MenubarShortcut><ShortcutLabel id="view.zoomIn" /></MenubarShortcut>
+              Sequence Zoom In
+              <MenubarShortcut>
+                <ShortcutLabel id="view.zoomIn" />
+              </MenubarShortcut>
             </MenubarItem>
             <MenubarItem
               onClick={() =>
@@ -640,7 +722,10 @@ export default function AppMenu({
                 })
               }
             >
-              Zoom Out<MenubarShortcut><ShortcutLabel id="view.zoomOut" /></MenubarShortcut>
+              Sequence Zoom Out
+              <MenubarShortcut>
+                <ShortcutLabel id="view.zoomOut" />
+              </MenubarShortcut>
             </MenubarItem>
             <MenubarItem
               onClick={() =>
@@ -648,6 +733,62 @@ export default function AppMenu({
               }
             >
               Fit Sequence to View
+            </MenubarItem>
+            <MenubarSeparator />
+            <MenubarItem
+              onClick={() => {
+                const zoom = store.getState().session.canvasZoom;
+                store.updateSession({
+                  canvasFit: false,
+                  canvasZoom: Math.min(16, Math.max(0.05, zoom * 1.25)),
+                });
+              }}
+            >
+              Canvas Zoom In
+              <MenubarShortcut>
+                <ShortcutLabel id="view.canvasZoomIn" />
+              </MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem
+              onClick={() => {
+                const zoom = store.getState().session.canvasZoom;
+                store.updateSession({
+                  canvasFit: false,
+                  canvasZoom: Math.min(16, Math.max(0.05, zoom / 1.25)),
+                });
+              }}
+            >
+              Canvas Zoom Out
+              <MenubarShortcut>
+                <ShortcutLabel id="view.canvasZoomOut" />
+              </MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem
+              onClick={() =>
+                store.updateSession({
+                  canvasFit: false,
+                  canvasZoom: 1,
+                  canvasPan: { x: 0, y: 0 },
+                })
+              }
+            >
+              Canvas Zoom to 100%
+              <MenubarShortcut>
+                <ShortcutLabel id="view.canvasZoom100" />
+              </MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem
+              onClick={() =>
+                store.updateSession({
+                  canvasFit: true,
+                  canvasPan: { x: 0, y: 0 },
+                })
+              }
+            >
+              Fit Canvas to View
+              <MenubarShortcut>
+                <ShortcutLabel id="view.canvasFit" />
+              </MenubarShortcut>
             </MenubarItem>
           </MenubarContent>
         </MenubarMenu>

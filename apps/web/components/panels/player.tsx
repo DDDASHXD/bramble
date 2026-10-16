@@ -43,6 +43,17 @@ import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react"
 import AppPane from "../app-pane";
 import { defaultShapeSize, useMediaWorkflow } from "../media-workflow";
 import { transitionDrawState, transitionProgress } from "@/lib/transitions";
+import {
+  boundsFromCenterSize,
+  collectFrameGuides,
+  guidesFromCanvasGuides,
+  guidesFromItemBounds,
+  mergeGuideSets,
+  snapMovePosition,
+  snapResize,
+  type ActiveSnapLines,
+} from "@/lib/canvas-snapping";
+import { CanvasRulers, RULER_SIZE } from "./canvas-rulers";
 
 const format = (seconds: number, fps = 25) => {
   const safe = Math.max(0, seconds);
@@ -133,6 +144,8 @@ export default function Player() {
     width: number;
     height: number;
   } | null>(null);
+  const [stageSize, setStageSize] = React.useState({ width: 0, height: 0 });
+  const [activeSnap, setActiveSnap] = React.useState<ActiveSnapLines | null>(null);
   const isAudioOnly = React.useCallback(
     (item: TimelineItem) => {
       if (item.kind !== "clip" || !item.assetId) return false;
@@ -239,24 +252,68 @@ export default function Player() {
     width: sequenceWidth,
     height: sequenceHeight,
   });
+  const [canvasOffset, setCanvasOffset] = React.useState({ left: 0, top: 0 });
+  const stageLayout = React.useRef({
+    fitScale: 1,
+    scale: 1,
+    availableWidth: 1,
+    availableHeight: 1,
+    baseLeft: 0,
+    baseTop: 0,
+    displayWidth: 1,
+    displayHeight: 1,
+    rulerInset: 0,
+    padding: 12,
+  });
+  const MIN_CANVAS_ZOOM = 0.05;
+  const MAX_CANVAS_ZOOM = 16;
+  const clampCanvasZoom = React.useCallback(
+    (value: number) => Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, value)),
+    [],
+  );
   React.useLayoutEffect(() => {
     const stageElement = stage.current;
     const canvasElement = canvas.current;
     if (!stageElement || !canvasElement) return;
 
     const updateCanvasBounds = () => {
-      const availableWidth = Math.max(1, stageElement.clientWidth);
-      const availableHeight = Math.max(1, stageElement.clientHeight);
+      const padding = 12;
+      const rulerInset = session.showRulers ? RULER_SIZE : 0;
+      const availableWidth = Math.max(
+        1,
+        stageElement.clientWidth - rulerInset - padding * 2,
+      );
+      const availableHeight = Math.max(
+        1,
+        stageElement.clientHeight - rulerInset - padding * 2,
+      );
       const fitScale = Math.min(
         1,
         availableWidth / sequenceWidth,
         availableHeight / sequenceHeight,
       );
-      const displayWidth = Math.max(1, sequenceWidth * fitScale);
-      const displayHeight = Math.max(1, sequenceHeight * fitScale);
-      // Set size imperatively first so getBoundingClientRect matches this frame.
-      // max-width/max-height with both axes set independently used to break
-      // vertical-sequence aspect ratio and shear rotated clips.
+      const scale = session.canvasFit
+        ? fitScale
+        : clampCanvasZoom(session.canvasZoom);
+      const displayWidth = Math.max(1, sequenceWidth * scale);
+      const displayHeight = Math.max(1, sequenceHeight * scale);
+      const baseLeft = rulerInset + padding + (availableWidth - displayWidth) / 2;
+      const baseTop = rulerInset + padding + (availableHeight - displayHeight) / 2;
+      const left = baseLeft + session.canvasPan.x;
+      const top = baseTop + session.canvasPan.y;
+      stageLayout.current = {
+        fitScale,
+        scale,
+        availableWidth,
+        availableHeight,
+        baseLeft,
+        baseTop,
+        displayWidth,
+        displayHeight,
+        rulerInset,
+        padding,
+      };
+      // Set size/position imperatively first so getBoundingClientRect matches this frame.
       canvasElement.style.width = `${displayWidth}px`;
       canvasElement.style.height = `${displayHeight}px`;
       setCanvasDisplaySize((current) =>
@@ -264,6 +321,13 @@ export default function Player() {
           ? current
           : { width: displayWidth, height: displayHeight },
       );
+      setCanvasOffset((current) =>
+        current.left === left && current.top === top ? current : { left, top },
+      );
+      setStageSize({
+        width: stageElement.clientWidth,
+        height: stageElement.clientHeight,
+      });
       const stageRect = stageElement.getBoundingClientRect();
       const canvasRect = canvasElement.getBoundingClientRect();
       setCanvasBounds({
@@ -272,13 +336,97 @@ export default function Player() {
         width: canvasRect.width,
         height: canvasRect.height,
       });
+      // Keep canvasZoom aligned with the fitted scale so menu/shortcut zoom
+      // steps from the visible size when leaving fit mode.
+      if (
+        session.canvasFit &&
+        Math.abs(store.getState().session.canvasZoom - fitScale) > 0.0005
+      ) {
+        store.updateSession({ canvasZoom: fitScale });
+      }
     };
 
     updateCanvasBounds();
     const observer = new ResizeObserver(updateCanvasBounds);
     observer.observe(stageElement);
     return () => observer.disconnect();
-  }, [sequenceHeight, sequenceWidth]);
+  }, [
+    clampCanvasZoom,
+    sequenceHeight,
+    sequenceWidth,
+    session.canvasFit,
+    session.canvasPan.x,
+    session.canvasPan.y,
+    session.canvasZoom,
+    session.showRulers,
+    store,
+  ]);
+  React.useEffect(() => {
+    const stageElement = stage.current;
+    if (!stageElement) return;
+    const onWheel = (event: WheelEvent) => {
+      if (playerTab !== "timeline") return;
+      event.preventDefault();
+      const layout = stageLayout.current;
+      const pan = store.getState().session.canvasPan;
+      // Cmd/Ctrl+scroll or trackpad pinch (ctrl+wheel) zooms toward the pointer.
+      if (event.ctrlKey || event.metaKey) {
+        const stageRect = stageElement.getBoundingClientRect();
+        const pointerX = event.clientX - stageRect.left;
+        const pointerY = event.clientY - stageRect.top;
+        const currentLeft = layout.baseLeft + pan.x;
+        const currentTop = layout.baseTop + pan.y;
+        const seqX =
+          ((pointerX - currentLeft) / Math.max(1, layout.displayWidth)) *
+          sequenceWidth;
+        const seqY =
+          ((pointerY - currentTop) / Math.max(1, layout.displayHeight)) *
+          sequenceHeight;
+        const factor = Math.exp(-event.deltaY * 0.012);
+        const nextScale = clampCanvasZoom(layout.scale * factor);
+        if (Math.abs(nextScale - layout.scale) < 0.0001) return;
+        const nextDisplayWidth = sequenceWidth * nextScale;
+        const nextDisplayHeight = sequenceHeight * nextScale;
+        const nextBaseLeft =
+          layout.rulerInset +
+          layout.padding +
+          (layout.availableWidth - nextDisplayWidth) / 2;
+        const nextBaseTop =
+          layout.rulerInset +
+          layout.padding +
+          (layout.availableHeight - nextDisplayHeight) / 2;
+        const nextLeft = pointerX - (seqX / sequenceWidth) * nextDisplayWidth;
+        const nextTop = pointerY - (seqY / sequenceHeight) * nextDisplayHeight;
+        store.updateSession({
+          canvasFit: false,
+          canvasZoom: nextScale,
+          canvasPan: {
+            x: nextLeft - nextBaseLeft,
+            y: nextTop - nextBaseTop,
+          },
+        });
+        return;
+      }
+      // Two-finger trackpad pans freely on both axes (like a map).
+      // Shift+wheel maps vertical mouse-wheel deltas to horizontal for mice
+      // that only report deltaY.
+      const deltaX = event.shiftKey
+        ? event.deltaX !== 0
+          ? event.deltaX
+          : event.deltaY
+        : event.deltaX;
+      const deltaY = event.shiftKey ? 0 : event.deltaY;
+      if (deltaX === 0 && deltaY === 0) return;
+      store.updateSession({
+        canvasPan: {
+          x: pan.x - deltaX,
+          y: pan.y - deltaY,
+        },
+      });
+    };
+    stageElement.addEventListener("wheel", onWheel, { passive: false });
+    return () => stageElement.removeEventListener("wheel", onWheel);
+  }, [clampCanvasZoom, playerTab, sequenceHeight, sequenceWidth, store]);
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
@@ -933,6 +1081,7 @@ export default function Player() {
       );
     const end = () => {
       gesture.current = null;
+      setActiveSnap(null);
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", end);
     };
@@ -964,6 +1113,7 @@ export default function Player() {
     const end = (endEvent: PointerEvent) => {
       if (endEvent.pointerId !== event.pointerId) return;
       gesture.current = null;
+      setActiveSnap(null);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", end);
       window.removeEventListener("pointercancel", end);
@@ -1072,6 +1222,54 @@ export default function Player() {
     window.addEventListener("pointercancel", end);
     return true;
   };
+  const collectSnapGuides = React.useCallback(
+    (excludeItemId?: ItemId | null, excludeGuideId?: string | null) => {
+      const state = store.getState();
+      const currentSequence = selectActiveSequence(state);
+      if (!currentSequence) return collectFrameGuides(0, 0);
+      const currentPlayhead = timeToSeconds(state.session.playhead);
+      const itemSets = [];
+      for (const track of currentSequence.tracks) {
+        if (!track.visible || track.kind === "audio") continue;
+        for (const item of track.items) {
+          if (
+            (excludeItemId && item.id === excludeItemId) ||
+            item.kind === "transition" ||
+            !item.enabled ||
+            isAudioOnly(item) ||
+            !activeAt(item, currentPlayhead)
+          )
+            continue;
+          const evaluatedItem = evaluateTimelineItem(item, currentPlayhead);
+          const center = itemCenter(
+            evaluatedItem,
+            currentSequence.width,
+            currentSequence.height,
+          );
+          const size = itemSize(evaluatedItem);
+          const aabb = itemBounds(
+            size,
+            evaluatedItem.transform.scale,
+            evaluatedItem.transform.rotation,
+          );
+          itemSets.push(
+            guidesFromItemBounds(
+              boundsFromCenterSize(center.x, center.y, aabb.width, aabb.height),
+            ),
+          );
+        }
+      }
+      const otherGuides = excludeGuideId
+        ? state.session.canvasGuides.filter((guide) => guide.id !== excludeGuideId)
+        : state.session.canvasGuides;
+      return mergeGuideSets(
+        collectFrameGuides(currentSequence.width, currentSequence.height),
+        guidesFromCanvasGuides(otherGuides),
+        ...itemSets,
+      );
+    },
+    [isAudioOnly, itemSize, store],
+  );
   const applyGesture = (
     clientX: number,
     clientY: number,
@@ -1088,132 +1286,47 @@ export default function Player() {
       ...g.transform,
       position: { x: g.position.x + x - g.x, y: g.position.y + y - g.y },
     };
-    if (!g.handle && store.getState().session.snapping) {
-      const state = store.getState();
-      const currentSequence = selectActiveSequence(state);
-      if (currentSequence) {
-        const verticalGuides = [0, currentSequence.width / 2, currentSequence.width];
-        const horizontalGuides = [
-          0,
-          currentSequence.height / 2,
-          currentSequence.height,
-        ];
-        const currentPlayhead = timeToSeconds(state.session.playhead);
-        for (const track of currentSequence.tracks) {
-          if (!track.visible || track.kind === "audio") continue;
-          for (const item of track.items) {
-            if (
-              item.id === g.itemId ||
-              item.kind === "transition" ||
-              !item.enabled ||
-              !activeAt(item, currentPlayhead)
-            )
-              continue;
-            const evaluatedItem = evaluateTimelineItem(item, currentPlayhead);
-            const center = itemCenter(
-              evaluatedItem,
-              currentSequence.width,
-              currentSequence.height,
-            );
-            const bounds = itemBounds(
-              itemSize(evaluatedItem),
-              evaluatedItem.transform.scale,
-              evaluatedItem.transform.rotation,
-            );
-            verticalGuides.push(
-              center.x - bounds.width / 2,
-              center.x,
-              center.x + bounds.width / 2,
-            );
-            horizontalGuides.push(
-              center.y - bounds.height / 2,
-              center.y,
-              center.y + bounds.height / 2,
-            );
-          }
-        }
+    let snapLines: ActiveSnapLines | null = null;
+    const snappingEnabled = store.getState().session.snapping;
+    const thresholdX = (8 * g.sequenceSize.width) / rect.width;
+    const thresholdY = (8 * g.sequenceSize.height) / rect.height;
 
-        const bounds = itemBounds(g.size, g.scale, g.rotation);
-        const xAnchors = [
-          transform.position.x - bounds.width / 2,
-          transform.position.x,
-          transform.position.x + bounds.width / 2,
-        ];
-        const yAnchors = [
-          transform.position.y - bounds.height / 2,
-          transform.position.y,
-          transform.position.y + bounds.height / 2,
-        ];
-        const thresholdX = (8 * currentSequence.width) / rect.width;
-        const thresholdY = (8 * currentSequence.height) / rect.height;
-        let snapX = 0;
-        let snapY = 0;
-        let closestX = thresholdX;
-        let closestY = thresholdY;
-        for (const anchor of xAnchors)
-          for (const guide of verticalGuides) {
-            const delta = guide - anchor;
-            if (Math.abs(delta) <= closestX) {
-              closestX = Math.abs(delta);
-              snapX = delta;
-            }
-          }
-        for (const anchor of yAnchors)
-          for (const guide of horizontalGuides) {
-            const delta = guide - anchor;
-            if (Math.abs(delta) <= closestY) {
-              closestY = Math.abs(delta);
-              snapY = delta;
-            }
-          }
-        transform = {
-          ...transform,
-          position: {
-            x: transform.position.x + snapX,
-            y: transform.position.y + snapY,
-          },
-        };
-      }
+    if (!g.handle && snappingEnabled) {
+      const aabb = itemBounds(g.size, g.scale, g.rotation);
+      const snapped = snapMovePosition(
+        transform.position,
+        { width: aabb.width, height: aabb.height },
+        collectSnapGuides(g.itemId),
+        thresholdX,
+        thresholdY,
+      );
+      transform = {
+        ...transform,
+        position: snapped.position,
+      };
+      snapLines = snapped.lines;
     }
     if (g.handle) {
       const handle = resizeHandles.find((candidate) => candidate.id === g.handle)!;
-      const snapping = store.getState().session.snapping;
-      const thresholdX = (10 * g.sequenceSize.width) / rect.width;
-      const thresholdY = (10 * g.sequenceSize.height) / rect.height;
-      const snapCorner =
-        handle.x !== 0 && handle.y !== 0 && snapping
-          ? [
-              { x: 0, y: 0 },
-              { x: g.sequenceSize.width, y: 0 },
-              { x: g.sequenceSize.width, y: g.sequenceSize.height },
-              { x: 0, y: g.sequenceSize.height },
-            ].find(
-              (corner) =>
-                Math.abs(x - corner.x) <= thresholdX &&
-                Math.abs(y - corner.y) <= thresholdY,
-            )
-          : undefined;
-      const resizeX = snapCorner?.x ?? x;
-      const resizeY = snapCorner?.y ?? y;
       const angle = (g.rotation * Math.PI) / 180,
         cos = Math.cos(angle),
         sin = Math.sin(angle),
-        worldDx = resizeX - g.x,
-        worldDy = resizeY - g.y,
+        worldDx = x - g.x,
+        worldDy = y - g.y,
         localDx = (worldDx * cos + worldDy * sin) * (fromCenter ? 2 : 1),
         localDy = (-worldDx * sin + worldDy * cos) * (fromCenter ? 2 : 1),
         scaleSignX = Math.sign(g.scale.x) || 1,
         scaleSignY = Math.sign(g.scale.y) || 1,
         oldWidth = g.size.width * Math.abs(g.scale.x),
         oldHeight = g.size.height * Math.abs(g.scale.y),
+        minWidth = g.size.width * 0.05,
+        minHeight = g.size.height * 0.05,
         unconstrainedWidth =
-          handle.x === 0
-            ? oldWidth
-            : Math.max(g.size.width * 0.05, oldWidth + handle.x * localDx),
+          handle.x === 0 ? oldWidth : Math.max(minWidth, oldWidth + handle.x * localDx),
         unconstrainedHeight =
           handle.y === 0
             ? oldHeight
-            : Math.max(g.size.height * 0.05, oldHeight + handle.y * localDy),
+            : Math.max(minHeight, oldHeight + handle.y * localDy),
         widthFactor = unconstrainedWidth / oldWidth,
         heightFactor = unconstrainedHeight / oldHeight,
         factor =
@@ -1223,38 +1336,55 @@ export default function Player() {
               ? widthFactor
               : Math.abs(widthFactor - 1) >= Math.abs(heightFactor - 1)
                 ? widthFactor
-                : heightFactor,
-        newWidth = freeAspect ? unconstrainedWidth : oldWidth * factor,
-        newHeight = freeAspect ? unconstrainedHeight : oldHeight * factor,
-        centerLocalX = handle.x === 0 ? 0 : (handle.x * (newWidth - oldWidth)) / 2,
-        centerLocalY = handle.y === 0 ? 0 : (handle.y * (newHeight - oldHeight)) / 2;
+                : heightFactor;
+      let newWidth = freeAspect ? unconstrainedWidth : oldWidth * factor;
+      let newHeight = freeAspect ? unconstrainedHeight : oldHeight * factor;
+      const centerLocalX = handle.x === 0 ? 0 : (handle.x * (newWidth - oldWidth)) / 2;
+      const centerLocalY = handle.y === 0 ? 0 : (handle.y * (newHeight - oldHeight)) / 2;
+      let nextPosition = {
+        x: g.position.x + (fromCenter ? 0 : centerLocalX * cos - centerLocalY * sin),
+        y: g.position.y + (fromCenter ? 0 : centerLocalX * sin + centerLocalY * cos),
+      };
+
+      if (snappingEnabled) {
+        const snapped = snapResize({
+          handleX: handle.x,
+          handleY: handle.y,
+          position: nextPosition,
+          width: newWidth,
+          height: newHeight,
+          minWidth,
+          minHeight,
+          rotation: g.rotation,
+          freeAspect,
+          fromCenter,
+          aspectWidth: oldWidth,
+          aspectHeight: oldHeight,
+          guides: collectSnapGuides(g.itemId),
+          thresholdX: (10 * g.sequenceSize.width) / rect.width,
+          thresholdY: (10 * g.sequenceSize.height) / rect.height,
+          pointer: { x, y },
+        });
+        nextPosition = snapped.position;
+        newWidth = snapped.width;
+        newHeight = snapped.height;
+        snapLines = snapped.lines;
+      }
+
       transform = {
         ...g.transform,
-        position: {
-          x: g.position.x + (fromCenter ? 0 : centerLocalX * cos - centerLocalY * sin),
-          y: g.position.y + (fromCenter ? 0 : centerLocalX * sin + centerLocalY * cos),
-        },
+        position: nextPosition,
         scale: {
           x: (newWidth / g.size.width) * scaleSignX,
           y: (newHeight / g.size.height) * scaleSignY,
         },
       };
-      if (snapCorner) {
-        const handleLocalX = (handle.x * newWidth) / 2;
-        const handleLocalY = (handle.y * newHeight) / 2;
-        const handleWorldX =
-          transform.position.x + handleLocalX * cos - handleLocalY * sin;
-        const handleWorldY =
-          transform.position.y + handleLocalX * sin + handleLocalY * cos;
-        transform = {
-          ...transform,
-          position: {
-            x: transform.position.x + snapCorner.x - handleWorldX,
-            y: transform.position.y + snapCorner.y - handleWorldY,
-          },
-        };
-      }
     }
+    setActiveSnap(
+      snapLines && (snapLines.vertical !== null || snapLines.horizontal !== null)
+        ? snapLines
+        : null,
+    );
     const state = store.getState();
     const currentSequence = state.project?.sequences.find(
       (candidate) => candidate.id === g.sequenceId,
@@ -1334,18 +1464,21 @@ export default function Player() {
         <div className="flex h-full w-full flex-col gap-0.5">
           <AppPane
             ref={stage}
-            className="relative min-h-0 flex-1 items-center justify-center overflow-hidden rounded-sm rounded-tl-none bg-card p-3"
+            data-canvas-stage
+            className="relative min-h-0 flex-1 overflow-hidden rounded-sm rounded-tl-none bg-card p-0"
           >
             <canvas
               ref={canvas}
               width={canvasWidth}
               height={canvasHeight}
-              className={`touch-none ${
+              className={`absolute touch-none ${
                 session.activeTool === "pen" || session.activeTool === "shape"
                   ? "cursor-crosshair"
                   : ""
               }`}
               style={{
+                left: canvasOffset.left,
+                top: canvasOffset.top,
                 width: canvasDisplaySize.width,
                 height: canvasDisplaySize.height,
               }}
@@ -1355,6 +1488,26 @@ export default function Player() {
                 pointerDown(event, null);
               }}
             />
+            {sequence && canvasBounds && stageSize.width > 0 ? (
+              <CanvasRulers
+                showRulers={session.showRulers}
+                stageWidth={stageSize.width}
+                stageHeight={stageSize.height}
+                canvasBounds={canvasBounds}
+                sequenceWidth={sequence.width}
+                sequenceHeight={sequence.height}
+                guides={session.canvasGuides}
+                activeSnap={activeSnap}
+                snappingEnabled={session.snapping}
+                getSnapTargets={(excludeGuideId) =>
+                  collectSnapGuides(null, excludeGuideId)
+                }
+                onActiveSnapChange={setActiveSnap}
+                onGuidesChange={(next) =>
+                  store.updateSession({ canvasGuides: next })
+                }
+              />
+            ) : null}
             {shapeDraft && sequence && canvasBounds && (
               <div
                 className="pointer-events-none absolute z-20 border border-dashed border-primary bg-primary/10"

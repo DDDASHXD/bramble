@@ -56,6 +56,7 @@ export default function Browser() {
     useMediaWorkflow();
   return (
     <AppPane
+      data-editor-pane="browser"
       className={`relative h-full w-full gap-0 overflow-hidden border bg-background p-0 ${draggingFiles ? "border-primary" : "border-transparent"}`}
       onDragEnter={(e) => {
         if (e.dataTransfer.types.includes("Files")) setDraggingFiles(true);

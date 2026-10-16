@@ -183,6 +183,8 @@ export interface ProjectSettings {
   background: string;
   defaultDuration: MediaTime;
   snapping: boolean;
+  /** Whether the player canvas rulers are visible. Persisted per project. */
+  showRulers: boolean;
 }
 export interface PluginReference {
   id: string;
@@ -231,6 +233,7 @@ export const createEmptyProject = (
     background: "#000000",
     defaultDuration: { ticks: 5_000_000, timebase: 1_000_000 },
     snapping: true,
+    showRulers: true,
   },
 });
 
