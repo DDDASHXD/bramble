@@ -181,6 +181,20 @@ const TimelinePlayhead = ({ pixelsPerSecond }: { pixelsPerSecond: number }) => {
     </div>
   );
 };
+
+const TimelineSnapGuide = ({
+  time,
+  pixelsPerSecond,
+}: {
+  time: number;
+  pixelsPerSecond: number;
+}) => (
+  <div
+    className="pointer-events-none absolute inset-y-0 z-50 w-px -translate-x-1/2 bg-fuchsia-400"
+    style={{ left: HEADER + time * pixelsPerSecond }}
+    aria-hidden
+  />
+);
 const CLIP_DRAG_THRESHOLD = 5;
 const MARKER_DRAG_THRESHOLD = 3;
 const NEW_TRACK_HOVER_MS = 250;
@@ -623,6 +637,7 @@ export default function Timeline() {
     targetTrackId: TrackId;
     previewStart: number;
   } | null>(null);
+  const [activeSnapGuide, setActiveSnapGuide] = React.useState<number | null>(null);
   const [transitionPreview, setTransitionPreview] = React.useState<{
     trackId: TrackId;
     start: number;
@@ -1087,11 +1102,15 @@ export default function Timeline() {
   ) => {
     const definitionId = parseTransitionDrag(event.dataTransfer);
     if (!definitionId || !sequence || track.locked) return Boolean(definitionId);
-    const start = snapStart(
+    const { start } = snapStart(
       Math.max(0, (event.clientX - boundsLeft) / pps),
       DEFAULT_TRANSITION_SECONDS,
+      [],
+      [0, DEFAULT_TRANSITION_SECONDS],
+      { ignoreSnap: event.altKey },
     );
     placeTransition(track.id, start, definitionId);
+    setActiveSnapGuide(null);
     return true;
   };
   const previewTransitionAt = (
@@ -1099,12 +1118,17 @@ export default function Timeline() {
     track: Track,
     boundsLeft: number,
   ) => {
+    const { start, guide } = snapStart(
+      Math.max(0, (event.clientX - boundsLeft) / pps),
+      DEFAULT_TRANSITION_SECONDS,
+      [],
+      [0, DEFAULT_TRANSITION_SECONDS],
+      { ignoreSnap: event.altKey },
+    );
+    setActiveSnapGuide(guide);
     setTransitionPreview({
       trackId: track.id,
-      start: snapStart(
-        Math.max(0, (event.clientX - boundsLeft) / pps),
-        DEFAULT_TRANSITION_SECONDS,
-      ),
+      start,
       duration: DEFAULT_TRANSITION_SECONDS,
     });
   };
@@ -1127,10 +1151,14 @@ export default function Timeline() {
       : asset?.kind === "media"
         ? timeToSeconds(asset.metadata?.duration ?? secondsToTime(5))
         : 5;
-    const start = snapStart(
+    const { start } = snapStart(
       Math.max(0, (event.clientX - bounds.left - HEADER) / pps),
       clipDuration,
+      [],
+      [0, clipDuration],
+      { ignoreSnap: event.altKey },
     );
+    setActiveSnapGuide(null);
     const trackId = addTrack(insertionIndex);
     setNewTrackIndex(null);
     if (!trackId) return;
@@ -1221,8 +1249,11 @@ export default function Timeline() {
       clipDuration: number,
       movingIds: ItemId[] = [],
       movingOffsets = [0, clipDuration],
-    ) => {
-      if (!session.snapping || !sequence) return Math.max(0, raw);
+      options?: { ignoreSnap?: boolean },
+    ): { start: number; guide: number | null } => {
+      const clamped = Math.max(0, raw);
+      if (!session.snapping || !sequence || options?.ignoreSnap)
+        return { start: clamped, guide: null };
       const threshold = 10 / pps;
       const points = [
         0,
@@ -1237,8 +1268,9 @@ export default function Timeline() {
             }),
         ),
       ];
-      let best = Math.max(0, raw),
-        distance = threshold;
+      let best = clamped;
+      let distance = threshold;
+      let guide: number | null = null;
       for (const point of points)
         for (const offset of movingOffsets) {
           const candidate = point - offset;
@@ -1246,9 +1278,10 @@ export default function Timeline() {
           if (delta <= distance) {
             best = Math.max(0, candidate);
             distance = delta;
+            guide = point;
           }
         }
-      return best;
+      return { start: best, guide };
     },
     [pps, sequence, session.snapping, store],
   );
@@ -1288,14 +1321,16 @@ export default function Timeline() {
           const relativeStart = item.start - drag.anchorStart;
           return [relativeStart, relativeStart + item.duration];
         });
-        const snappedStart = snapStart(
+        const { start: snappedStart, guide } = snapStart(
           (event.clientX - timelineBounds.left - drag.offset) / pps,
           anchor.duration,
           drag.items.map((item) => item.itemId),
           movingOffsets,
+          { ignoreSnap: event.altKey },
         );
         const earliestStart = Math.min(...drag.items.map((item) => item.start));
         const previewStart = Math.max(snappedStart, drag.anchorStart - earliestStart);
+        setActiveSnapGuide(previewStart === snappedStart ? guide : null);
         setDrag((current) => (current ? { ...current, previewStart } : null));
       };
       const clearPendingNewTrack = () => {
@@ -1362,14 +1397,16 @@ export default function Timeline() {
         const relativeStart = item.start - drag.anchorStart;
         return [relativeStart, relativeStart + item.duration];
       });
-      const snappedStart = snapStart(
+      const { start: snappedStart, guide } = snapStart(
         rawStart,
         anchor.duration,
         drag.items.map((item) => item.itemId),
         movingOffsets,
+        { ignoreSnap: event.altKey },
       );
       const earliestStart = Math.min(...drag.items.map((item) => item.start));
       const previewStart = Math.max(snappedStart, drag.anchorStart - earliestStart);
+      setActiveSnapGuide(previewStart === snappedStart ? guide : null);
       setDrag((current) =>
         current ? { ...current, targetTrackId, previewStart } : null,
       );
@@ -1406,6 +1443,7 @@ export default function Timeline() {
         }
         internalNewTrackIndex.current = null;
         setNewTrackIndex(null);
+        setActiveSnapGuide(null);
         setDrag(null);
         return;
       }
@@ -1438,6 +1476,7 @@ export default function Timeline() {
         },
       );
       refreshAutoTransitions();
+      setActiveSnapGuide(null);
       setDrag(null);
     };
     window.addEventListener("pointermove", pointerMove);
@@ -1615,42 +1654,59 @@ export default function Timeline() {
           }),
       ),
     ];
-    const snapEdge = (raw: number) => {
-      if (!session.snapping) return raw;
+    const snapEdge = (
+      raw: number,
+      ignoreSnap: boolean,
+    ): { value: number; guide: number | null } => {
+      if (!session.snapping || ignoreSnap) return { value: raw, guide: null };
       const threshold = 10 / pps;
       let best = raw;
       let distance = threshold;
+      let guide: number | null = null;
       for (const point of snapPoints) {
         const delta = Math.abs(point - raw);
         if (delta <= distance) {
           best = point;
           distance = delta;
+          guide = point;
         }
       }
-      return best;
+      return { value: best, guide };
     };
     const onMove = (event: PointerEvent) => {
       const delta = (event.clientX - startX) / pps;
-      let nextStart =
-        side === "left"
-          ? Math.max(0, Math.min(start + length - 0.1, snapEdge(start + delta)))
-          : start;
-      let nextDuration =
-        side === "left"
-          ? Math.max(0.1, length - (nextStart - start))
-          : Math.max(0.1, snapEdge(start + length + delta) - start);
+      let guide: number | null = null;
+      let nextStart = start;
+      let nextDuration = length;
+      if (side === "left") {
+        const snapped = snapEdge(start + delta, event.altKey);
+        nextStart = Math.max(0, Math.min(start + length - 0.1, snapped.value));
+        nextDuration = Math.max(0.1, length - (nextStart - start));
+        if (nextStart === snapped.value) guide = snapped.guide;
+      } else {
+        const snapped = snapEdge(start + length + delta, event.altKey);
+        nextDuration = Math.max(0.1, snapped.value - start);
+        if (Math.abs(start + nextDuration - snapped.value) < 0.000001)
+          guide = snapped.guide;
+      }
       if (!stretch) {
         if (side === "left") {
           const consumed = (nextStart - start) * currentRate;
-          if (sourceStart + consumed < 0) nextStart = start - sourceStart / currentRate;
+          if (sourceStart + consumed < 0) {
+            nextStart = start - sourceStart / currentRate;
+            guide = null;
+          }
           nextDuration = length - (nextStart - start);
         } else {
-          nextDuration = Math.min(
+          const capped = Math.min(
             nextDuration,
             Math.max(0.1, (assetDuration - sourceStart) / currentRate),
           );
+          if (capped !== nextDuration) guide = null;
+          nextDuration = capped;
         }
       }
+      setActiveSnapGuide(guide);
       const nextSourceRange = stretch
         ? item.sourceRange
         : {
@@ -1679,6 +1735,7 @@ export default function Timeline() {
       );
     };
     const done = () => {
+      setActiveSnapGuide(null);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", done);
     };
@@ -2323,16 +2380,21 @@ export default function Timeline() {
                                     asset.metadata?.duration ?? secondsToTime(5),
                                   )
                                 : 5;
+                            const { start, guide } = snapStart(
+                              (e.clientX - bounds.left) / pps,
+                              clipDuration,
+                              [],
+                              [0, clipDuration],
+                              { ignoreSnap: e.altKey },
+                            );
+                            setActiveSnapGuide(guide);
                             setAssetPreview({
                               assetId: id || undefined,
                               files: e.dataTransfer.files.length
                                 ? Array.from(e.dataTransfer.files)
                                 : undefined,
                               trackId: track.id,
-                              start: snapStart(
-                                (e.clientX - bounds.left) / pps,
-                                clipDuration,
-                              ),
+                              start,
                               duration: clipDuration,
                             });
                           }}
@@ -2340,6 +2402,7 @@ export default function Timeline() {
                             if (!e.currentTarget.contains(e.relatedTarget as Node)) {
                               setAssetPreview(null);
                               setTransitionPreview(null);
+                              setActiveSnapGuide(null);
                             }
                           }}
                           onDrop={async (e) => {
@@ -2348,6 +2411,7 @@ export default function Timeline() {
                             const preview = assetPreview;
                             setAssetPreview(null);
                             setTransitionPreview(null);
+                            setActiveSnapGuide(null);
                             if (dropTransitionAt(e, track, bounds.left)) return;
                             const id = e.dataTransfer.getData(
                               "application/x-skx-asset",
@@ -3147,6 +3211,9 @@ export default function Timeline() {
           </div>
         </div>
           <TimelinePlayhead pixelsPerSecond={pps} />
+          {activeSnapGuide !== null ? (
+            <TimelineSnapGuide time={activeSnapGuide} pixelsPerSecond={pps} />
+          ) : null}
         </div>
       </AppPane>
       {markerMenu && markerMenuTarget && (

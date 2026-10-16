@@ -75,6 +75,27 @@ const playbackResolutionOptions = [
   { v: "0.125", t: "1/8" },
   { v: "0.0625", t: "1/16" },
 ];
+/** Pixel deltas from a typical mouse-wheel notch; trackpads report smaller values. */
+const WHEEL_LINE_PX = 16;
+/** Pan speed relative to normalized wheel pixels (1 = 1px pan per 1px delta). */
+const CANVAS_PAN_WHEEL_SCALE = 0.35;
+/** Zoom exponent per normalized wheel pixel; mouse notches ~100px → ~8% per step. */
+const CANVAS_ZOOM_WHEEL_SCALE = 0.0025;
+/** Cap per-event zoom delta so a single notch never jumps more than ~15%. */
+const CANVAS_ZOOM_WHEEL_MAX_DELTA = 60;
+
+const normalizeWheelDelta = (event: WheelEvent) => {
+  let { deltaX, deltaY } = event;
+  if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+    deltaX *= WHEEL_LINE_PX;
+    deltaY *= WHEEL_LINE_PX;
+  } else if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+    deltaX *= typeof window !== "undefined" ? window.innerWidth : 800;
+    deltaY *= typeof window !== "undefined" ? window.innerHeight : 600;
+  }
+  return { deltaX, deltaY };
+};
+
 type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 const resizeHandles: Array<{
   id: ResizeHandle;
@@ -369,9 +390,12 @@ export default function Player() {
     if (!stageElement) return;
     const onWheel = (event: WheelEvent) => {
       if (playerTab !== "timeline") return;
+      // Block browser back/forward swipe and page overscroll while panning/zooming.
       event.preventDefault();
+      event.stopPropagation();
       const layout = stageLayout.current;
       const pan = store.getState().session.canvasPan;
+      const wheel = normalizeWheelDelta(event);
       // Cmd/Ctrl+scroll or trackpad pinch (ctrl+wheel) zooms toward the pointer.
       if (event.ctrlKey || event.metaKey) {
         const stageRect = stageElement.getBoundingClientRect();
@@ -385,7 +409,11 @@ export default function Player() {
         const seqY =
           ((pointerY - currentTop) / Math.max(1, layout.displayHeight)) *
           sequenceHeight;
-        const factor = Math.exp(-event.deltaY * 0.012);
+        const zoomDelta = Math.max(
+          -CANVAS_ZOOM_WHEEL_MAX_DELTA,
+          Math.min(CANVAS_ZOOM_WHEEL_MAX_DELTA, wheel.deltaY),
+        );
+        const factor = Math.exp(-zoomDelta * CANVAS_ZOOM_WHEEL_SCALE);
         const nextScale = clampCanvasZoom(layout.scale * factor);
         if (Math.abs(nextScale - layout.scale) < 0.0001) return;
         const nextDisplayWidth = sequenceWidth * nextScale;
@@ -414,21 +442,22 @@ export default function Player() {
       // Shift+wheel maps vertical mouse-wheel deltas to horizontal for mice
       // that only report deltaY.
       const deltaX = event.shiftKey
-        ? event.deltaX !== 0
-          ? event.deltaX
-          : event.deltaY
-        : event.deltaX;
-      const deltaY = event.shiftKey ? 0 : event.deltaY;
+        ? wheel.deltaX !== 0
+          ? wheel.deltaX
+          : wheel.deltaY
+        : wheel.deltaX;
+      const deltaY = event.shiftKey ? 0 : wheel.deltaY;
       if (deltaX === 0 && deltaY === 0) return;
       store.updateSession({
         canvasPan: {
-          x: pan.x - deltaX,
-          y: pan.y - deltaY,
+          x: pan.x - deltaX * CANVAS_PAN_WHEEL_SCALE,
+          y: pan.y - deltaY * CANVAS_PAN_WHEEL_SCALE,
         },
       });
     };
-    stageElement.addEventListener("wheel", onWheel, { passive: false });
-    return () => stageElement.removeEventListener("wheel", onWheel);
+    stageElement.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    return () =>
+      stageElement.removeEventListener("wheel", onWheel, { capture: true });
   }, [clampCanvasZoom, playerTab, sequenceHeight, sequenceWidth, store]);
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1567,7 +1596,7 @@ export default function Player() {
           <AppPane
             ref={stage}
             data-canvas-stage
-            className="relative min-h-0 flex-1 overflow-hidden rounded-sm rounded-tl-none bg-card p-0"
+            className="relative min-h-0 flex-1 overflow-hidden overscroll-none rounded-sm rounded-tl-none bg-card p-0"
           >
             <canvas
               ref={canvas}

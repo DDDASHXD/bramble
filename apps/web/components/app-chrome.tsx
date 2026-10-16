@@ -43,7 +43,7 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
   }, [store]);
 
   return (
-    <div className="flex h-screen min-h-0 flex-col gap-0.5 overflow-hidden">
+    <div className="flex h-screen min-h-0 flex-col gap-0.5 overflow-hidden overscroll-none">
       <AppMenu openOverlay={setOverlay} />
       {children}
       {overlay === "new" && (

@@ -341,7 +341,11 @@ only. Clicking a flag without dragging seeks to it; dragging past a few pixels m
 the marker. Markers expose rename, color, and delete actions in their app-owned context
 menu, which explicitly suppresses the native browser menu on the ruler's native
 capture-phase event when the pointer is within 12 pixels of a marker. Clip moves and
-trims snap to markers. The pointer returns the editor to selection mode and is bound to
+trims snap to markers. While a clip move, trim, or media/transition drop preview is
+actively snapped, a magenta vertical guide line draws through the timeline at the snap
+target (clip edge, marker, playhead, or sequence start), matching the player canvas snap
+style. Hold Alt/Option during those gestures to temporarily ignore snapping (and hide the
+guide) without turning View > Snapping off. The pointer returns the editor to selection mode and is bound to
 `V`. The text tool uses `T`, square creation uses `R`, circle creation uses `O`, and
 the drawing tool uses `D`. The text tool button/`T` and the shape menu (and `O`/`R` for
 circle/square) arm placement tools; click or drag on the player canvas to place them
@@ -585,7 +589,12 @@ Canvas view zoom is independent of timeline (sequence) zoom. Session fields:
 pixels per sequence pixel (1 = 100%) when not fitting; `canvasPan` offsets from center.
 On the Timeline stage, two-finger trackpad scroll pans freely on both axes (like a map);
 Shift+wheel still maps vertical mouse-wheel motion to horizontal pan; Cmd/Ctrl+scroll (or
-trackpad pinch) zooms toward the pointer and clears fit mode. Rulers remeasure from live
+trackpad pinch) zooms toward the pointer and clears fit mode. Wheel deltas are normalized
+for line/page modes, then scaled (~0.35× pan, gentler exponential zoom with a per-event
+cap) so mouse-wheel notches and trackpad swipes move/zoom in smaller steps. Stage wheel
+handling uses `preventDefault`/`stopPropagation` in the capture phase plus
+`overscroll-behavior: none` on the stage and app shell so horizontal trackpad pans do not
+trigger browser back/forward navigation. Rulers remeasure from live
 canvas bounds so ticks and guides stay aligned. View menu splits Sequence Zoom In/Out /
 Fit Sequence to View from Canvas Zoom In/Out / Canvas Zoom to 100% (centered 1:1) / Fit
 Canvas to View (centered fit). Shortcuts: sequence uses the existing `⌘+` / `⌘-`
