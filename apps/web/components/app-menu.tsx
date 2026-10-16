@@ -30,11 +30,15 @@ import { Input } from "@workspace/ui/components/input";
 import AppPane from "./app-pane";
 import { useMediaWorkflow } from "./media-workflow";
 import type { OverlayKind } from "./editor-overlays";
-import { matchesShortcut, shortcutLabel } from "@/lib/keyboard-shortcuts";
+import { matchesShortcut } from "@/lib/keyboard-shortcuts";
+import {
+  canFlipTimelineItem,
+  flippedScalePatch,
+  type FlipAxis,
+} from "@/lib/item-flip";
+import { ShortcutLabel } from "./shortcut-label";
 import { useTheme } from "next-themes";
 import { APP_THEMES } from "./theme-provider";
-
-const AUTO_TRANSITION_KEY = "bramble:auto-transition:v1";
 
 const ThemeSubmenu = () => {
   const { theme = "classic", setTheme } = useTheme();
@@ -113,9 +117,6 @@ export default function AppMenu({
   const project = useEditorSelector((snapshot) => snapshot.project);
   const canUndo = useEditorSelector((snapshot) => snapshot.canUndo);
   const canRedo = useEditorSelector((snapshot) => snapshot.canRedo);
-  const autoTransition = useEditorSelector(
-    (snapshot) => snapshot.preferences.autoTransition,
-  );
   const activeSequenceId = useEditorSelector(
     (snapshot) => snapshot.session.activeSequenceId,
   );
@@ -145,10 +146,6 @@ export default function AppMenu({
   const mediaInput = React.useRef<HTMLInputElement>(null);
   const projectInput = React.useRef<HTMLInputElement>(null);
   const [clipboard, setClipboard] = React.useState<TimelineItem[]>([]);
-  React.useEffect(() => {
-    const saved = localStorage.getItem(AUTO_TRANSITION_KEY);
-    if (saved !== null) store.updatePreferences({ autoTransition: saved === "true" });
-  }, [store]);
   const sequence = project?.sequences.find(
     (item) => item.id === activeSequenceId,
   );
@@ -290,6 +287,54 @@ export default function AppMenu({
     );
     if (commands.length) store.transaction(commands, { label: "Toggle clips" });
   };
+  const flipSelected = React.useCallback(
+    (axis: FlipAxis) => {
+      if (!sequence || !project) return;
+      const commands: ProjectCommand[] = sequence.tracks.flatMap((track) =>
+        track.items
+          .filter((item) => selectedItemIds.includes(item.id))
+          .flatMap((item) => {
+            const asset = item.assetId
+              ? project.assets.find((candidate) => candidate.id === item.assetId)
+              : undefined;
+            if (
+              !canFlipTimelineItem(item, {
+                trackKind: track.kind,
+                mediaKind:
+                  asset?.kind === "media" ? asset.mediaKind : undefined,
+              })
+            )
+              return [];
+            return [
+              {
+                type: "item/update" as const,
+                sequenceId: sequence.id,
+                trackId: track.id,
+                itemId: item.id,
+                patch: flippedScalePatch(item, axis),
+              },
+            ];
+          }),
+      );
+      if (commands.length)
+        store.transaction(commands, {
+          label: axis === "x" ? "Flip horizontal" : "Flip vertical",
+        });
+    },
+    [project, selectedItemIds, sequence, store],
+  );
+  const canFlipSelected = selected.some((item) => {
+    const track = sequence?.tracks.find((candidate) =>
+      candidate.items.some((entry) => entry.id === item.id),
+    );
+    const asset = item.assetId
+      ? project?.assets.find((candidate) => candidate.id === item.assetId)
+      : undefined;
+    return canFlipTimelineItem(item, {
+      trackKind: track?.kind,
+      mediaKind: asset?.kind === "media" ? asset.mediaKind : undefined,
+    });
+  });
   const deleteEmptyTracks = () => {
     if (!sequence) return;
     const removable = sequence.tracks.filter(
@@ -316,70 +361,68 @@ export default function AppMenu({
         event.target instanceof HTMLSelectElement
       )
         return;
+      const run = (action: () => void) => {
+        event.preventDefault();
+        event.stopPropagation();
+        action();
+      };
       if (matchesShortcut(event, "project.save")) {
-        event.preventDefault();
-        void saveProject();
+        run(() => void saveProject());
       } else if (matchesShortcut(event, "project.open")) {
-        event.preventDefault();
-        projectInput.current?.click();
+        run(() => projectInput.current?.click());
       } else if (matchesShortcut(event, "media.import")) {
-        event.preventDefault();
-        mediaInput.current?.click();
+        run(() => mediaInput.current?.click());
       } else if (matchesShortcut(event, "project.export")) {
-        event.preventDefault();
-        openOverlay("export");
+        run(() => openOverlay("export"));
       } else if (matchesShortcut(event, "project.new")) {
-        event.preventDefault();
-        openOverlay("new");
+        run(() => openOverlay("new"));
       } else if (matchesShortcut(event, "edit.undo")) {
-        event.preventDefault();
-        store.undo();
+        run(() => store.undo());
       } else if (matchesShortcut(event, "edit.redo")) {
-        event.preventDefault();
-        store.redo();
+        run(() => store.redo());
       } else if (matchesShortcut(event, "edit.cut")) {
-        event.preventDefault();
-        cut();
+        run(cut);
       } else if (matchesShortcut(event, "edit.copy")) {
-        event.preventDefault();
-        copy();
+        run(copy);
       } else if (matchesShortcut(event, "edit.paste")) {
-        event.preventDefault();
-        paste();
+        run(paste);
       } else if (matchesShortcut(event, "edit.duplicate")) {
-        event.preventDefault();
-        duplicateSelected();
+        run(() => duplicateSelected());
       } else if (matchesShortcut(event, "edit.selectAll")) {
-        event.preventDefault();
-        selectAll();
+        run(selectAll);
       } else if (matchesShortcut(event, "clip.split")) {
-        event.preventDefault();
-        splitSelected();
+        run(splitSelected);
+      } else if (matchesShortcut(event, "clip.flipHorizontal")) {
+        run(() => flipSelected("x"));
+      } else if (matchesShortcut(event, "clip.flipVertical")) {
+        run(() => flipSelected("y"));
       } else if (matchesShortcut(event, "track.addVideo")) {
-        event.preventDefault();
-        addTrack();
+        run(() => addTrack());
       } else if (matchesShortcut(event, "track.addAudio")) {
-        event.preventDefault();
-        addTrack();
+        run(() => addTrack());
       } else if (matchesShortcut(event, "view.zoomIn")) {
-        event.preventDefault();
-        store.updateSession({
-          timelineZoom: Math.min(4, store.getState().session.timelineZoom + 0.25),
-        });
+        run(() =>
+          store.updateSession({
+            timelineZoom: Math.min(4, store.getState().session.timelineZoom + 0.25),
+          }),
+        );
       } else if (matchesShortcut(event, "view.zoomOut")) {
-        event.preventDefault();
-        store.updateSession({
-          timelineZoom: Math.max(0.5, store.getState().session.timelineZoom - 0.25),
-        });
+        run(() =>
+          store.updateSession({
+            timelineZoom: Math.max(0.5, store.getState().session.timelineZoom - 0.25),
+          }),
+        );
       }
     };
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
+    // Capture phase so we beat browser UI for overridable chords (Save, Open, …).
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
   }, [
     addTrack,
     copy,
     cut,
     duplicateSelected,
+    flipSelected,
     openOverlay,
     paste,
     saveProject,
@@ -419,11 +462,11 @@ export default function AppMenu({
             <MenubarGroup>
               <MenubarItem onClick={() => openOverlay("new")}>
                 New Project
-                <MenubarShortcut>{shortcutLabel("project.new")}</MenubarShortcut>
+                <MenubarShortcut><ShortcutLabel id="project.new" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem onClick={() => projectInput.current?.click()}>
                 Open Project…
-                <MenubarShortcut>{shortcutLabel("project.open")}</MenubarShortcut>
+                <MenubarShortcut><ShortcutLabel id="project.open" /></MenubarShortcut>
               </MenubarItem>
               <MenubarSub>
                 <MenubarSubTrigger disabled={!recentProjects.length}>
@@ -443,7 +486,7 @@ export default function AppMenu({
               </MenubarSub>
               <MenubarItem disabled={!project} onClick={() => void saveProject()}>
                 Save Project
-                <MenubarShortcut>{shortcutLabel("project.save")}</MenubarShortcut>
+                <MenubarShortcut><ShortcutLabel id="project.save" /></MenubarShortcut>
               </MenubarItem>
             </MenubarGroup>
             <MenubarItem disabled={!project} onClick={() => openOverlay("settings")}>
@@ -453,14 +496,14 @@ export default function AppMenu({
             <MenubarGroup>
               <MenubarItem onClick={() => mediaInput.current?.click()}>
                 Import Media…
-                <MenubarShortcut>{shortcutLabel("media.import")}</MenubarShortcut>
+                <MenubarShortcut><ShortcutLabel id="media.import" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem
                 disabled={!sequence || exporting}
                 onClick={() => openOverlay("export")}
               >
                 Export…
-                <MenubarShortcut>{shortcutLabel("project.export")}</MenubarShortcut>
+                <MenubarShortcut><ShortcutLabel id="project.export" /></MenubarShortcut>
               </MenubarItem>
               <MenubarSub>
                 <MenubarSubTrigger disabled={!sequence || exporting}>
@@ -485,35 +528,35 @@ export default function AppMenu({
           <MenubarContent className="w-56">
             <MenubarGroup>
               <MenubarItem disabled={!canUndo} onClick={() => store.undo()}>
-                Undo<MenubarShortcut>{shortcutLabel("edit.undo")}</MenubarShortcut>
+                Undo<MenubarShortcut><ShortcutLabel id="edit.undo" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!canRedo} onClick={() => store.redo()}>
-                Redo<MenubarShortcut>{shortcutLabel("edit.redo")}</MenubarShortcut>
+                Redo<MenubarShortcut><ShortcutLabel id="edit.redo" /></MenubarShortcut>
               </MenubarItem>
             </MenubarGroup>
             <MenubarSeparator />
             <MenubarGroup>
               <MenubarItem disabled={!selected.length} onClick={cut}>
-                Cut<MenubarShortcut>{shortcutLabel("edit.cut")}</MenubarShortcut>
+                Cut<MenubarShortcut><ShortcutLabel id="edit.cut" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!selected.length} onClick={copy}>
-                Copy<MenubarShortcut>{shortcutLabel("edit.copy")}</MenubarShortcut>
+                Copy<MenubarShortcut><ShortcutLabel id="edit.copy" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!clipboard.length} onClick={paste}>
-                Paste<MenubarShortcut>{shortcutLabel("edit.paste")}</MenubarShortcut>
+                Paste<MenubarShortcut><ShortcutLabel id="edit.paste" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!selected.length} onClick={() => duplicateSelected()}>
                 Duplicate
-                <MenubarShortcut>{shortcutLabel("edit.duplicate")}</MenubarShortcut>
+                <MenubarShortcut><ShortcutLabel id="edit.duplicate" /></MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!selected.length} onClick={removeSelected}>
-                Delete<MenubarShortcut>{shortcutLabel("edit.delete")}</MenubarShortcut>
+                Delete<MenubarShortcut><ShortcutLabel id="edit.delete" /></MenubarShortcut>
               </MenubarItem>
             </MenubarGroup>
             <MenubarSeparator />
             <MenubarItem disabled={!sequence} onClick={selectAll}>
               Select All
-              <MenubarShortcut>{shortcutLabel("edit.selectAll")}</MenubarShortcut>
+              <MenubarShortcut><ShortcutLabel id="edit.selectAll" /></MenubarShortcut>
             </MenubarItem>
           </MenubarContent>
         </MenubarMenu>
@@ -522,7 +565,7 @@ export default function AppMenu({
           <MenubarContent className="w-60">
             <MenubarItem disabled={!selected.length} onClick={splitSelected}>
               Split at Playhead
-              <MenubarShortcut>{shortcutLabel("clip.split")}</MenubarShortcut>
+              <MenubarShortcut><ShortcutLabel id="clip.split" /></MenubarShortcut>
             </MenubarItem>
             <MenubarItem disabled={!selected.length} onClick={() => trim("start")}>
               Trim Start to Playhead
@@ -533,6 +576,20 @@ export default function AppMenu({
             <MenubarSeparator />
             <MenubarItem disabled={!selected.length} onClick={toggleEnabled}>
               Enable / Disable Clip
+            </MenubarItem>
+            <MenubarItem
+              disabled={!canFlipSelected}
+              onClick={() => flipSelected("x")}
+            >
+              Flip Horizontal
+              <MenubarShortcut><ShortcutLabel id="clip.flipHorizontal" /></MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem
+              disabled={!canFlipSelected}
+              onClick={() => flipSelected("y")}
+            >
+              Flip Vertical
+              <MenubarShortcut><ShortcutLabel id="clip.flipVertical" /></MenubarShortcut>
             </MenubarItem>
             <MenubarSeparator />
             <MenubarItem
@@ -550,19 +607,9 @@ export default function AppMenu({
           <MenubarContent className="w-60">
             <MenubarItem onClick={() => addTrack()}>
               Add Track
-              <MenubarShortcut>{shortcutLabel("track.addVideo")}</MenubarShortcut>
+              <MenubarShortcut><ShortcutLabel id="track.addVideo" /></MenubarShortcut>
             </MenubarItem>
             <MenubarItem onClick={deleteEmptyTracks}>Delete Empty Tracks</MenubarItem>
-            <MenubarSeparator />
-            <MenubarCheckboxItem
-              checked={autoTransition}
-              onCheckedChange={(checked) => {
-                store.updatePreferences({ autoTransition: checked });
-                localStorage.setItem(AUTO_TRANSITION_KEY, String(checked));
-              }}
-            >
-              Auto Transition
-            </MenubarCheckboxItem>
           </MenubarContent>
         </MenubarMenu>
         <MenubarMenu>
@@ -584,7 +631,7 @@ export default function AppMenu({
                 })
               }
             >
-              Zoom In<MenubarShortcut>{shortcutLabel("view.zoomIn")}</MenubarShortcut>
+              Zoom In<MenubarShortcut><ShortcutLabel id="view.zoomIn" /></MenubarShortcut>
             </MenubarItem>
             <MenubarItem
               onClick={() =>
@@ -593,7 +640,7 @@ export default function AppMenu({
                 })
               }
             >
-              Zoom Out<MenubarShortcut>{shortcutLabel("view.zoomOut")}</MenubarShortcut>
+              Zoom Out<MenubarShortcut><ShortcutLabel id="view.zoomOut" /></MenubarShortcut>
             </MenubarItem>
             <MenubarItem
               onClick={() =>
@@ -614,7 +661,7 @@ export default function AppMenu({
               }
             >
               Loop Playback
-              <MenubarShortcut>{shortcutLabel("playback.loop")}</MenubarShortcut>
+              <MenubarShortcut><ShortcutLabel id="playback.loop" /></MenubarShortcut>
             </MenubarCheckboxItem>
           </MenubarContent>
         </MenubarMenu>

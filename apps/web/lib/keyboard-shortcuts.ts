@@ -11,6 +11,7 @@ type ShortcutBinding = {
   code?: string;
   primary?: boolean;
   shift?: boolean;
+  alt?: boolean;
 };
 
 export type KeyboardShortcut = {
@@ -25,7 +26,8 @@ export const keyboardShortcuts = [
     id: "project.new",
     label: "New project",
     category: "File",
-    bindings: [{ key: "n", primary: true }],
+    // Cmd/Ctrl+N is reserved by Chrome/Safari/Edge (new window) and never reaches the page.
+    bindings: [{ key: "n", primary: true, alt: true }],
   },
   {
     id: "project.open",
@@ -132,6 +134,18 @@ export const keyboardShortcuts = [
     bindings: [{ key: "k", primary: true }],
   },
   {
+    id: "clip.flipHorizontal",
+    label: "Flip horizontal",
+    category: "Edit",
+    bindings: [{ key: "h", shift: true }],
+  },
+  {
+    id: "clip.flipVertical",
+    label: "Flip vertical",
+    category: "Edit",
+    bindings: [{ key: "v", shift: true }],
+  },
+  {
     id: "track.addVideo",
     label: "Add video track",
     category: "Sequence",
@@ -150,13 +164,19 @@ export const keyboardShortcuts = [
     bindings: [
       { key: "+", primary: true, shift: true },
       { key: "=", primary: true },
+      { code: "Equal", primary: true },
+      { code: "NumpadAdd", primary: true },
     ],
   },
   {
     id: "view.zoomOut",
     label: "Zoom out",
     category: "View",
-    bindings: [{ key: "-", primary: true }],
+    bindings: [
+      { key: "-", primary: true },
+      { code: "Minus", primary: true },
+      { code: "NumpadSubtract", primary: true },
+    ],
   },
   {
     id: "playback.toggle",
@@ -214,23 +234,71 @@ const shortcutById: ReadonlyMap<string, KeyboardShortcut> = new Map(
   keyboardShortcuts.map((shortcut) => [shortcut.id, shortcut]),
 );
 
+/** True on macOS / iOS. False on Windows, Linux, and other desktops. */
+export const isApplePlatform = () => {
+  if (typeof navigator === "undefined") return true;
+  const platform =
+    (
+      navigator as Navigator & {
+        userAgentData?: { platform?: string };
+      }
+    ).userAgentData?.platform ??
+    navigator.platform ??
+    "";
+  if (/Mac|iPhone|iPad|iPod|macOS/i.test(platform)) return true;
+  if (/Win|Linux|Android/i.test(platform)) return false;
+  return /Mac OS X|Macintosh|iPhone|iPad|iPod/i.test(navigator.userAgent);
+};
+
+const isWindowsPlatform = () => {
+  if (typeof navigator === "undefined") return false;
+  const platform =
+    (
+      navigator as Navigator & {
+        userAgentData?: { platform?: string };
+      }
+    ).userAgentData?.platform ??
+    navigator.platform ??
+    "";
+  return /Win/i.test(platform) || /Windows/i.test(navigator.userAgent);
+};
+
+const bindingKeyMatches = (event: KeyboardEvent, binding: ShortcutBinding) => {
+  if (binding.code !== undefined) return event.code === binding.code;
+  if (binding.key === undefined) return true;
+  if (event.key.toLowerCase() === binding.key.toLowerCase()) return true;
+  // Under modifiers, some layouts report odd `key` values; `code` stays stable.
+  if (/^[a-z]$/i.test(binding.key) && event.code === `Key${binding.key.toUpperCase()}`)
+    return true;
+  if (/^[0-9]$/.test(binding.key) && event.code === `Digit${binding.key}`) return true;
+  if (binding.key === "+" && (event.code === "Equal" || event.code === "NumpadAdd"))
+    return true;
+  if (binding.key === "-" && (event.code === "Minus" || event.code === "NumpadSubtract"))
+    return true;
+  if (binding.key === "=" && event.code === "Equal") return true;
+  return false;
+};
+
 export const matchesShortcut = (event: KeyboardEvent, id: ShortcutId) => {
   const shortcut = shortcutById.get(id);
-  if (!shortcut || event.altKey) return false;
+  if (!shortcut) return false;
+  // Windows key is metaKey without ctrl; never treat it as the app primary modifier.
+  if (isWindowsPlatform() && event.metaKey && !event.ctrlKey) return false;
   return shortcut.bindings.some((binding) => {
     const primary = event.metaKey || event.ctrlKey;
     return (
-      (binding.key === undefined ||
-        event.key.toLowerCase() === binding.key.toLowerCase()) &&
-      (binding.code === undefined || event.code === binding.code) &&
+      bindingKeyMatches(event, binding) &&
       primary === (binding.primary ?? false) &&
-      event.shiftKey === (binding.shift ?? false)
+      event.shiftKey === (binding.shift ?? false) &&
+      event.altKey === (binding.alt ?? false)
     );
   });
 };
 
 const keyLabel = (binding: ShortcutBinding) => {
   if (binding.code === "Space") return "Space";
+  if (binding.code === "Equal" || binding.code === "NumpadAdd") return "+";
+  if (binding.code === "Minus" || binding.code === "NumpadSubtract") return "-";
   const key = binding.key ?? binding.code ?? "";
   return (
     (
@@ -245,11 +313,21 @@ const keyLabel = (binding: ShortcutBinding) => {
   );
 };
 
-export const shortcutLabel = (id: ShortcutId) => {
+export const shortcutLabel = (id: ShortcutId, applePlatform = isApplePlatform()) => {
   const binding = shortcutById.get(id)?.bindings[0];
   if (!binding) return "";
-  const modifiers = [binding.shift ? "⇧" : "", binding.primary ? "⌘" : ""].join("");
-  return `${modifiers}${keyLabel(binding)}`;
+  const key = keyLabel(binding);
+  if (applePlatform) {
+    return `${binding.alt ? "⌥" : ""}${binding.shift ? "⇧" : ""}${binding.primary ? "⌘" : ""}${key}`;
+  }
+  return [
+    binding.primary ? "Ctrl" : "",
+    binding.alt ? "Alt" : "",
+    binding.shift ? "Shift" : "",
+    key,
+  ]
+    .filter(Boolean)
+    .join("+");
 };
 
 export const shortcutCategories: readonly ShortcutCategory[] = [

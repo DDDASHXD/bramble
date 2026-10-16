@@ -32,12 +32,21 @@ import {
   AlignEndVerticalIcon,
   AlignStartHorizontalIcon,
   AlignStartVerticalIcon,
+  FlipHorizontal2Icon,
+  FlipVertical2Icon,
   Volume2Icon,
   VolumeXIcon,
   AudioLinesIcon,
   DiamondIcon,
 } from "lucide-react";
-import { TRANSITIONS, isTransitionItem, transitionFor } from "@/lib/transitions";
+import {
+  TRANSITIONS,
+  TRANSITIONS_ENABLED,
+  isTransitionItem,
+  transitionFor,
+} from "@/lib/transitions";
+import { flippedScalePatch, type FlipAxis } from "@/lib/item-flip";
+import { useShortcutLabel } from "../shortcut-label";
 import { TransitionGrid } from "./transition-grid";
 import { useMediaWorkflow } from "../media-workflow";
 
@@ -185,6 +194,8 @@ export default function Properties() {
         { mergeKey: `properties:${item.id}` },
       );
   };
+  const flipHorizontalShortcut = useShortcutLabel("clip.flipHorizontal");
+  const flipVerticalShortcut = useShortcutLabel("clip.flipVertical");
   if (!item)
     return (
       <AppPane className="h-full">
@@ -357,6 +368,9 @@ export default function Properties() {
       },
     });
   };
+  const flipClip = (axis: FlipAxis) => {
+    patch(flippedScalePatch(item, axis));
+  };
   const crop = (displayedItem.masks.find((mask) => mask.id === "crop")?.data ?? {
     left: 0,
     top: 0,
@@ -421,7 +435,7 @@ export default function Properties() {
             </PcField>
           </CollapsiblePanel>
         )}
-        {item.kind === "transition" && (
+        {TRANSITIONS_ENABLED && item.kind === "transition" && (
           <CollapsiblePanel title="Transitions">
             <TransitionGrid
               selectedId={
@@ -837,6 +851,32 @@ export default function Properties() {
                 }
               />
             </KeyframeField>
+            <PcField label="Flip">
+              <div className="flex overflow-hidden rounded-lg bg-muted">
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant={transform.scale.x < 0 ? "secondary" : "ghost"}
+                  className="rounded-none"
+                  aria-label="Flip horizontal"
+                  title={`Flip horizontal (${flipHorizontalShortcut})`}
+                  onClick={() => flipClip("x")}
+                >
+                  <FlipHorizontal2Icon />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant={transform.scale.y < 0 ? "secondary" : "ghost"}
+                  className="rounded-none border-l"
+                  aria-label="Flip vertical"
+                  title={`Flip vertical (${flipVerticalShortcut})`}
+                  onClick={() => flipClip("y")}
+                >
+                  <FlipVertical2Icon />
+                </Button>
+              </div>
+            </PcField>
             <KeyframeField label="Opacity" path="opacity" value={displayedItem.opacity}>
               <PcNumber
                 min={0}

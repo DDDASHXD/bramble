@@ -48,7 +48,7 @@ apps/web/lib/
   animated-image-frame-source.ts  Animated-image decoder/cache
   ffmpeg-client.ts             Promise client for the FFmpeg worker
   keyboard-shortcuts.ts        Shortcut registry and matching
-  transitions.ts               Transition library, clip items and compositor state
+  transitions.ts               Transition library (disabled via TRANSITIONS_ENABLED)
 apps/web/public/ffmpeg-worker.js  @ffmpeg/ffmpeg module worker
 
 packages/editor-core/src/
@@ -250,6 +250,12 @@ For each file the workflow:
 6. decodes any audio track into 100 peak-amplitude samples per second; and
 7. updates the runtime map.
 
+Video metadata width/height come from Mediabunny display size (pixel aspect and
+container rotation applied). Matching project settings to a phone portrait clip
+therefore sets a portrait sequence. Decoded preview/export frames bake that same
+rotation into pixels so the timeline compositor stays upright; raw `VideoFrame`
+bitmaps alone ignore rotation and used to appear sideways or stretched.
+
 There is no OPFS write, hashing/deduplication, durable artifact generation, or complete
 codec probe. Double-click appends to the focused unlocked track, or the first unlocked
 track if none is focused; timeline drop places at the pointer. Every track accepts audio, video, and still media. Clips get the asset
@@ -294,14 +300,11 @@ undoable transaction. Model assets without recovered runtime files are absent.
 The browser pane is a single media bin. The player pane still uses tab chrome:
 compact `text-xs` labels, a `bg-background` tab bar, and a
 borderless `bg-card` fill on the active tab so it joins the panel below. The browser
-pane itself is `bg-background` with a `bg-card` fill for the media list. Transitions are
-not listed in the browser. Selecting a `kind: "transition"` item on the timeline opens
-a Transitions collapsible in Properties with the card grid (Cross Dissolve, Dip to
-Black, Dip to White, Additive Dissolve, Film Dissolve, Blur Dissolve, Zoom Dissolve,
-Iris, Clock Wipe, Wipe Left, Wipe Right, and Slide Left). Clicking a card sets that
-item's definition. Two clips, shapes, text items, or drawings on the same track that
-overlap that transition item are the outgoing and incoming sides of the effect.
-Sequence > Auto Transition still inserts a Cross Dissolve item over an overlap.
+pane itself is `bg-background` with a `bg-card` fill for the media list. Clip transitions
+are fully disabled (`TRANSITIONS_ENABLED = false` in `apps/web/lib/transitions.ts`):
+they are not listed in the browser, cannot be placed on the timeline, and the Properties
+Transitions grid is hidden. Existing transition items and legacy `transitionIn` /
+`transitionOut` metadata are stripped from the active sequence when the timeline mounts.
 
 ### Timeline
 
@@ -319,8 +322,9 @@ menu, which explicitly suppresses the native browser menu on the ruler's native
 capture-phase event when the pointer is within 12 pixels of a marker. Clip moves and
 trims snap to markers. The pointer returns the editor to selection mode and is bound to
 `V`. Text creation uses `T`, square creation uses `R`, circle creation uses `O`, and
-the drawing tool uses `D`. The shape menu also creates rectangles, triangles, polygons,
-and stroked arrows. Snapping considers playhead and clip boundaries. Commits use
+the drawing tool uses `D`. The shape menu (and `O`/`R` for circle/square) arms a shape
+tool; click or drag on the player canvas to place it (see Player). Snapping considers
+playhead and clip boundaries. Commits use
 commands/merge keys; selection/playhead use session state. Each track row is keyboard-
 focusable (`tabIndex={0}`) and stores `session.focusedTrackId` on pointer-down or focus.
 The focused track keeps an inset primary ring after DOM focus moves away (for example
@@ -373,7 +377,7 @@ pointer travels a few pixels, so a click selects without nudging the clip.
 Right-clicking a specific clip selects it and opens a context menu for splitting at the
 playhead, duplicating after itself (then focusing the copy and seeking to its start), enabling/disabling, muting/unmuting when it has
 audio controls, separating embedded audio, merging a selected video/audio pair,
-removing a legacy clip-attached transition, or deleting it. Right-clicking an already-selected clip preserves the current
+or deleting it. Right-clicking an already-selected clip preserves the current
 multi-selection so pair operations remain available. Audio and video assets with a
 decodable audio track show a waveform made from the actual decoded channel peaks at 100
 samples per second. The waveform maps through the clip source range and playback rate,
@@ -382,23 +386,17 @@ the clip's volume curve at that local timeline time, including the selected easi
 keyed fades and spring changes are visible directly in the waveform amplitude. Normal
 trims cannot expose source time before zero or after the asset duration. Holding Shift
 while trimming fixes the source range and derives a playback rate from the new timeline
-duration.
+duration. Text, shapes, drawings, still images, and SVGs free-stretch on ordinary edge
+drags (same retiming as Shift-stretch) because they are not bound to a timed media
+window; video, audio, and GIF clips still require Shift to stretch past source bounds.
 
-Transition items live on the track like clips: they are selectable, movable, and
-trimmable, drawn at half track height in the vertical center, with the effect's line art
-filling the card. Playback and export apply the item's definition across whatever two
-transitionable items it overlaps; the earlier-starting item is outgoing and the later
-one is incoming. Progress follows the transition item's own range, not clip-edge fades.
-Deleting a clip, shape, text item, or drawing also deletes any transition item on that
-track that would then overlap fewer than two remaining items. That applies to
-Backspace/Delete, the clip context menu, and deleting media that removes those clips. Sequence > Auto Transition defaults on and inserts a Cross Dissolve transition item
-covering the full overlap when items on one track (clips, shapes, text, drawings,
-stills, audio, and video) are moved together; moving them apart removes automatically-
-created transition items. The toggle is stored in `bramble:auto-transition:v1`.
-Disabling it affects future moves and does not remove manual transition items.
-Transitions never connect items on different tracks.
-Projects may still carry older `transitionIn` / `transitionOut` metadata on clips; the
-compositor still honors those when no overlapping transition item covers the clip.
+Clip transition functionality is disabled. `TRANSITIONS_ENABLED` gates creation, drag
+placement, auto-transition, compositor/export fades, and the Sequence > Auto Transition
+menu item (removed while disabled). Opening a sequence strips any leftover
+`kind: "transition"` items and clears clip `transitionIn` / `transitionOut` metadata
+via transient commands. Playback and export treat every clip at full opacity/volume with
+no transition pairing. The model and library code remain so the feature can be re-enabled
+later by flipping the flag.
 
 Each track header has a persisted diamond toggle that shows clip automation. When it is
 on, a shadcn Select lists automation properties (opacity, volume, pan, transform,
@@ -435,10 +433,14 @@ Audio-only clips omit the inapplicable transform and crop panels. Changes use
 `item/update` with a per-item merge key. Visual clips, shapes, and drawings also expose left/center/right and
 top/middle/bottom alignment buttons. Alignment uses each item's scaled, rotated bounds to
 place it against the active sequence canvas: media dimensions for clips, shape
-width/height for shapes, and the drawing-point bounding box for drawings. Property groups use the shared custom
+width/height for shapes, and the drawing-point bounding box for drawings. The Transform
+section also has Flip Horizontal / Flip Vertical toggles (`⇧H` / `⇧V`). Flip negates
+`transform.scale.x` or `transform.scale.y` (and matching scale keyframes) so the
+compositor mirrors the item; pressing again restores the original orientation. The same
+actions appear in the Clip menu and apply to every selected flippable item. Property groups use the shared custom
 `CollapsiblePanel`; its header, indicator, hover, focus, and content colors use semantic
-theme tokens rather than PCUI's fixed palette. A focused transition item shows a
-`Transitions` collapsible with the library grid; the selected definition is highlighted.
+theme tokens rather than PCUI's fixed palette. The Transitions collapsible stays hidden
+while `TRANSITIONS_ENABLED` is false.
 
 Selected-keyframe easing uses a standard `Keyframes` CollapsiblePanel with an `Easing`
 PcField row, matching the structure, spacing, label column, and styling of the other
@@ -456,9 +458,10 @@ chosen in the track automation Select (`Track.keyframeLane`).
 
 The player owns and registers the display Canvas. It finds active enabled items at the
 playhead, composites visible tracks, and draws clip media, text, shapes, and drawings
-with transforms, opacity, blend mode, and crop. Audio-only clips can be focused from the
-timeline but do not render canvas transform controls or participate in canvas transform
-gestures.
+with transforms, opacity, blend mode, and crop. With the shape tool armed, the canvas
+accepts click/drag placement (rubber-band preview) instead of selection gestures.
+Audio-only clips can be focused from the timeline but do not render canvas transform
+controls or participate in canvas transform gestures.
 
 The player has Timeline and Preview tabs. Timeline contains the sequence compositor and
 its transport controls. Preview is black until browser media is double-clicked, then
@@ -497,19 +500,10 @@ preview bitmaps use cheap resize quality.
 The properties pane does not re-render on every playhead tick while playback is running;
 it refreshes when playback stops.
 
-Transition rendering is shared by playback and exact-frame export: Cross Dissolve
-blends opacity; Dip to Black fades both sides through the sequence background; Dip to
-White bleaches through a white flash; Additive Dissolve screens the incoming picture;
-Film Dissolve crossfades with a slight push-in; Blur Dissolve softens both sides while
-they mix; Zoom Dissolve scales the outgoing clip up and the incoming clip in; Iris and
-Clock Wipe clip the incoming picture; Wipe Left/Right reveal with a traveling edge; and
-Slide Left pushes the pair across the frame. The pair is the two clips, shapes, text
-items, or drawings that overlap the transition item at the current playhead (earliest
-start outgoing, latest start incoming). These apply to video, stills, shapes, text,
-and drawings. Every transition also crossfades clip audio, including embedded video
-audio. MP4 export adds matching FFmpeg fades; separated audio participates when a
-transition item overlaps that clip. Transition items themselves are not drawn on the
-program canvas.
+Transition rendering is currently disabled (`TRANSITIONS_ENABLED = false`). Playback and
+exact-frame export draw and mix audio without transition opacity, filters, clips, or
+FFmpeg fades. The transition library and draw helpers remain in `transitions.ts` for a
+future re-enable.
 
 Playback uses `requestAnimationFrame`, quantized to sequence frame rate, with loop and
 resolution in session state. If the playhead is moved while playback is running (ruler
@@ -523,17 +517,23 @@ loop toggle after them. Looping can also be toggled with `L`, and the Playback m
 shows the same registered shortcut.
 
 Canvas transform bounds, resize handles, hit testing, gesture origins, and snapping use
-the same playhead-evaluated transform as the compositor. Animated items therefore keep
-their controls attached to the rendered position, scale, and rotation instead of using
-the stored endpoint transform. Moving or resizing through those controls while keyframe
-mode is enabled creates or updates the corresponding transform points at the playhead.
+the same playhead-evaluated transform as the compositor. Overlay box size and handle
+hit-testing use absolute scale so a negative flip (`scale.x` / `scale.y` < 0) keeps a
+full rectangle instead of collapsing to a line; resize gestures preserve the flip sign.
+Animated items therefore keep their controls attached to the rendered position, scale,
+and rotation instead of using the stored endpoint transform. Moving or resizing through
+those controls while keyframe mode is enabled creates or updates the corresponding
+transform points at the playhead.
 
 Playback resolution uses the shared shadcn Select and semantic theme tokens instead of
 PCUI's `SelectInput`; its trigger maps stored scale values to the visible labels Full,
 1/2, 1/4, 1/8, and 1/16. Interactive preview (not export) sizes the canvas backing store
 and compositor transform to that scale, and decodes into matching bitmaps, so lower
 settings reduce fill rate instead of only looking softer when stretched onto a full-size
-canvas. CSS keeps the stage layout at sequence dimensions. Export forces scale 1.
+canvas. The stage fits the canvas with a uniform scale that preserves sequence aspect
+ratio (letterboxed in the pane); it does not set independent max-width and max-height
+on both axes, which previously sheared vertical sequences and rotated clips. Export
+forces scale 1.
 
 ## Export
 
@@ -567,18 +567,33 @@ the app implementation.
 
 ## Menus and shortcuts
 
-`keyboard-shortcuts.ts` is the shared registry. The Keyboard shortcuts overlay lays
-categories out in a two-column grid, pairing similar-length groups (File with Tools,
-Edit with Playback, View with Sequence) so section headers stay aligned. `AppMenu`
+`keyboard-shortcuts.ts` is the shared registry. Primary bindings use ⌘ on Apple
+platforms and Ctrl on Windows/Linux for both matching and labels (`shortcutLabel` /
+`ShortcutLabel`). Matching treats Cmd or Ctrl as primary; the Windows key alone is
+ignored. Bindings may also require Alt/Option. App menu shortcuts listen in the
+keydown capture phase and call `preventDefault` so overridable browser chords
+(Save, Open, Select All, …) hit the editor first. Chords the browser never delivers
+to the page are avoided: New project is ⌥⌘N / Ctrl+Alt+N because plain ⌘N / Ctrl+N is
+reserved for a new browser window and never reaches the page. The Keyboard shortcuts overlay uses two independent stacks (File/Edit/View |
+Tools/Playback/Sequence) so Sequence packs under Playback without a gap from the taller
+Edit column. `AppMenu`
 handles project/media actions,
-the recent-project submenu, undo/redo, clipboard, duplicate/select all, split, tracks,
-and zoom. Player/timeline add playback/navigation/delete handlers. The clipboard is
+the recent-project submenu, undo/redo, clipboard, duplicate/select all, split,
+horizontal/vertical flip, tracks, and zoom. Player/timeline add playback/navigation/delete
+handlers. The clipboard is
 React memory, not the system clipboard. Paste creates IDs and targets the focused
 unlocked track, falling back to the first unlocked track. Duplicate (menu, shortcut,
 and clip context menu) stays on the source clip's track and starts at that clip's end.
 It then selects the copy, focuses it, and seeks the playhead to the copy's start so
 repeating Duplicate places the next copy after the previous one.
-Text, shape, and drawing creation use the same focused-track destination as paste.
+Text and drawing creation use the same focused-track destination as paste. Choosing a
+shape arms the shape tool (crosshair on the Timeline player canvas): click places the
+preset at that point with its default size; click-drag sets width and height freely from
+the drag rectangle (no locked aspect ratio). Escape cancels the tool. Placement still uses the
+destination track when the playhead is on empty space; if the playhead falls inside an
+existing non-audio item, the shape uses the nearest unlocked non-audio track above that
+is free at the playhead, and only inserts a new mixed track above the clip when none is
+free, so the shape composites on top without spawning extra empty rows.
 
 Tool-rack tooltips show their registered shortcuts and use arrows to identify the
 corresponding controls. The pointer tool's `V` binding is handled by the timeline panel.

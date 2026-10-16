@@ -44,6 +44,19 @@ export type RuntimeAsset = {
   thumbnail?: string;
   waveform?: AudioWaveform;
 };
+
+export type ShapePreset =
+  | "circle"
+  | "square"
+  | "rectangle"
+  | "triangle"
+  | "polygon"
+  | "arrow";
+
+export const defaultShapeSize = (preset: ShapePreset) =>
+  preset === "rectangle" || preset === "arrow"
+    ? { width: 480, height: 280 }
+    : { width: 340, height: 340 };
 type ExportAudioClip = {
   file: File;
   timelineStart: number;
@@ -75,8 +88,15 @@ type Workflow = {
   recentProjects: Array<Pick<EditorProject, "id" | "name" | "updatedAt">>;
   openRecentProject(projectId: string): Promise<void>;
   addText(): void;
+  shapeToolPreset: ShapePreset | null;
+  armShapeTool(preset: ShapePreset): void;
   addShape(
-    preset: "circle" | "square" | "rectangle" | "triangle" | "polygon" | "arrow",
+    preset: ShapePreset,
+    placement?: {
+      position: { x: number; y: number };
+      width: number;
+      height: number;
+    },
   ): void;
   addTrack(order?: number): TrackId | undefined;
   removeSelected(): void;
@@ -316,6 +336,22 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     frameRateLabel: string;
     resolve: (match: boolean) => void;
   } | null>(null);
+  const [shapeToolPreset, setShapeToolPreset] = React.useState<ShapePreset | null>(
+    null,
+  );
+  const activeTool = useEditorSelector((state) => state.session.activeTool);
+  React.useEffect(() => {
+    if (activeTool !== "shape" && shapeToolPreset) setShapeToolPreset(null);
+  }, [activeTool, shapeToolPreset]);
+
+  const armShapeTool = React.useCallback(
+    (preset: ShapePreset) => {
+      setShapeToolPreset(preset);
+      store.updateSession({ activeTool: "shape" });
+      setPlayerTab("timeline");
+    },
+    [store],
+  );
 
   const askToMatchSettings = React.useCallback(
     (details: {
@@ -866,17 +902,53 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   }, [store]);
 
   const addShape = React.useCallback(
-    (preset: "circle" | "square" | "rectangle" | "triangle" | "polygon" | "arrow") => {
+    (
+      preset: ShapePreset,
+      placement?: {
+        position: { x: number; y: number };
+        width: number;
+        height: number;
+      },
+    ) => {
       const state = store.getState();
       const sequence = state.project?.sequences.find(
         (candidate) => candidate.id === state.session.activeSequenceId,
       );
-      const track = selectDestinationTrack(state);
-      if (!sequence || !track) return;
-      const dimensions =
-        preset === "rectangle" || preset === "arrow"
-          ? { width: 480, height: 280 }
-          : { width: 340, height: 340 };
+      if (!sequence) return;
+      const playhead = timeToSeconds(state.session.playhead);
+      const ordered = [...sequence.tracks].sort((a, b) => a.order - b.order);
+      const occupiesPlayhead = (entry: (typeof ordered)[number]["items"][number]) => {
+        if (!entry.enabled || entry.kind === "transition") return false;
+        const start = timeToSeconds(entry.range.start);
+        const end = start + timeToSeconds(entry.range.duration);
+        return playhead >= start && playhead < end;
+      };
+      const coveredIndex = ordered.findIndex(
+        (candidate) =>
+          candidate.kind !== "audio" && candidate.items.some(occupiesPlayhead),
+      );
+      const covered = coveredIndex >= 0 ? ordered[coveredIndex] : undefined;
+      const freeAbove =
+        coveredIndex > 0
+          ? [...ordered.slice(0, coveredIndex)].reverse().find(
+              (candidate) =>
+                candidate.kind !== "audio" &&
+                !candidate.locked &&
+                !candidate.items.some(occupiesPlayhead),
+            )
+          : undefined;
+      const destination = selectDestinationTrack(state);
+      if (!covered && !destination) return;
+      const dimensions = placement
+        ? {
+            width: Math.max(8, placement.width),
+            height: Math.max(8, placement.height),
+          }
+        : defaultShapeSize(preset);
+      const position = placement?.position ?? {
+        x: sequence.width / 2,
+        y: sequence.height / 2,
+      };
       const names = {
         circle: "Circle",
         square: "Square",
@@ -893,7 +965,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         enabled: true,
         transform: {
           ...defaultTransform(),
-          position: { x: sequence.width / 2, y: sequence.height / 2 },
+          position,
         },
         opacity: 1,
         blendMode: "source-over",
@@ -922,16 +994,52 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           },
         },
       };
-      store.dispatch({
+      const commands: ProjectCommand[] = [];
+      let trackId: TrackId;
+      if (freeAbove) {
+        trackId = freeAbove.id;
+      } else if (covered) {
+        const insertionOrder = coveredIndex;
+        trackId = createId("TrackId");
+        commands.push(
+          ...ordered.map((track, index) => ({
+            type: "track/update" as const,
+            sequenceId: sequence.id,
+            trackId: track.id,
+            patch: { order: index >= insertionOrder ? index + 1 : index },
+          })),
+          {
+            type: "track/add",
+            sequenceId: sequence.id,
+            track: {
+              id: trackId,
+              name: `Track ${ordered.length + 1}`,
+              kind: "mixed" as const,
+              order: insertionOrder,
+              visible: true,
+              muted: false,
+              solo: false,
+              locked: false,
+              height: 72,
+              items: [],
+            },
+          },
+        );
+      } else {
+        trackId = destination!.id;
+      }
+      commands.push({
         type: "item/add",
         sequenceId: sequence.id,
-        trackId: track.id,
+        trackId,
         item,
       });
+      store.transaction(commands, { label: "Add shape" });
+      setShapeToolPreset(null);
       store.updateSession({
         selectedItemIds: [item.id],
         focusedItemId: item.id,
-        focusedTrackId: track.id,
+        focusedTrackId: trackId,
         activeTool: "select",
       });
     },
@@ -1514,6 +1622,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         })),
         openRecentProject,
         addText,
+        shapeToolPreset,
+        armShapeTool,
         addShape,
         addTrack,
         removeSelected,

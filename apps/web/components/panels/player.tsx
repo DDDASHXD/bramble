@@ -41,7 +41,7 @@ import {
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
-import { useMediaWorkflow } from "../media-workflow";
+import { defaultShapeSize, useMediaWorkflow } from "../media-workflow";
 import { transitionDrawState, transitionProgress } from "@/lib/transitions";
 
 const format = (seconds: number, fps = 25) => {
@@ -116,7 +116,15 @@ export default function Player() {
     registerCanvas,
     registerFrameRenderer,
     exporting,
+    shapeToolPreset,
+    addShape,
   } = useMediaWorkflow();
+  const [shapeDraft, setShapeDraft] = React.useState<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  } | null>(null);
   const canvas = React.useRef<HTMLCanvasElement>(null);
   const stage = React.useRef<HTMLDivElement>(null);
   const [canvasBounds, setCanvasBounds] = React.useState<{
@@ -162,6 +170,11 @@ export default function Player() {
   const sequenceFrameRate = sequence
     ? sequence.frameRate.numerator / sequence.frameRate.denominator
     : 25;
+  const playbackResolution = exporting ? 1 : session.playbackResolution;
+  const sequenceWidth = sequence?.width ?? 1920;
+  const sequenceHeight = sequence?.height ?? 1080;
+  const canvasWidth = Math.max(1, Math.round(sequenceWidth * playbackResolution));
+  const canvasHeight = Math.max(1, Math.round(sequenceHeight * playbackResolution));
   const focusedAtPlayhead = focused
     ? evaluateTimelineItem(focused, playhead)
     : undefined;
@@ -222,12 +235,35 @@ export default function Player() {
     },
     [],
   );
+  const [canvasDisplaySize, setCanvasDisplaySize] = React.useState({
+    width: sequenceWidth,
+    height: sequenceHeight,
+  });
   React.useLayoutEffect(() => {
     const stageElement = stage.current;
     const canvasElement = canvas.current;
     if (!stageElement || !canvasElement) return;
 
     const updateCanvasBounds = () => {
+      const availableWidth = Math.max(1, stageElement.clientWidth);
+      const availableHeight = Math.max(1, stageElement.clientHeight);
+      const fitScale = Math.min(
+        1,
+        availableWidth / sequenceWidth,
+        availableHeight / sequenceHeight,
+      );
+      const displayWidth = Math.max(1, sequenceWidth * fitScale);
+      const displayHeight = Math.max(1, sequenceHeight * fitScale);
+      // Set size imperatively first so getBoundingClientRect matches this frame.
+      // max-width/max-height with both axes set independently used to break
+      // vertical-sequence aspect ratio and shear rotated clips.
+      canvasElement.style.width = `${displayWidth}px`;
+      canvasElement.style.height = `${displayHeight}px`;
+      setCanvasDisplaySize((current) =>
+        current.width === displayWidth && current.height === displayHeight
+          ? current
+          : { width: displayWidth, height: displayHeight },
+      );
       const stageRect = stageElement.getBoundingClientRect();
       const canvasRect = canvasElement.getBoundingClientRect();
       setCanvasBounds({
@@ -241,9 +277,8 @@ export default function Player() {
     updateCanvasBounds();
     const observer = new ResizeObserver(updateCanvasBounds);
     observer.observe(stageElement);
-    observer.observe(canvasElement);
     return () => observer.disconnect();
-  }, []);
+  }, [sequenceHeight, sequenceWidth]);
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
@@ -312,11 +347,6 @@ export default function Player() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [duration, sequence, store, togglePlayback]);
-  const playbackResolution = exporting ? 1 : session.playbackResolution;
-  const sequenceWidth = sequence?.width ?? 1920;
-  const sequenceHeight = sequence?.height ?? 1080;
-  const canvasWidth = Math.max(1, Math.round(sequenceWidth * playbackResolution));
-  const canvasHeight = Math.max(1, Math.round(sequenceHeight * playbackResolution));
   const prepareFrame = React.useCallback(
     async (time: number) => {
       if (!sequence) return;
@@ -709,8 +739,10 @@ export default function Player() {
       sin = Math.sin(angle),
       radius = (12 * sequence.width) / rect.width;
     for (const handle of resizeHandles) {
-      const localX = (handle.x * width * focusedAtPlayhead.transform.scale.x) / 2,
-        localY = (handle.y * height * focusedAtPlayhead.transform.scale.y) / 2,
+      const localX =
+          (handle.x * width * Math.abs(focusedAtPlayhead.transform.scale.x)) / 2,
+        localY =
+          (handle.y * height * Math.abs(focusedAtPlayhead.transform.scale.y)) / 2,
         handleX = px + localX * cos - localY * sin,
         handleY = py + localX * sin + localY * cos;
       if (Math.hypot(x - handleX, y - handleY) <= radius) return handle;
@@ -820,11 +852,75 @@ export default function Player() {
     };
     return true;
   };
+  const canvasPoint = (clientX: number, clientY: number) => {
+    if (!canvas.current || !sequence) return { x: 0, y: 0 };
+    const rect = canvas.current.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) * sequence.width) / rect.width,
+      y: ((clientY - rect.top) * sequence.height) / rect.height,
+    };
+  };
+  const shapePlacementFromDrag = (
+    preset: NonNullable<typeof shapeToolPreset>,
+    origin: { x: number; y: number },
+    end: { x: number; y: number },
+  ) => {
+    const dx = end.x - origin.x;
+    const dy = end.y - origin.y;
+    if (Math.hypot(dx, dy) < 4) {
+      const size = defaultShapeSize(preset);
+      return {
+        position: origin,
+        width: size.width,
+        height: size.height,
+      };
+    }
+    return {
+      position: { x: (origin.x + end.x) / 2, y: (origin.y + end.y) / 2 },
+      width: Math.max(8, Math.abs(dx)),
+      height: Math.max(8, Math.abs(dy)),
+    };
+  };
+  const beginShapePlacement = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (
+      store.getState().session.activeTool !== "shape" ||
+      !shapeToolPreset ||
+      !canvas.current ||
+      !sequence
+    )
+      return false;
+    event.preventDefault();
+    const preset = shapeToolPreset;
+    const origin = canvasPoint(event.clientX, event.clientY);
+    let current = origin;
+    setShapeDraft({ x0: origin.x, y0: origin.y, x1: origin.x, y1: origin.y });
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== event.pointerId) return;
+      current = canvasPoint(moveEvent.clientX, moveEvent.clientY);
+      setShapeDraft({ x0: origin.x, y0: origin.y, x1: current.x, y1: current.y });
+    };
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== event.pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setShapeDraft(null);
+      addShape(preset, shapePlacementFromDrag(preset, origin, current));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    return true;
+  };
   const mouseDown = (
     event: React.MouseEvent<HTMLElement>,
     forcedHandle: ResizeHandle | null,
   ) => {
-    if (store.getState().session.activeTool === "pen") return;
+    if (
+      store.getState().session.activeTool === "pen" ||
+      store.getState().session.activeTool === "shape"
+    )
+      return;
     if (!forcedHandle && !focusItemAt(event.clientX, event.clientY)) return;
     if (!beginGesture(event.clientX, event.clientY, forcedHandle)) return;
     event.preventDefault();
@@ -848,6 +944,11 @@ export default function Player() {
     forcedHandle: ResizeHandle | null,
   ) => {
     if (event.pointerType === "mouse") return;
+    if (
+      store.getState().session.activeTool === "pen" ||
+      store.getState().session.activeTool === "shape"
+    )
+      return;
     if (!forcedHandle && !focusItemAt(event.clientX, event.clientY)) return;
     if (!beginGesture(event.clientX, event.clientY, forcedHandle)) return;
     event.preventDefault();
@@ -1101,8 +1202,10 @@ export default function Player() {
         worldDy = resizeY - g.y,
         localDx = (worldDx * cos + worldDy * sin) * (fromCenter ? 2 : 1),
         localDy = (-worldDx * sin + worldDy * cos) * (fromCenter ? 2 : 1),
-        oldWidth = g.size.width * g.scale.x,
-        oldHeight = g.size.height * g.scale.y,
+        scaleSignX = Math.sign(g.scale.x) || 1,
+        scaleSignY = Math.sign(g.scale.y) || 1,
+        oldWidth = g.size.width * Math.abs(g.scale.x),
+        oldHeight = g.size.height * Math.abs(g.scale.y),
         unconstrainedWidth =
           handle.x === 0
             ? oldWidth
@@ -1132,8 +1235,8 @@ export default function Player() {
           y: g.position.y + (fromCenter ? 0 : centerLocalX * sin + centerLocalY * cos),
         },
         scale: {
-          x: newWidth / g.size.width,
-          y: newHeight / g.size.height,
+          x: (newWidth / g.size.width) * scaleSignX,
+          y: (newHeight / g.size.height) * scaleSignY,
         },
       };
       if (snapCorner) {
@@ -1237,19 +1340,63 @@ export default function Player() {
               ref={canvas}
               width={canvasWidth}
               height={canvasHeight}
-              className={`max-h-full max-w-full touch-none ${session.activeTool === "pen" ? "cursor-crosshair" : ""}`}
-              style={{ width: sequenceWidth, height: sequenceHeight }}
+              className={`touch-none ${
+                session.activeTool === "pen" || session.activeTool === "shape"
+                  ? "cursor-crosshair"
+                  : ""
+              }`}
+              style={{
+                width: canvasDisplaySize.width,
+                height: canvasDisplaySize.height,
+              }}
               onMouseDown={(event) => mouseDown(event, null)}
               onPointerDown={(event) => {
-                if (!beginDrawing(event)) pointerDown(event, null);
+                if (beginShapePlacement(event) || beginDrawing(event)) return;
+                pointerDown(event, null);
               }}
             />
+            {shapeDraft && sequence && canvasBounds && (
+              <div
+                className="pointer-events-none absolute z-20 border border-dashed border-primary bg-primary/10"
+                style={(() => {
+                  const placement = shapeToolPreset
+                    ? shapePlacementFromDrag(
+                        shapeToolPreset,
+                        { x: shapeDraft.x0, y: shapeDraft.y0 },
+                        { x: shapeDraft.x1, y: shapeDraft.y1 },
+                      )
+                    : {
+                        position: {
+                          x: (shapeDraft.x0 + shapeDraft.x1) / 2,
+                          y: (shapeDraft.y0 + shapeDraft.y1) / 2,
+                        },
+                        width: Math.abs(shapeDraft.x1 - shapeDraft.x0),
+                        height: Math.abs(shapeDraft.y1 - shapeDraft.y0),
+                      };
+                  return {
+                    left:
+                      canvasBounds.left +
+                      ((placement.position.x - placement.width / 2) / sequence.width) *
+                        canvasBounds.width,
+                    top:
+                      canvasBounds.top +
+                      ((placement.position.y - placement.height / 2) / sequence.height) *
+                        canvasBounds.height,
+                    width: (placement.width / sequence.width) * canvasBounds.width,
+                    height: (placement.height / sequence.height) * canvasBounds.height,
+                    borderRadius:
+                      shapeToolPreset === "circle" ? "9999px" : undefined,
+                  };
+                })()}
+              />
+            )}
             {focusedAtPlayhead &&
               focusedAtPlayhead.kind !== "transition" &&
               !isAudioOnly(focusedAtPlayhead) &&
               sequence &&
               canvasBounds &&
               session.activeTool !== "pen" &&
+              session.activeTool !== "shape" &&
               activeAt(focusedAtPlayhead, playhead) &&
               (() => {
                 const { width, height } = itemSize(focusedAtPlayhead);
@@ -1264,11 +1411,11 @@ export default function Player() {
                       top:
                         canvasBounds.top + (y / sequence.height) * canvasBounds.height,
                       width:
-                        ((width * focusedAtPlayhead.transform.scale.x) /
+                        ((width * Math.abs(focusedAtPlayhead.transform.scale.x)) /
                           sequence.width) *
                         canvasBounds.width,
                       height:
-                        ((height * focusedAtPlayhead.transform.scale.y) /
+                        ((height * Math.abs(focusedAtPlayhead.transform.scale.y)) /
                           sequence.height) *
                         canvasBounds.height,
                       transform: `translate(-50%, -50%) rotate(${focusedAtPlayhead.transform.rotation}deg)`,

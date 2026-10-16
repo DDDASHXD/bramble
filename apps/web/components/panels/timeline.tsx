@@ -2,9 +2,9 @@
 import React from "react";
 import {
   matchesShortcut,
-  shortcutLabel,
   type ShortcutId,
 } from "@/lib/keyboard-shortcuts";
+import { ShortcutLabel } from "../shortcut-label";
 import {
   PlusIcon,
   ScissorsIcon,
@@ -123,6 +123,7 @@ import AppPane from "../app-pane";
 import { useMediaWorkflow } from "../media-workflow";
 import {
   TRANSITION_DRAG_TYPE,
+  TRANSITIONS_ENABLED,
   autoTransitionCommands,
   createTransitionItem,
   hasDragType,
@@ -131,6 +132,7 @@ import {
   parseTransitionDrag,
   DEFAULT_TRANSITION_SECONDS,
   commandsForRemovingItems,
+  stripAllTransitionCommands,
 } from "@/lib/transitions";
 import { TransitionLines } from "./transition-lines";
 
@@ -594,7 +596,8 @@ export default function Timeline() {
     addAssetToTimeline,
     addTrack,
     addText,
-    addShape,
+    armShapeTool,
+    shapeToolPreset,
     removeSelected,
     splitSelected,
     duplicateSelected,
@@ -885,16 +888,45 @@ export default function Timeline() {
     window.addEventListener("pointercancel", stop, { once: true });
   };
   const refreshAutoTransitions = React.useCallback(() => {
-    if (!autoTransition) return;
     const current = store.getState();
     const active = current.project?.sequences.find(
       (candidate) => candidate.id === current.session.activeSequenceId,
     );
     if (!active) return;
+    if (!TRANSITIONS_ENABLED) {
+      const commands = stripAllTransitionCommands(active);
+      for (const command of commands)
+        store.dispatch(command, { transient: true, label: "Remove transitions" });
+      if (commands.length) {
+        const removed = new Set(
+          commands
+            .filter((command) => command.type === "item/remove")
+            .map((command) => command.itemId),
+        );
+        if (removed.size) {
+          const selectedItemIds = current.session.selectedItemIds.filter(
+            (id) => !removed.has(id),
+          );
+          store.updateSession({
+            selectedItemIds,
+            focusedItemId:
+              current.session.focusedItemId &&
+              removed.has(current.session.focusedItemId)
+                ? (selectedItemIds[0] ?? null)
+                : current.session.focusedItemId,
+          });
+        }
+      }
+      return;
+    }
+    if (!autoTransition) return;
     const commands = autoTransitionCommands(active);
     if (commands.length)
       store.transaction(commands, { label: "Update automatic transitions" });
   }, [autoTransition, store]);
+  React.useEffect(() => {
+    if (!TRANSITIONS_ENABLED) refreshAutoTransitions();
+  }, [sequence?.id, refreshAutoTransitions]);
   const trackSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -1023,7 +1055,7 @@ export default function Timeline() {
     start: number,
     definitionId: ReturnType<typeof parseTransitionDrag>,
   ) => {
-    if (!sequence || !definitionId) return;
+    if (!TRANSITIONS_ENABLED || !sequence || !definitionId) return;
     const item = createTransitionItem(
       definitionId,
       start,
@@ -1153,19 +1185,25 @@ export default function Timeline() {
       }
       if (matchesShortcut(e, "edit.clearSelection")) {
         setSelectedKeyframes([]);
-        store.updateSession({ selectedItemIds: [], focusedItemId: null });
+        store.updateSession({
+          selectedItemIds: [],
+          focusedItemId: null,
+          ...(store.getState().session.activeTool === "shape"
+            ? { activeTool: "select" as const }
+            : {}),
+        });
       }
       if (matchesShortcut(e, "tool.pointer"))
         store.updateSession({ activeTool: "select" });
       if (matchesShortcut(e, "tool.text")) addText();
-      if (matchesShortcut(e, "tool.square")) addShape("square");
-      if (matchesShortcut(e, "tool.circle")) addShape("circle");
+      if (matchesShortcut(e, "tool.square")) armShapeTool("square");
+      if (matchesShortcut(e, "tool.circle")) armShapeTool("circle");
       if (matchesShortcut(e, "tool.draw")) store.updateSession({ activeTool: "pen" });
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [
-    addShape,
+    armShapeTool,
     addText,
     deleteSelectedKeyframes,
     removeSelected,
@@ -1528,7 +1566,6 @@ export default function Timeline() {
       .find((t) => t.id === trackId)
       ?.items.find((i) => i.id === itemId);
     if (!item) return;
-    const stretch = e.shiftKey;
     const startX = e.clientX,
       start = timeToSeconds(item.range.start),
       length = timeToSeconds(item.range.duration);
@@ -1544,6 +1581,15 @@ export default function Timeline() {
             (candidate) => candidate.id === item.assetId && candidate.kind === "media",
           )
       : undefined;
+    // Stills and generated items have no real media window to trim against, so edge
+    // drags freely retime duration. Video/audio/GIF stay source-bounded unless Shift.
+    const freeStretch =
+      item.kind === "text" ||
+      item.kind === "shape" ||
+      item.kind === "drawing" ||
+      (asset?.kind === "media" &&
+        (asset.mediaKind === "image" || asset.mediaKind === "svg"));
+    const stretch = e.shiftKey || freeStretch;
     const assetDuration =
       asset?.kind === "media"
         ? timeToSeconds(
@@ -1647,7 +1693,7 @@ export default function Timeline() {
         <span>{label}</span>
         {shortcut && (
           <kbd className="font-mono text-[10px] opacity-70">
-            {shortcutLabel(shortcut)}
+            <ShortcutLabel id={shortcut} />
           </kbd>
         )}
       </TooltipContent>
@@ -1687,7 +1733,9 @@ export default function Timeline() {
               "Add shape",
               <Button
                 size="icon-sm"
-                variant={shapeMenu ? "secondary" : "ghost"}
+                variant={
+                  shapeMenu || session.activeTool === "shape" ? "secondary" : "ghost"
+                }
                 aria-label="Add shape"
                 onClick={() => setShapeMenu((current) => !current)}
               >
@@ -1711,10 +1759,14 @@ export default function Timeline() {
                       label,
                       <Button
                         size="icon-sm"
-                        variant="ghost"
+                        variant={
+                          session.activeTool === "shape" && shapeToolPreset === preset
+                            ? "secondary"
+                            : "ghost"
+                        }
                         aria-label={label}
                         onClick={() => {
-                          addShape(preset);
+                          armShapeTool(preset);
                           setShapeMenu(false);
                         }}
                       >
@@ -2225,6 +2277,7 @@ export default function Timeline() {
                             e.preventDefault();
                             const bounds = e.currentTarget.getBoundingClientRect();
                             if (
+                              TRANSITIONS_ENABLED &&
                               hasDragType(
                                 e.dataTransfer.types,
                                 TRANSITION_DRAG_TYPE,
@@ -2313,6 +2366,8 @@ export default function Timeline() {
                           }}
                         >
                           {track.items.map((item) => {
+                            if (!TRANSITIONS_ENABLED && item.kind === "transition")
+                              return null;
                             const draggedItem = drag?.items.find(
                               (candidate) => candidate.itemId === item.id,
                             );

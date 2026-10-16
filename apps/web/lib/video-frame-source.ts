@@ -414,43 +414,57 @@ export class VideoFrameSource {
     return this.cacheSample(sample, resolution, key);
   }
 
+  private async orientedBitmap(sample: VideoSample, resolution: number) {
+    const width = Math.max(1, Math.round(this.width * resolution));
+    const height = Math.max(1, Math.round(this.height * resolution));
+    // VideoFrame / createImageBitmap ignore container rotation metadata. Bake the
+    // display orientation into pixels so portrait phone footage is upright and
+    // displayWidth/displayHeight match the bitmap aspect.
+    if (sample.rotation !== 0) {
+      const canvas = new OffscreenCanvas(width, height);
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Could not create a canvas for oriented video frames.");
+      sample.draw(context, 0, 0, width, height);
+      return createImageBitmap(canvas);
+    }
+    const frame = sample.toVideoFrame();
+    try {
+      if (resolution === 1) return await createImageBitmap(frame);
+      return await createImageBitmap(frame, {
+        resizeWidth: width,
+        resizeHeight: height,
+        resizeQuality: resolution <= 0.25 ? "pixelated" : "low",
+      });
+    } finally {
+      frame.close();
+    }
+  }
+
   private async cacheSample(sample: VideoSample, resolution: number, key: string) {
     try {
-      const frame = sample.toVideoFrame();
-      try {
-        const bitmap =
-          resolution === 1
-            ? await createImageBitmap(frame)
-            : await createImageBitmap(frame, {
-                resizeWidth: Math.max(1, Math.round(this.width * resolution)),
-                resizeHeight: Math.max(1, Math.round(this.height * resolution)),
-                resizeQuality: resolution <= 0.25 ? "pixelated" : "low",
-              });
-        this.cache.set(key, bitmap);
-        this.touch(key);
-        if (key === this.requestedKey)
-          this.adopt(key, Number.parseInt(key, 10), bitmap);
-        while (this.cache.size > CACHE_SIZE) {
-          let evicted = false;
-          for (const oldest of this.cache.keys()) {
-            if (
-              oldest === this.requestedKey ||
-              oldest === this.currentKey ||
-              this.recentKeys.includes(oldest)
-            )
-              continue;
-            const bitmapToClose = this.cache.get(oldest);
-            this.cache.delete(oldest);
-            if (bitmapToClose !== this.current) bitmapToClose?.close();
-            evicted = true;
-            break;
-          }
-          if (!evicted) break;
+      const bitmap = await this.orientedBitmap(sample, resolution);
+      this.cache.set(key, bitmap);
+      this.touch(key);
+      if (key === this.requestedKey)
+        this.adopt(key, Number.parseInt(key, 10), bitmap);
+      while (this.cache.size > CACHE_SIZE) {
+        let evicted = false;
+        for (const oldest of this.cache.keys()) {
+          if (
+            oldest === this.requestedKey ||
+            oldest === this.currentKey ||
+            this.recentKeys.includes(oldest)
+          )
+            continue;
+          const bitmapToClose = this.cache.get(oldest);
+          this.cache.delete(oldest);
+          if (bitmapToClose !== this.current) bitmapToClose?.close();
+          evicted = true;
+          break;
         }
-        return bitmap;
-      } finally {
-        frame.close();
+        if (!evicted) break;
       }
+      return bitmap;
     } finally {
       sample.close();
     }

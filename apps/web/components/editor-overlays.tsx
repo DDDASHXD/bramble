@@ -8,8 +8,8 @@ import { defaultProjectDraft, type ProjectDraft } from "./project-utils";
 import {
   keyboardShortcuts,
   shortcutCategories,
-  shortcutLabel,
 } from "@/lib/keyboard-shortcuts";
+import { ShortcutLabel } from "./shortcut-label";
 import {
   Select,
   SelectContent,
@@ -396,7 +396,7 @@ const ShortcutCategoryList = ({
           >
             <span className="text-muted-foreground">{shortcut.label}</span>
             <kbd className="shrink-0 rounded border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-foreground shadow-sm">
-              {shortcutLabel(shortcut.id)}
+              <ShortcutLabel id={shortcut.id} />
             </kbd>
           </div>
         ))}
@@ -404,20 +404,21 @@ const ShortcutCategoryList = ({
   </section>
 );
 
-const shortcutGridCategories: readonly (typeof shortcutCategories)[number][] = [
-  "File",
-  "Tools",
-  "Edit",
-  "Playback",
-  "View",
-  "Sequence",
-];
+const shortcutColumns: readonly (readonly (typeof shortcutCategories)[number][])[] =
+  [
+    ["File", "Edit", "View"],
+    ["Tools", "Playback", "Sequence"],
+  ];
 
 export const KeyboardShortcutsOverlay = ({ onClose }: { onClose(): void }) => (
   <Shell title="Keyboard shortcuts" onClose={onClose} wide>
-    <div className="grid grid-cols-2 items-start gap-x-8 gap-y-6 p-5">
-      {shortcutGridCategories.map((category) => (
-        <ShortcutCategoryList key={category} category={category} />
+    <div className="grid grid-cols-2 items-start gap-x-8 p-5">
+      {shortcutColumns.map((column) => (
+        <div key={column.join("-")} className="flex flex-col gap-6">
+          {column.map((category) => (
+            <ShortcutCategoryList key={category} category={category} />
+          ))}
+        </div>
       ))}
     </div>
   </Shell>

@@ -17,6 +17,17 @@ export const TRANSITION_DRAG_TYPE = "application/x-skx-transition";
 export const DEFAULT_TRANSITION_SECONDS = 1;
 export const MIN_TRANSITION_SECONDS = 0.08;
 
+/** Clip transitions are fully disabled until the feature is rebuilt. */
+export const TRANSITIONS_ENABLED = false;
+
+const NEUTRAL_PROGRESS = { incoming: 1, outgoing: 1 } as const;
+const NEUTRAL_DRAW_STATE = {
+  opacity: 1,
+  translateX: 0,
+  translateY: 0,
+  scale: 1,
+} as const;
+
 export const TRANSITIONS = [
   {
     id: "cross-dissolve",
@@ -89,6 +100,7 @@ export const hasDragType = (types: readonly string[], type: string) =>
   Array.from(types).some((entry) => entry.toLowerCase() === type.toLowerCase());
 
 export const parseTransitionDrag = (dataTransfer: DataTransfer) => {
+  if (!TRANSITIONS_ENABLED) return undefined;
   const typed = dataTransfer.getData(TRANSITION_DRAG_TYPE);
   if (isTransitionId(typed)) return typed;
   const plain = dataTransfer.getData("text/plain");
@@ -183,6 +195,34 @@ export const createTransitionItem = (
   transitionOut: transitionFor(definitionId, duration, automatic),
 });
 
+export const stripAllTransitionCommands = (
+  sequence: Sequence,
+): ProjectCommand[] => {
+  const commands: ProjectCommand[] = [];
+  for (const track of sequence.tracks) {
+    for (const item of track.items) {
+      if (item.kind === "transition") {
+        commands.push({
+          type: "item/remove",
+          sequenceId: sequence.id,
+          trackId: track.id,
+          itemId: item.id,
+        });
+        continue;
+      }
+      if (item.transitionIn || item.transitionOut)
+        commands.push({
+          type: "item/update",
+          sequenceId: sequence.id,
+          trackId: track.id,
+          itemId: item.id,
+          patch: { transitionIn: undefined, transitionOut: undefined },
+        });
+    }
+  }
+  return commands;
+};
+
 export const transitionPairCommands = (
   sequence: Sequence,
   trackId: TrackId,
@@ -191,6 +231,7 @@ export const transitionPairCommands = (
   definitionId: TransitionDefinitionId,
   automatic = false,
 ): ProjectCommand[] => {
+  if (!TRANSITIONS_ENABLED) return [];
   const duration = overlapSeconds(first, second);
   if (duration <= 0) return [];
   return [
@@ -217,6 +258,7 @@ export const applyTransitionCommands = (
   definitionId: TransitionDefinitionId,
   automatic = false,
 ): { commands: ProjectCommand[]; error?: string } => {
+  if (!TRANSITIONS_ENABLED) return { commands: [] };
   const earlier =
     timeToSeconds(first.range.start) <= timeToSeconds(second.range.start)
       ? first
@@ -293,6 +335,7 @@ export const commandsForRemovingItems = (
 };
 
 export const autoTransitionCommands = (sequence: Sequence): ProjectCommand[] => {
+  if (!TRANSITIONS_ENABLED) return stripAllTransitionCommands(sequence);
   const commands: ProjectCommand[] = [];
   for (const track of sequence.tracks) {
     for (const item of track.items) {
@@ -392,6 +435,7 @@ export const overlayTransitionFor = (
   item: TimelineItem,
   time: number,
 ): TimelineItem | undefined => {
+  if (!TRANSITIONS_ENABLED) return undefined;
   if (item.kind === "transition") return undefined;
   let found: TimelineItem | undefined;
   for (const candidate of track.items) {
@@ -410,6 +454,7 @@ export const overlayTransitionFor = (
 };
 
 export const clipTransitionFades = (track: Track, item: TimelineItem) => {
+  if (!TRANSITIONS_ENABLED) return { fadeIn: 0, fadeOut: 0 };
   let fadeIn = timeToSeconds(item.transitionIn?.duration ?? secondsToTime(0));
   let fadeOut = timeToSeconds(item.transitionOut?.duration ?? secondsToTime(0));
   for (const transition of track.items) {
@@ -429,6 +474,7 @@ export const transitionProgress = (
   time: number,
   track?: Track,
 ) => {
+  if (!TRANSITIONS_ENABLED) return { ...NEUTRAL_PROGRESS };
   const overlay = track ? overlayTransitionFor(track, item, time) : undefined;
   if (overlay && track) {
     const start = timeToSeconds(overlay.range.start);
@@ -599,6 +645,7 @@ export const transitionDrawState = (
   width: number,
   track?: Track,
 ): TransitionDrawState => {
+  if (!TRANSITIONS_ENABLED) return { ...NEUTRAL_DRAW_STATE };
   const overlay = track ? overlayTransitionFor(track, item, time) : undefined;
   const progress = transitionProgress(item, time, track);
   const incoming = progress.incoming;
