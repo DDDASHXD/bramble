@@ -40,6 +40,7 @@ import { ShortcutLabel } from "./shortcut-label";
 import {
   filesFromDataTransfer,
   isEditableEventTarget,
+  mediaPasteFocusForAction,
 } from "@/lib/clipboard-media";
 import { useTheme } from "next-themes";
 import { APP_THEMES } from "./theme-provider";
@@ -131,6 +132,7 @@ export default function AppMenu({
   const showRulers = useEditorSelector((snapshot) => snapshot.session.showRulers);
   const timelineZoom = useEditorSelector((snapshot) => snapshot.session.timelineZoom);
   const loopPlayback = useEditorSelector((snapshot) => snapshot.session.loopPlayback);
+  const playing = useEditorSelector((snapshot) => snapshot.session.playing);
   const {
     importFiles,
     addTrack,
@@ -149,6 +151,8 @@ export default function AppMenu({
     openRecentProject,
     assets,
     separateAudio,
+    handleBrowserEditShortcut,
+    browserClipboard,
   } = useMediaWorkflow();
   const mediaInput = React.useRef<HTMLInputElement>(null);
   const projectInput = React.useRef<HTMLInputElement>(null);
@@ -162,6 +166,47 @@ export default function AppMenu({
         track.items.filter((item) => selectedItemIds.includes(item.id)),
       ) ?? [],
     [sequence, selectedItemIds],
+  );
+  const sequenceDuration = React.useMemo(
+    () =>
+      Math.max(
+        0,
+        ...(sequence?.tracks.flatMap((track) =>
+          track.items.map(
+            (item) =>
+              timeToSeconds(item.range.start) + timeToSeconds(item.range.duration),
+          ),
+        ) ?? [0]),
+      ),
+    [sequence],
+  );
+  const sequenceFps = sequence
+    ? sequence.frameRate.numerator / sequence.frameRate.denominator
+    : 25;
+  const togglePlayback = React.useCallback(() => {
+    const current = store.getState().session;
+    if (!current.playing && timeToSeconds(current.playhead) >= sequenceDuration) {
+      store.updateSession({ playhead: secondsToTime(0), playing: true });
+      return;
+    }
+    store.updateSession({ playing: !current.playing });
+  }, [sequenceDuration, store]);
+  const seekPlayheadBy = React.useCallback(
+    (deltaSeconds: number) => {
+      store.updateSession({
+        playing: false,
+        playhead: secondsToTime(
+          Math.max(
+            0,
+            Math.min(
+              sequenceDuration,
+              timeToSeconds(store.getState().session.playhead) + deltaSeconds,
+            ),
+          ),
+        ),
+      });
+    },
+    [sequenceDuration, store],
   );
   const canSeparateAudio = (() => {
     const item = selected[0];
@@ -210,8 +255,9 @@ export default function AppMenu({
     }
   };
   const copy = React.useCallback(() => {
+    if (handleBrowserEditShortcut("copy")) return;
     setClipboard(selected.map((item) => structuredClone(item)));
-  }, [selected]);
+  }, [handleBrowserEditShortcut, selected]);
   const pasteClips = React.useCallback(() => {
     const current = store.getState();
     const active = current.project?.sequences.find(
@@ -236,14 +282,34 @@ export default function AppMenu({
     store.transaction(commands, { label: "Paste clips" });
   }, [clipboard, store]);
   const paste = React.useCallback(async () => {
+    const browserPaste = handleBrowserEditShortcut("paste");
+    if (browserPaste === true) return;
+    if (browserPaste instanceof Promise && (await browserPaste)) return;
     const media = await readClipboardMedia();
     if (media.length && (await pasteClipboardMedia(media))) return;
     pasteClips();
-  }, [pasteClips, pasteClipboardMedia, readClipboardMedia]);
+  }, [
+    handleBrowserEditShortcut,
+    pasteClips,
+    pasteClipboardMedia,
+    readClipboardMedia,
+  ]);
   const cut = React.useCallback(() => {
-    copy();
+    if (handleBrowserEditShortcut("cut")) return;
+    setClipboard(selected.map((item) => structuredClone(item)));
     removeSelected();
-  }, [copy, removeSelected]);
+  }, [handleBrowserEditShortcut, removeSelected, selected]);
+  const duplicate = React.useCallback(() => {
+    const browserDuplicate = handleBrowserEditShortcut("duplicate");
+    if (browserDuplicate === true) return;
+    if (browserDuplicate instanceof Promise) {
+      void browserDuplicate.then((handled) => {
+        if (!handled) duplicateSelected();
+      });
+      return;
+    }
+    duplicateSelected();
+  }, [duplicateSelected, handleBrowserEditShortcut]);
   const selectAll = React.useCallback(() => {
     if (!sequence) return;
     const ids = sequence.tracks.flatMap((track) => track.items.map((item) => item.id));
@@ -392,7 +458,7 @@ export default function AppMenu({
       } else if (matchesShortcut(event, "edit.copy")) {
         run(copy);
       } else if (matchesShortcut(event, "edit.duplicate")) {
-        run(() => duplicateSelected());
+        run(duplicate);
       } else if (matchesShortcut(event, "edit.selectAll")) {
         run(selectAll);
       } else if (matchesShortcut(event, "clip.split")) {
@@ -467,6 +533,20 @@ export default function AppMenu({
         });
         return;
       }
+      const browserPaste = handleBrowserEditShortcut("paste");
+      if (browserPaste === true) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (browserPaste instanceof Promise) {
+        event.preventDefault();
+        event.stopPropagation();
+        void browserPaste.then((handled) => {
+          if (!handled) pasteClips();
+        });
+        return;
+      }
       if (!clipboard.length) return;
       event.preventDefault();
       event.stopPropagation();
@@ -484,9 +564,11 @@ export default function AppMenu({
     clipboard.length,
     copy,
     cut,
-    duplicateSelected,
+    duplicate,
     flipSelected,
+    handleBrowserEditShortcut,
     openOverlay,
+    paste,
     pasteClips,
     pasteClipboardMedia,
     saveProject,
@@ -600,16 +682,32 @@ export default function AppMenu({
             </MenubarGroup>
             <MenubarSeparator />
             <MenubarGroup>
-              <MenubarItem disabled={!selected.length} onClick={cut}>
+              <MenubarItem
+                disabled={!selected.length && mediaPasteFocusForAction().pane !== "browser"}
+                onClick={cut}
+              >
                 Cut<MenubarShortcut><ShortcutLabel id="edit.cut" /></MenubarShortcut>
               </MenubarItem>
-              <MenubarItem disabled={!selected.length} onClick={copy}>
+              <MenubarItem
+                disabled={!selected.length && mediaPasteFocusForAction().pane !== "browser"}
+                onClick={copy}
+              >
                 Copy<MenubarShortcut><ShortcutLabel id="edit.copy" /></MenubarShortcut>
               </MenubarItem>
-              <MenubarItem onClick={() => void paste()}>
+              <MenubarItem
+                disabled={
+                  !clipboard.length &&
+                  !browserClipboard &&
+                  mediaPasteFocusForAction().pane !== "browser"
+                }
+                onClick={() => void paste()}
+              >
                 Paste<MenubarShortcut><ShortcutLabel id="edit.paste" /></MenubarShortcut>
               </MenubarItem>
-              <MenubarItem disabled={!selected.length} onClick={() => duplicateSelected()}>
+              <MenubarItem
+                disabled={!selected.length && mediaPasteFocusForAction().pane !== "browser"}
+                onClick={duplicate}
+              >
                 Duplicate
                 <MenubarShortcut><ShortcutLabel id="edit.duplicate" /></MenubarShortcut>
               </MenubarItem>
@@ -794,7 +892,75 @@ export default function AppMenu({
         </MenubarMenu>
         <MenubarMenu>
           <MenubarTrigger>Playback</MenubarTrigger>
-          <MenubarContent className="w-52">
+          <MenubarContent className="w-64">
+            <MenubarGroup>
+              <MenubarItem onClick={togglePlayback}>
+                {playing ? "Pause" : "Play"}
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.toggle" />
+                </MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem
+                onClick={() =>
+                  store.updateSession({
+                    playing: false,
+                    playhead: secondsToTime(0),
+                  })
+                }
+              >
+                Go to Start
+              </MenubarItem>
+              <MenubarItem
+                onClick={() =>
+                  store.updateSession({
+                    playing: false,
+                    playhead: secondsToTime(sequenceDuration),
+                  })
+                }
+              >
+                Go to End
+              </MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
+            <MenubarGroup>
+              <MenubarItem onClick={() => seekPlayheadBy(-1 / sequenceFps)}>
+                Previous Frame
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.previousFrame" />
+                </MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onClick={() => seekPlayheadBy(1 / sequenceFps)}>
+                Next Frame
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.nextFrame" />
+                </MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onClick={() => seekPlayheadBy(-10)}>
+                Seek Backward 10s
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.seekBack" />
+                </MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onClick={() => seekPlayheadBy(10)}>
+                Seek Forward 10s
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.seekForward" />
+                </MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onClick={() => seekPlayheadBy(-5)}>
+                Seek Backward 5s
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.seekBackFine" />
+                </MenubarShortcut>
+              </MenubarItem>
+              <MenubarItem onClick={() => seekPlayheadBy(5)}>
+                Seek Forward 5s
+                <MenubarShortcut>
+                  <ShortcutLabel id="playback.seekForwardFine" />
+                </MenubarShortcut>
+              </MenubarItem>
+            </MenubarGroup>
+            <MenubarSeparator />
             <MenubarCheckboxItem
               checked={loopPlayback}
               onCheckedChange={(checked) =>
@@ -802,7 +968,9 @@ export default function AppMenu({
               }
             >
               Loop Playback
-              <MenubarShortcut><ShortcutLabel id="playback.loop" /></MenubarShortcut>
+              <MenubarShortcut>
+                <ShortcutLabel id="playback.loop" />
+              </MenubarShortcut>
             </MenubarCheckboxItem>
           </MenubarContent>
         </MenubarMenu>

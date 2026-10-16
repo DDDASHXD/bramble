@@ -57,7 +57,22 @@ export interface MediaAsset {
   status: "pending" | "ready" | "missing" | "failed";
   error?: string;
 }
-export type AssetNode = AssetFolder | MediaAsset;
+/**
+ * Shared text/shape/drawing definition shown in the media browser.
+ * Timeline instances reference this via `assetId`; content edits update every instance.
+ */
+export interface GraphicAsset {
+  id: AssetId;
+  kind: "graphic";
+  parentId: AssetId | null;
+  name: string;
+  order: number;
+  graphicKind: "text" | "shape" | "drawing";
+  text?: TextContent;
+  shape?: ShapeGeometry;
+  drawing?: PenPath;
+}
+export type AssetNode = AssetFolder | MediaAsset | GraphicAsset;
 export interface Transform2D {
   position: { x: number; y: number };
   scale: { x: number; y: number };

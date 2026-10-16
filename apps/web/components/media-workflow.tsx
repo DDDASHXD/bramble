@@ -12,9 +12,15 @@ import {
   validateProject,
   type AssetId,
   type AssetFolder,
+  type AssetNode,
+  type GraphicAsset,
   type MediaAsset,
   type EditorProject,
+  type PenPath,
   type Sequence,
+  type SequenceId,
+  type ShapeGeometry,
+  type TextContent,
   type TrackId,
   type TimelineItem,
   type ProjectCommand,
@@ -88,6 +94,20 @@ type Workflow = {
   createFolder(name: string, parentId?: AssetId | null): AssetId | null;
   moveAsset(assetId: AssetId, parentId: AssetId | null): void;
   moveAssets(assetIds: AssetId[], parentId: AssetId | null): void;
+  browserClipboard: { mode: "copy" | "cut"; assetIds: AssetId[] } | null;
+  registerBrowserSelection(handlers: {
+    getSelection: () => AssetId[];
+    getPasteParent: () => AssetId | null;
+    setSelection: (ids: AssetId[]) => void;
+  } | null): void;
+  copyBrowserAssets(assetIds?: AssetId[]): boolean;
+  cutBrowserAssets(assetIds?: AssetId[]): boolean;
+  pasteBrowserAssets(parentId?: AssetId | null): Promise<boolean>;
+  duplicateBrowserAssets(assetIds?: AssetId[]): Promise<boolean>;
+  /** When the media browser is focused, handle Edit cut/copy/paste/duplicate. */
+  handleBrowserEditShortcut(
+    action: "cut" | "copy" | "paste" | "duplicate",
+  ): boolean | Promise<boolean>;
   registerCanvas(canvas: HTMLCanvasElement | null): void;
   registerFrameRenderer(renderer: ((time: number) => Promise<void>) | null): void;
   importFiles(
@@ -111,16 +131,39 @@ type Workflow = {
     width?: number;
     height?: number;
     sizing?: "auto" | "fixed";
+    trackId?: TrackId;
+    start?: number;
   }): void;
   shapeToolPreset: ShapePreset | null;
   armShapeTool(preset: ShapePreset): void;
   addShape(
     preset: ShapePreset,
     placement?: {
-      position: { x: number; y: number };
-      width: number;
-      height: number;
+      position?: { x: number; y: number };
+      width?: number;
+      height?: number;
+      trackId?: TrackId;
+      start?: number;
     },
+  ): void;
+  addDrawing(placement?: {
+    trackId?: TrackId;
+    start?: number;
+    position?: { x: number; y: number };
+    drawing?: PenPath;
+    name?: string;
+  }): { itemId: ItemId; trackId: TrackId; assetId: AssetId } | undefined;
+  /**
+   * Patch a timeline item. Content fields on linked graphics
+   * (`text` / `shape` / `drawing` / shared `name`) update the browser component
+   * and every timeline instance that references it.
+   */
+  patchItem(
+    sequenceId: SequenceId,
+    trackId: TrackId,
+    itemId: ItemId,
+    patch: Partial<Omit<TimelineItem, "id">>,
+    options?: { mergeKey?: string; label?: string },
   ): void;
   addTrack(order?: number): TrackId | undefined;
   removeSelected(): void;
@@ -476,7 +519,31 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   const renameAsset = React.useCallback(
     (assetId: AssetId, name: string) => {
       const nextName = name.trim();
-      if (nextName) store.dispatch({ type: "asset/rename", assetId, name: nextName });
+      if (!nextName) return;
+      const project = store.getState().project;
+      if (!project) return;
+      const asset = project.assets.find((candidate) => candidate.id === assetId);
+      const commands: ProjectCommand[] = [
+        { type: "asset/rename", assetId, name: nextName },
+      ];
+      if (asset?.kind === "graphic") {
+        for (const sequence of project.sequences) {
+          for (const track of sequence.tracks) {
+            for (const item of track.items) {
+              if (item.assetId !== assetId) continue;
+              commands.push({
+                type: "item/update",
+                sequenceId: sequence.id,
+                trackId: track.id,
+                itemId: item.id,
+                patch: { name: nextName },
+              });
+            }
+          }
+        }
+      }
+      const result = store.transaction(commands, { label: "Rename asset" });
+      if (!result.ok) window.alert(result.error.message);
     },
     [store],
   );
@@ -616,6 +683,261 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     (assetId: AssetId, parentId: AssetId | null) =>
       moveAssets([assetId], parentId),
     [moveAssets],
+  );
+
+  const [browserClipboard, setBrowserClipboard] = React.useState<{
+    mode: "copy" | "cut";
+    assetIds: AssetId[];
+  } | null>(null);
+  const browserSelectionRef = React.useRef<{
+    getSelection: () => AssetId[];
+    getPasteParent: () => AssetId | null;
+    setSelection: (ids: AssetId[]) => void;
+  } | null>(null);
+
+  const registerBrowserSelection = React.useCallback(
+    (
+      handlers: {
+        getSelection: () => AssetId[];
+        getPasteParent: () => AssetId | null;
+        setSelection: (ids: AssetId[]) => void;
+      } | null,
+    ) => {
+      browserSelectionRef.current = handlers;
+    },
+    [],
+  );
+
+  const browserSelectionRoots = React.useCallback(
+    (assetIds: AssetId[]) => {
+      const assets = store.getState().project?.assets ?? [];
+      const selected = new Set(
+        assetIds.filter((id, index) => assetIds.indexOf(id) === index),
+      );
+      const isUnderSelectedAncestor = (id: AssetId) => {
+        let parent = assets.find((asset) => asset.id === id)?.parentId ?? null;
+        while (parent) {
+          if (selected.has(parent)) return true;
+          parent =
+            assets.find((asset) => asset.id === parent)?.parentId ?? null;
+        }
+        return false;
+      };
+      return [...selected].filter((id) => !isUnderSelectedAncestor(id));
+    },
+    [store],
+  );
+
+  const collectBrowserSubtree = React.useCallback(
+    (rootId: AssetId): AssetNode[] => {
+      const assets = store.getState().project?.assets ?? [];
+      const nodes: AssetNode[] = [];
+      const walk = (id: AssetId) => {
+        const node = assets.find((asset) => asset.id === id);
+        if (!node) return;
+        nodes.push(node);
+        if (node.kind !== "folder") return;
+        for (const child of assets) {
+          if (child.parentId === id) walk(child.id);
+        }
+      };
+      walk(rootId);
+      return nodes;
+    },
+    [store],
+  );
+
+  const cloneBrowserAssetsInto = React.useCallback(
+    async (rootIds: AssetId[], parentId: AssetId | null, label: string) => {
+      const project = store.getState().project;
+      if (!project || !rootIds.length) return [] as AssetId[];
+      if (parentId !== null) {
+        const parent = project.assets.find((asset) => asset.id === parentId);
+        if (!parent || parent.kind !== "folder") return [];
+      }
+      const roots = browserSelectionRoots(rootIds);
+      const commands: ProjectCommand[] = [];
+      const runtimeAdditions = new Map<string, RuntimeAsset>();
+      const newRootIds: AssetId[] = [];
+      let nextOrder =
+        project.assets
+          .filter((asset) => asset.parentId === parentId)
+          .reduce((max, asset) => Math.max(max, asset.order), -1) + 1;
+
+      for (const rootId of roots) {
+        const subtree = collectBrowserSubtree(rootId);
+        if (!subtree.length) continue;
+        const idMap = new Map<AssetId, AssetId>();
+        for (const node of subtree) idMap.set(node.id, createId("AssetId"));
+        for (const node of subtree) {
+          const newId = idMap.get(node.id)!;
+          const isRoot = node.id === rootId;
+          if (isRoot) newRootIds.push(newId);
+          const nextParent = isRoot
+            ? parentId
+            : node.parentId
+              ? (idMap.get(node.parentId) ?? null)
+              : null;
+          const nextName = isRoot ? `${node.name} copy` : node.name;
+          const order = isRoot ? nextOrder++ : node.order;
+          if (node.kind === "folder") {
+            commands.push({
+              type: "asset/add",
+              asset: {
+                id: newId,
+                kind: "folder",
+                parentId: nextParent,
+                name: nextName,
+                order,
+              },
+            });
+            continue;
+          }
+          if (node.kind === "graphic") {
+            commands.push({
+              type: "asset/add",
+              asset: {
+                ...structuredClone(node),
+                id: newId,
+                parentId: nextParent,
+                name: nextName,
+                order,
+              },
+            });
+            continue;
+          }
+          const file =
+            assetsRef.current.get(node.id)?.file ??
+            (await readMediaFile(node.id).catch(() => undefined));
+          if (!file) continue;
+          await storeMediaFile(newId, file).catch(() => undefined);
+          const runtime = assetsRef.current.get(node.id);
+          const url = URL.createObjectURL(file);
+          runtimeAdditions.set(newId, {
+            file,
+            url,
+            duration: runtime?.duration ?? 0,
+            width: runtime?.width ?? 0,
+            height: runtime?.height ?? 0,
+            thumbnail: runtime?.thumbnail,
+            waveform: runtime?.waveform,
+            frameSource: undefined,
+          });
+          commands.push({
+            type: "asset/add",
+            asset: {
+              ...node,
+              id: newId,
+              parentId: nextParent,
+              name: nextName,
+              order,
+              source: {
+                ...node.source,
+                id: createId("StorageId"),
+              },
+            },
+          });
+        }
+      }
+
+      if (!commands.length) return [];
+      const result = store.transaction(commands, { label });
+      if (!result.ok) {
+        window.alert(result.error.message);
+        return [];
+      }
+      if (runtimeAdditions.size) {
+        setAssets((current) => new Map([...current, ...runtimeAdditions]));
+      }
+      return newRootIds;
+    },
+    [browserSelectionRoots, collectBrowserSubtree, store],
+  );
+
+  const copyBrowserAssets = React.useCallback(
+    (assetIds?: AssetId[]) => {
+      const ids =
+        assetIds ?? browserSelectionRef.current?.getSelection() ?? [];
+      const roots = browserSelectionRoots(ids);
+      if (!roots.length) return false;
+      setBrowserClipboard({ mode: "copy", assetIds: roots });
+      return true;
+    },
+    [browserSelectionRoots],
+  );
+
+  const cutBrowserAssets = React.useCallback(
+    (assetIds?: AssetId[]) => {
+      const ids =
+        assetIds ?? browserSelectionRef.current?.getSelection() ?? [];
+      const roots = browserSelectionRoots(ids);
+      if (!roots.length) return false;
+      setBrowserClipboard({ mode: "cut", assetIds: roots });
+      return true;
+    },
+    [browserSelectionRoots],
+  );
+
+  const pasteBrowserAssets = React.useCallback(
+    async (parentId?: AssetId | null) => {
+      if (!browserClipboard?.assetIds.length) return false;
+      const targetParent =
+        parentId !== undefined
+          ? parentId
+          : (browserSelectionRef.current?.getPasteParent() ?? null);
+      if (browserClipboard.mode === "cut") {
+        moveAssets(browserClipboard.assetIds, targetParent);
+        browserSelectionRef.current?.setSelection(browserClipboard.assetIds);
+        setBrowserClipboard(null);
+        return true;
+      }
+      const created = await cloneBrowserAssetsInto(
+        browserClipboard.assetIds,
+        targetParent,
+        "Paste assets",
+      );
+      if (!created.length) return false;
+      browserSelectionRef.current?.setSelection(created);
+      return true;
+    },
+    [browserClipboard, cloneBrowserAssetsInto, moveAssets],
+  );
+
+  const duplicateBrowserAssets = React.useCallback(
+    async (assetIds?: AssetId[]) => {
+      const ids =
+        assetIds ?? browserSelectionRef.current?.getSelection() ?? [];
+      const roots = browserSelectionRoots(ids);
+      if (!roots.length) return false;
+      const projectAssets = store.getState().project?.assets ?? [];
+      const parentId =
+        projectAssets.find((asset) => asset.id === roots[0])?.parentId ?? null;
+      const created = await cloneBrowserAssetsInto(
+        roots,
+        parentId,
+        "Duplicate assets",
+      );
+      if (!created.length) return false;
+      browserSelectionRef.current?.setSelection(created);
+      return true;
+    },
+    [browserSelectionRoots, cloneBrowserAssetsInto, store],
+  );
+
+  const handleBrowserEditShortcut = React.useCallback(
+    (action: "cut" | "copy" | "paste" | "duplicate") => {
+      if (mediaPasteFocusForAction().pane !== "browser") return false;
+      if (action === "cut") return cutBrowserAssets();
+      if (action === "copy") return copyBrowserAssets();
+      if (action === "paste") return pasteBrowserAssets();
+      return duplicateBrowserAssets();
+    },
+    [
+      copyBrowserAssets,
+      cutBrowserAssets,
+      duplicateBrowserAssets,
+      pasteBrowserAssets,
+    ],
   );
 
   const cancelExport = React.useCallback(() => {
@@ -849,15 +1171,20 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     [askToMatchSettings, store],
   );
 
+  const nextAssetOrder = React.useCallback((parentId: AssetId | null = null) => {
+    const siblings =
+      store.getState().project?.assets.filter((asset) => asset.parentId === parentId) ??
+      [];
+    return siblings.reduce((max, asset) => Math.max(max, asset.order), -1) + 1;
+  }, [store]);
+
   const addAssetToTimeline = React.useCallback(
     (assetId: AssetId, placement?: { trackId?: TrackId; start?: number }) => {
       const state = store.getState();
       const sequence = state.project?.sequences.find(
         (s) => s.id === state.session.activeSequenceId,
       );
-      const asset = state.project?.assets.find(
-        (a) => a.id === assetId && a.kind === "media",
-      ) as MediaAsset | undefined;
+      const asset = state.project?.assets.find((a) => a.id === assetId);
       if (!sequence || !asset) return;
       const target = placement?.trackId
         ? sequence.tracks.find(
@@ -865,7 +1192,6 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           )
         : selectDestinationTrack(state);
       if (!target) return;
-      const duration = asset.metadata?.duration ?? secondsToTime(5);
       const end =
         placement?.start ??
         Math.max(
@@ -874,6 +1200,43 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
             (i) => timeToSeconds(i.range.start) + timeToSeconds(i.range.duration),
           ),
         );
+
+      if (asset.kind === "graphic") {
+        const item: TimelineItem = {
+          id: createId("ItemId"),
+          kind: asset.graphicKind,
+          name: asset.name,
+          assetId,
+          range: { start: secondsToTime(end), duration: secondsToTime(5) },
+          enabled: true,
+          transform: {
+            ...defaultTransform(),
+            position: { x: sequence.width / 2, y: sequence.height / 2 },
+          },
+          opacity: 1,
+          blendMode: "source-over",
+          effects: [],
+          masks: [],
+          text: asset.text,
+          shape: asset.shape,
+          drawing: asset.drawing,
+        };
+        store.dispatch({
+          type: "item/add",
+          sequenceId: sequence.id,
+          trackId: target.id,
+          item,
+        });
+        store.updateSession({
+          selectedItemIds: [item.id],
+          focusedItemId: item.id,
+          focusedTrackId: target.id,
+        });
+        return;
+      }
+
+      if (asset.kind !== "media") return;
+      const duration = asset.metadata?.duration ?? secondsToTime(5);
       const item: TimelineItem = {
         id: createId("ItemId"),
         kind: "clip",
@@ -903,6 +1266,97 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         selectedItemIds: [item.id],
         focusedItemId: item.id,
         focusedTrackId: target.id,
+      });
+    },
+    [store],
+  );
+
+  const patchItem = React.useCallback(
+    (
+      sequenceId: SequenceId,
+      trackId: TrackId,
+      itemId: ItemId,
+      patch: Partial<Omit<TimelineItem, "id">>,
+      options?: { mergeKey?: string; label?: string },
+    ) => {
+      const project = store.getState().project;
+      if (!project) return;
+      const sequence = project.sequences.find((entry) => entry.id === sequenceId);
+      const track = sequence?.tracks.find((entry) => entry.id === trackId);
+      const item = track?.items.find((entry) => entry.id === itemId);
+      if (!sequence || !track || !item) return;
+
+      const contentPatch = {
+        ...(patch.text !== undefined ? { text: patch.text } : {}),
+        ...(patch.shape !== undefined ? { shape: patch.shape } : {}),
+        ...(patch.drawing !== undefined ? { drawing: patch.drawing } : {}),
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+      };
+      const graphic =
+        item.assetId &&
+        project.assets.find(
+          (asset) => asset.id === item.assetId && asset.kind === "graphic",
+        );
+      const shouldSync =
+        graphic &&
+        (contentPatch.text !== undefined ||
+          contentPatch.shape !== undefined ||
+          contentPatch.drawing !== undefined ||
+          contentPatch.name !== undefined);
+
+      if (!shouldSync || !graphic) {
+        store.dispatch(
+          {
+            type: "item/update",
+            sequenceId,
+            trackId,
+            itemId,
+            patch,
+          },
+          options?.mergeKey
+            ? { mergeKey: options.mergeKey, label: options.label }
+            : { label: options?.label },
+        );
+        return;
+      }
+
+      const commands: ProjectCommand[] = [
+        {
+          type: "asset/update-graphic",
+          assetId: graphic.id,
+          patch: {
+            ...(contentPatch.name !== undefined ? { name: contentPatch.name } : {}),
+            ...(contentPatch.text !== undefined ? { text: contentPatch.text } : {}),
+            ...(contentPatch.shape !== undefined ? { shape: contentPatch.shape } : {}),
+            ...(contentPatch.drawing !== undefined
+              ? { drawing: contentPatch.drawing }
+              : {}),
+          },
+        },
+      ];
+      for (const candidateSequence of project.sequences) {
+        for (const candidateTrack of candidateSequence.tracks) {
+          for (const candidateItem of candidateTrack.items) {
+            if (candidateItem.assetId !== graphic.id) continue;
+            const linkedPatch: Partial<Omit<TimelineItem, "id">> =
+              candidateItem.id === itemId
+                ? patch
+                : {
+                    ...contentPatch,
+                  };
+            commands.push({
+              type: "item/update",
+              sequenceId: candidateSequence.id,
+              trackId: candidateTrack.id,
+              itemId: candidateItem.id,
+              patch: linkedPatch,
+            });
+          }
+        }
+      }
+      store.transaction(commands, {
+        mergeKey: options?.mergeKey,
+        label: options?.label ?? "Edit graphic",
       });
     },
     [store],
@@ -1084,13 +1538,22 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       width?: number;
       height?: number;
       sizing?: "auto" | "fixed";
+      trackId?: TrackId;
+      start?: number;
     }) => {
       const state = store.getState();
       const sequence = state.project?.sequences.find(
         (candidate) => candidate.id === state.session.activeSequenceId,
       );
       if (!sequence) return;
-      const destination = resolveOverlayDestination(sequence);
+      const explicitTrack = placement?.trackId
+        ? sequence.tracks.find(
+            (track) => track.id === placement.trackId && !track.locked,
+          )
+        : undefined;
+      const destination = explicitTrack
+        ? { trackId: explicitTrack.id, commands: [] as ProjectCommand[] }
+        : resolveOverlayDestination(sequence);
       if (!destination) return;
       const sizing =
         placement?.sizing ??
@@ -1101,11 +1564,46 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         x: sequence.width / 2,
         y: sequence.height / 2,
       };
+      const text: TextContent = {
+        content: "Your title",
+        sizing,
+        ...(sizing === "fixed"
+          ? {
+              boxWidth: Math.max(8, placement?.width ?? 320),
+              boxHeight: Math.max(8, placement?.height ?? 120),
+            }
+          : {}),
+        style: {
+          fontFamily: "Arial",
+          fontSize: 96,
+          fontWeight: 700,
+          color: "#ffffff",
+          align: "center",
+          verticalAlign: sizing === "fixed" ? "top" : "middle",
+        },
+      };
+      const assetId = createId("AssetId");
+      const graphic: GraphicAsset = {
+        id: assetId,
+        kind: "graphic",
+        parentId: null,
+        name: "Title",
+        order: nextAssetOrder(null),
+        graphicKind: "text",
+        text,
+      };
       const item: TimelineItem = {
         id: createId("ItemId"),
         kind: "text",
-        name: "Title",
-        range: { start: state.session.playhead, duration: secondsToTime(5) },
+        name: graphic.name,
+        assetId,
+        range: {
+          start:
+            placement?.start !== undefined
+              ? secondsToTime(placement.start)
+              : state.session.playhead,
+          duration: secondsToTime(5),
+        },
         enabled: true,
         transform: {
           ...defaultTransform(),
@@ -1115,28 +1613,12 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         blendMode: "source-over",
         effects: [],
         masks: [],
-        text: {
-          content: "Your title",
-          sizing,
-          ...(sizing === "fixed"
-            ? {
-                boxWidth: Math.max(8, placement?.width ?? 320),
-                boxHeight: Math.max(8, placement?.height ?? 120),
-              }
-            : {}),
-          style: {
-            fontFamily: "Arial",
-            fontSize: 96,
-            fontWeight: 700,
-            color: "#ffffff",
-            align: "center",
-            verticalAlign: sizing === "fixed" ? "top" : "middle",
-          },
-        },
+        text,
       };
       store.transaction(
         [
           ...destination.commands,
+          { type: "asset/add", asset: graphic },
           {
             type: "item/add",
             sequenceId: sequence.id,
@@ -1153,16 +1635,18 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         activeTool: "select",
       });
     },
-    [resolveOverlayDestination, store],
+    [nextAssetOrder, resolveOverlayDestination, store],
   );
 
   const addShape = React.useCallback(
     (
       preset: ShapePreset,
       placement?: {
-        position: { x: number; y: number };
-        width: number;
-        height: number;
+        position?: { x: number; y: number };
+        width?: number;
+        height?: number;
+        trackId?: TrackId;
+        start?: number;
       },
     ) => {
       const state = store.getState();
@@ -1170,14 +1654,22 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         (candidate) => candidate.id === state.session.activeSequenceId,
       );
       if (!sequence) return;
-      const destination = resolveOverlayDestination(sequence);
+      const explicitTrack = placement?.trackId
+        ? sequence.tracks.find(
+            (track) => track.id === placement.trackId && !track.locked,
+          )
+        : undefined;
+      const destination = explicitTrack
+        ? { trackId: explicitTrack.id, commands: [] as ProjectCommand[] }
+        : resolveOverlayDestination(sequence);
       if (!destination) return;
-      const dimensions = placement
-        ? {
-            width: Math.max(8, placement.width),
-            height: Math.max(8, placement.height),
-          }
-        : defaultShapeSize(preset);
+      const dimensions =
+        placement?.width !== undefined && placement?.height !== undefined
+          ? {
+              width: Math.max(8, placement.width),
+              height: Math.max(8, placement.height),
+            }
+          : defaultShapeSize(preset);
       const position = placement?.position ?? {
         x: sequence.width / 2,
         y: sequence.height / 2,
@@ -1190,11 +1682,50 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         polygon: "Polygon",
         arrow: "Arrow",
       };
+      const shape: ShapeGeometry = {
+        kind:
+          preset === "circle"
+            ? "ellipse"
+            : preset === "arrow"
+              ? "line"
+              : preset === "triangle" || preset === "polygon"
+                ? "polygon"
+                : "rectangle",
+        data: {
+          ...dimensions,
+          fill: "#ffffff",
+          stroke: preset === "arrow" ? "#ffffff" : "#000000",
+          strokeWidth: preset === "arrow" ? 8 : 0,
+          ...(preset === "arrow" ? { arrowEnd: true } : {}),
+          ...(preset === "triangle"
+            ? { sides: 3 }
+            : preset === "polygon"
+              ? { sides: 5 }
+              : {}),
+        },
+      };
+      const assetId = createId("AssetId");
+      const graphic: GraphicAsset = {
+        id: assetId,
+        kind: "graphic",
+        parentId: null,
+        name: names[preset],
+        order: nextAssetOrder(null),
+        graphicKind: "shape",
+        shape,
+      };
       const item: TimelineItem = {
         id: createId("ItemId"),
         kind: "shape",
-        name: names[preset],
-        range: { start: state.session.playhead, duration: secondsToTime(5) },
+        name: graphic.name,
+        assetId,
+        range: {
+          start:
+            placement?.start !== undefined
+              ? secondsToTime(placement.start)
+              : state.session.playhead,
+          duration: secondsToTime(5),
+        },
         enabled: true,
         transform: {
           ...defaultTransform(),
@@ -1204,32 +1735,12 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         blendMode: "source-over",
         effects: [],
         masks: [],
-        shape: {
-          kind:
-            preset === "circle"
-              ? "ellipse"
-              : preset === "arrow"
-                ? "line"
-                : preset === "triangle" || preset === "polygon"
-                  ? "polygon"
-                  : "rectangle",
-          data: {
-            ...dimensions,
-            fill: "#ffffff",
-            stroke: preset === "arrow" ? "#ffffff" : "#000000",
-            strokeWidth: preset === "arrow" ? 8 : 0,
-            ...(preset === "arrow" ? { arrowEnd: true } : {}),
-            ...(preset === "triangle"
-              ? { sides: 3 }
-              : preset === "polygon"
-                ? { sides: 5 }
-                : {}),
-          },
-        },
+        shape,
       };
       store.transaction(
         [
           ...destination.commands,
+          { type: "asset/add", asset: graphic },
           {
             type: "item/add",
             sequenceId: sequence.id,
@@ -1247,7 +1758,97 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         activeTool: "select",
       });
     },
-    [resolveOverlayDestination, store],
+    [nextAssetOrder, resolveOverlayDestination, store],
+  );
+
+  const addDrawing = React.useCallback(
+    (
+      placement?: {
+        trackId?: TrackId;
+        start?: number;
+        position?: { x: number; y: number };
+        drawing?: PenPath;
+        name?: string;
+      },
+    ) => {
+      const state = store.getState();
+      const sequence = state.project?.sequences.find(
+        (candidate) => candidate.id === state.session.activeSequenceId,
+      );
+      if (!sequence) return;
+      const explicitTrack = placement?.trackId
+        ? sequence.tracks.find(
+            (track) => track.id === placement.trackId && !track.locked,
+          )
+        : undefined;
+      const destination = explicitTrack
+        ? { trackId: explicitTrack.id, commands: [] as ProjectCommand[] }
+        : resolveOverlayDestination(sequence);
+      if (!destination) return;
+      const drawing: PenPath = placement?.drawing ?? {
+        points: [{ x: 0, y: 0, pressure: 0.5 }],
+        closed: false,
+        color: "#ffffff",
+        width: 8,
+      };
+      const assetId = createId("AssetId");
+      const graphic: GraphicAsset = {
+        id: assetId,
+        kind: "graphic",
+        parentId: null,
+        name: placement?.name ?? "Drawing",
+        order: nextAssetOrder(null),
+        graphicKind: "drawing",
+        drawing,
+      };
+      const item: TimelineItem = {
+        id: createId("ItemId"),
+        kind: "drawing",
+        name: graphic.name,
+        assetId,
+        range: {
+          start:
+            placement?.start !== undefined
+              ? secondsToTime(placement.start)
+              : state.session.playhead,
+          duration: secondsToTime(5),
+        },
+        enabled: true,
+        transform: {
+          ...defaultTransform(),
+          position: placement?.position ?? {
+            x: sequence.width / 2,
+            y: sequence.height / 2,
+          },
+        },
+        opacity: 1,
+        blendMode: "source-over",
+        effects: [],
+        masks: [],
+        drawing,
+      };
+      store.transaction(
+        [
+          ...destination.commands,
+          { type: "asset/add", asset: graphic },
+          {
+            type: "item/add",
+            sequenceId: sequence.id,
+            trackId: destination.trackId,
+            item,
+          },
+        ],
+        { label: "Add drawing" },
+      );
+      store.updateSession({
+        selectedItemIds: [item.id],
+        focusedItemId: item.id,
+        focusedTrackId: destination.trackId,
+        activeTool: "select",
+      });
+      return { itemId: item.id, trackId: destination.trackId, assetId };
+    },
+    [nextAssetOrder, resolveOverlayDestination, store],
   );
 
   const addTrack = React.useCallback(
@@ -1874,6 +2475,13 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         createFolder,
         moveAsset,
         moveAssets,
+        browserClipboard,
+        registerBrowserSelection,
+        copyBrowserAssets,
+        cutBrowserAssets,
+        pasteBrowserAssets,
+        duplicateBrowserAssets,
+        handleBrowserEditShortcut,
         registerCanvas,
         registerFrameRenderer,
         importFiles,
@@ -1894,6 +2502,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         shapeToolPreset,
         armShapeTool,
         addShape,
+        addDrawing,
+        patchItem,
         addTrack,
         removeSelected,
         splitSelected,

@@ -25,6 +25,16 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select";
 import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@workspace/ui/components/context-menu";
+import { ShortcutLabel } from "../shortcut-label";
+import {
   evaluateTimelineItem,
   selectActiveSequence,
   selectFocusedItem,
@@ -153,6 +163,8 @@ export default function Player() {
     shapeToolPreset,
     addShape,
     addText,
+    addDrawing,
+    patchItem,
   } = useMediaWorkflow();
   const [placementDraft, setPlacementDraft] = React.useState<{
     x0: number;
@@ -1231,40 +1243,19 @@ export default function Player() {
   const beginDrawing = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (store.getState().session.activeTool !== "pen" || !canvas.current || !sequence)
       return false;
-    const track = selectDestinationTrack(store.getState());
-    if (!track) return false;
     event.preventDefault();
     const rect = canvas.current.getBoundingClientRect();
     const origin = {
       x: ((event.clientX - rect.left) * sequence.width) / rect.width,
       y: ((event.clientY - rect.top) * sequence.height) / rect.height,
     };
-    const itemId = createId("ItemId");
     let points = [{ x: 0, y: 0, pressure: event.pressure || 0.5 }];
-    const item: TimelineItem = {
-      id: itemId,
-      kind: "drawing",
-      name: "Drawing",
-      range: { start: store.getState().session.playhead, duration: secondsToTime(5) },
-      enabled: true,
-      transform: { ...defaultTransform(), position: origin },
-      opacity: 1,
-      blendMode: "source-over",
-      effects: [],
-      masks: [],
+    const created = addDrawing({
+      position: origin,
       drawing: { points, closed: false, color: "#ffffff", width: 8 },
-    };
-    store.dispatch({
-      type: "item/add",
-      sequenceId: sequence.id,
-      trackId: track.id,
-      item,
     });
-    store.updateSession({
-      selectedItemIds: [itemId],
-      focusedItemId: itemId,
-      focusedTrackId: track.id,
-    });
+    if (!created) return false;
+    const { itemId, trackId } = created;
     const move = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== event.pointerId || !canvas.current) return;
       const bounds = canvas.current.getBoundingClientRect();
@@ -1280,14 +1271,11 @@ export default function Player() {
           pressure: moveEvent.pressure || 0.5,
         },
       ];
-      store.dispatch(
-        {
-          type: "item/update",
-          sequenceId: sequence.id,
-          trackId: track.id,
-          itemId,
-          patch: { drawing: { ...item.drawing!, points } },
-        },
+      patchItem(
+        sequence.id,
+        trackId,
+        itemId,
+        { drawing: { points, closed: false, color: "#ffffff", width: 8 } },
         { mergeKey: `draw:${itemId}` },
       );
     };
@@ -1303,18 +1291,20 @@ export default function Player() {
         x: point.x - offset.x,
         y: point.y - offset.y,
       }));
-      store.dispatch(
+      patchItem(
+        sequence.id,
+        trackId,
+        itemId,
         {
-          type: "item/update",
-          sequenceId: sequence.id,
-          trackId: track.id,
-          itemId,
-          patch: {
-            transform: {
-              ...item.transform,
-              position: { x: origin.x + offset.x, y: origin.y + offset.y },
-            },
-            drawing: { ...item.drawing!, points: normalized },
+          transform: {
+            ...defaultTransform(),
+            position: { x: origin.x + offset.x, y: origin.y + offset.y },
+          },
+          drawing: {
+            points: normalized,
+            closed: false,
+            color: "#ffffff",
+            width: 8,
           },
         },
         { mergeKey: `draw:${itemId}` },
@@ -1560,17 +1550,14 @@ export default function Player() {
         keyframes[path] = frames;
       }
     }
-    store.dispatch(
+    patchItem(
+      g.sequenceId,
+      g.trackId,
+      g.itemId,
       {
-        type: "item/update",
-        sequenceId: g.sequenceId,
-        trackId: g.trackId,
-        itemId: g.itemId,
-        patch: {
-          transform,
-          ...(textBoxResize ? { text: textBoxResize } : {}),
-          ...(currentTrack?.keyframesEnabled ? { keyframes } : {}),
-        },
+        transform,
+        ...(textBoxResize ? { text: textBoxResize } : {}),
+        ...(currentTrack?.keyframesEnabled ? { keyframes } : {}),
       },
       { mergeKey: g.historyKey },
     );
@@ -1593,11 +1580,14 @@ export default function Player() {
         className="min-h-0 rounded-sm rounded-tl-none"
       >
         <div className="flex h-full w-full flex-col gap-0.5">
-          <AppPane
-            ref={stage}
-            data-canvas-stage
-            className="relative min-h-0 flex-1 overflow-hidden overscroll-none rounded-sm rounded-tl-none bg-card p-0"
-          >
+          <ContextMenu>
+            <ContextMenuTrigger
+              render={
+                <AppPane
+                  ref={stage}
+                  data-canvas-stage
+                  className="relative min-h-0 flex-1 overflow-hidden overscroll-none rounded-sm rounded-tl-none bg-card p-0"
+                >
             <canvas
               ref={canvas}
               width={canvasWidth}
@@ -1762,7 +1752,83 @@ export default function Player() {
                   </div>
                 );
               })()}
-          </AppPane>
+                </AppPane>
+              }
+            />
+            <ContextMenuContent className="w-56">
+              <ContextMenuCheckboxItem
+                checked={session.showRulers}
+                onCheckedChange={(checked) => {
+                  store.dispatch({
+                    type: "project/settings",
+                    patch: { showRulers: checked },
+                  });
+                  store.updateSession({ showRulers: checked });
+                }}
+              >
+                Rulers
+                <ContextMenuShortcut>
+                  <ShortcutLabel id="view.toggleRulers" />
+                </ContextMenuShortcut>
+              </ContextMenuCheckboxItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                onClick={() => {
+                  const zoom = store.getState().session.canvasZoom;
+                  store.updateSession({
+                    canvasFit: false,
+                    canvasZoom: Math.min(16, Math.max(0.05, zoom * 1.25)),
+                  });
+                }}
+              >
+                Canvas Zoom In
+                <ContextMenuShortcut>
+                  <ShortcutLabel id="view.canvasZoomIn" />
+                </ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem
+                onClick={() => {
+                  const zoom = store.getState().session.canvasZoom;
+                  store.updateSession({
+                    canvasFit: false,
+                    canvasZoom: Math.min(16, Math.max(0.05, zoom / 1.25)),
+                  });
+                }}
+              >
+                Canvas Zoom Out
+                <ContextMenuShortcut>
+                  <ShortcutLabel id="view.canvasZoomOut" />
+                </ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem
+                onClick={() =>
+                  store.updateSession({
+                    canvasFit: false,
+                    canvasZoom: 1,
+                    canvasPan: { x: 0, y: 0 },
+                  })
+                }
+              >
+                Canvas Zoom to 100%
+                <ContextMenuShortcut>
+                  <ShortcutLabel id="view.canvasZoom100" />
+                </ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem
+                onClick={() =>
+                  store.updateSession({
+                    canvasFit: true,
+                    canvasPan: { x: 0, y: 0 },
+                  })
+                }
+              >
+                Fit Canvas to View
+                <ContextMenuShortcut>
+                  <ShortcutLabel id="view.canvasFit" />
+                </ContextMenuShortcut>
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
           <AppPane className="z-20 flex h-11 w-full flex-row items-center justify-between gap-3 px-3 py-1">
             <p className="w-full font-mono text-[11px] text-primary">
               {format(playhead, sequenceFrameRate)}

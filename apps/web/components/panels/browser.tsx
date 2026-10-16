@@ -3,6 +3,8 @@ import React from "react";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  ClipboardPasteIcon,
+  CopyIcon,
   FileAudioIcon,
   FileImageIcon,
   FileVideoIcon,
@@ -13,8 +15,12 @@ import {
   LayoutGridIcon,
   ListTreeIcon,
   PencilIcon,
+  ScissorsIcon,
+  ShapesIcon,
   Trash2Icon,
+  TypeIcon,
 } from "lucide-react";
+import { ShortcutLabel } from "../shortcut-label";
 import { Button } from "@workspace/ui/components/button";
 import { Input } from "@workspace/ui/components/input";
 import {
@@ -41,6 +47,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@workspace/ui/components/context-menu";
 import {
@@ -55,6 +62,7 @@ import {
   type AssetFolder,
   type AssetId,
   type AssetNode,
+  type GraphicAsset,
   type MediaAsset,
 } from "@workspace/editor-core";
 import AppPane from "../app-pane";
@@ -62,6 +70,13 @@ import { useMediaWorkflow } from "../media-workflow";
 
 const ASSET_MIME = "application/x-skx-asset";
 const MARQUEE_THRESHOLD = 3;
+
+const graphicIcon = (graphic: GraphicAsset) =>
+  graphic.graphicKind === "text"
+    ? TypeIcon
+    : graphic.graphicKind === "drawing"
+      ? PencilIcon
+      : ShapesIcon;
 
 type MarqueeState = {
   originX: number;
@@ -141,6 +156,7 @@ export default function Browser() {
   const [newFolderParentId, setNewFolderParentId] = React.useState<AssetId | null>(
     null,
   );
+  const selectNewFolderNameOnFocus = React.useRef(false);
 
   const nodes = useEditorSelector(selectProjectTree);
   const browserView = useEditorSelector(selectBrowserView);
@@ -151,6 +167,13 @@ export default function Browser() {
     removeAssets,
     createFolder,
     moveAssets,
+    addAssetToTimeline,
+    registerBrowserSelection,
+    copyBrowserAssets,
+    cutBrowserAssets,
+    pasteBrowserAssets,
+    duplicateBrowserAssets,
+    browserClipboard,
     assets,
   } = useMediaWorkflow();
 
@@ -172,6 +195,19 @@ export default function Browser() {
     browserView === "grid"
       ? visibleNodes.map((node) => node.id)
       : flattenVisibleTree(nodes, null, expandedFolderIds);
+  const canPasteBrowser = Boolean(browserClipboard?.assetIds.length);
+
+  React.useEffect(() => {
+    registerBrowserSelection({
+      getSelection: () => [...selectedIds],
+      getPasteParent: () => activeFolderId,
+      setSelection: (ids) => {
+        setSelectedIds(new Set(ids));
+        setSelectionAnchorId(ids[0] ?? null);
+      },
+    });
+    return () => registerBrowserSelection(null);
+  }, [activeFolderId, registerBrowserSelection, selectedIds]);
 
   React.useEffect(() => {
     setSelectedIds(new Set());
@@ -201,6 +237,7 @@ export default function Browser() {
   const openNewFolderDialog = (parentId: AssetId | null) => {
     setNewFolderParentId(parentId);
     setNewFolderName("Untitled Folder");
+    selectNewFolderNameOnFocus.current = true;
     setNewFolderOpen(true);
   };
 
@@ -338,6 +375,60 @@ export default function Browser() {
       setSelectedIds(new Set([assetId]));
       setSelectionAnchorId(assetId);
     }
+  };
+
+  const selectionForAction = (assetId?: AssetId) => {
+    if (assetId && selectedIds.has(assetId) && selectedIds.size > 1) {
+      return [...selectedIds];
+    }
+    if (assetId) return [assetId];
+    return [...selectedIds];
+  };
+
+  const clipboardMenuItems = (assetId?: AssetId) => {
+    const hasSelection = assetId
+      ? true
+      : selectedIds.size > 0;
+    return (
+      <>
+        <ContextMenuItem
+          disabled={!hasSelection}
+          onClick={() => cutBrowserAssets(selectionForAction(assetId))}
+        >
+          <ScissorsIcon /> Cut
+          <ContextMenuShortcut>
+            <ShortcutLabel id="edit.cut" />
+          </ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!hasSelection}
+          onClick={() => copyBrowserAssets(selectionForAction(assetId))}
+        >
+          <CopyIcon /> Copy
+          <ContextMenuShortcut>
+            <ShortcutLabel id="edit.copy" />
+          </ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!canPasteBrowser}
+          onClick={() => void pasteBrowserAssets(activeFolderId)}
+        >
+          <ClipboardPasteIcon /> Paste
+          <ContextMenuShortcut>
+            <ShortcutLabel id="edit.paste" />
+          </ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!hasSelection}
+          onClick={() => void duplicateBrowserAssets(selectionForAction(assetId))}
+        >
+          <CopyIcon /> Duplicate
+          <ContextMenuShortcut>
+            <ShortcutLabel id="edit.duplicate" />
+          </ContextMenuShortcut>
+        </ContextMenuItem>
+      </>
+    );
   };
 
   const hitTestMarquee = React.useCallback(
@@ -544,6 +635,8 @@ export default function Browser() {
             <FolderUpIcon /> Move to Media
           </ContextMenuItem>
           <ContextMenuSeparator />
+          {clipboardMenuItems(asset.id)}
+          <ContextMenuSeparator />
           <ContextMenuItem
             variant="destructive"
             onClick={() => requestDelete(asset)}
@@ -671,6 +764,8 @@ export default function Browser() {
           >
             <FolderUpIcon /> Move to Media
           </ContextMenuItem>
+          <ContextMenuSeparator />
+          {clipboardMenuItems(folder.id)}
           <ContextMenuSeparator />
           <ContextMenuItem
             variant="destructive"
@@ -825,6 +920,8 @@ export default function Browser() {
                   <FolderUpIcon /> Move to Media
                 </ContextMenuItem>
                 <ContextMenuSeparator />
+                {clipboardMenuItems(node.id)}
+                <ContextMenuSeparator />
                 <ContextMenuItem
                   variant="destructive"
                   onClick={() => requestDelete(node)}
@@ -841,8 +938,9 @@ export default function Browser() {
         );
       }
 
-      const Icon = mediaIcon(node);
-      const runtime = assets.get(node.id);
+      const isGraphic = node.kind === "graphic";
+      const Icon = isGraphic ? graphicIcon(node) : mediaIcon(node);
+      const runtime = isGraphic ? undefined : assets.get(node.id);
       const selected = selectedIds.has(node.id);
       const dragging =
         draggingAssetId !== null &&
@@ -861,7 +959,9 @@ export default function Browser() {
           onContextMenu={() => ensureContextSelection(node.id)}
           onDragStart={(e) => beginAssetDrag(e, node.id)}
           onDragEnd={endAssetDrag}
-          onDoubleClick={() => previewAsset(node.id)}
+          onDoubleClick={() =>
+            isGraphic ? addAssetToTimeline(node.id) : previewAsset(node.id)
+          }
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
             selected ? "bg-primary/15 ring-1 ring-primary" : ""
           } ${dragging ? "opacity-50" : ""}`}
@@ -884,9 +984,15 @@ export default function Browser() {
         <ContextMenu key={node.id}>
           <ContextMenuTrigger render={row} />
           <ContextMenuContent>
-            <ContextMenuItem onClick={() => previewAsset(node.id)}>
-              <EyeIcon /> Preview
-            </ContextMenuItem>
+            {isGraphic ? (
+              <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
+                <Icon /> Add to timeline
+              </ContextMenuItem>
+            ) : (
+              <ContextMenuItem onClick={() => previewAsset(node.id)}>
+                <EyeIcon /> Preview
+              </ContextMenuItem>
+            )}
             <ContextMenuItem
               onClick={() => {
                 setRenameTarget(node);
@@ -908,6 +1014,8 @@ export default function Browser() {
               <FolderUpIcon /> Move to Media
             </ContextMenuItem>
             <ContextMenuSeparator />
+            {clipboardMenuItems(node.id)}
+            <ContextMenuSeparator />
             <ContextMenuItem
               variant="destructive"
               onClick={() => requestDelete(node)}
@@ -927,6 +1035,84 @@ export default function Browser() {
     browserView === "tree"
       ? nodes.length === 0
       : visibleNodes.length === 0;
+
+  const renderGraphicCard = (graphic: GraphicAsset) => {
+    const Icon = graphicIcon(graphic);
+    const selected = selectedIds.has(graphic.id);
+    const dragging =
+      draggingAssetId !== null &&
+      (draggingAssetId === graphic.id ||
+        (selectedIds.has(draggingAssetId) && selected));
+    const card = (
+      <button
+        type="button"
+        data-asset-id={graphic.id}
+        draggable
+        onPointerDown={(e) => prepareItemInteraction(graphic.id, e)}
+        onClick={(e) => {
+          e.stopPropagation();
+          selectWithModifiers(graphic.id, e);
+        }}
+        onContextMenu={() => ensureContextSelection(graphic.id)}
+        onDragStart={(e) => beginAssetDrag(e, graphic.id)}
+        onDragEnd={endAssetDrag}
+        onDoubleClick={() => addAssetToTimeline(graphic.id)}
+        className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
+      >
+        <div className="flex aspect-video items-center justify-center bg-muted/40">
+          <Icon
+            className="text-muted-foreground group-hover:text-primary"
+            size={26}
+          />
+        </div>
+        <div className="flex items-center gap-1 p-2">
+          <span className="min-w-0 flex-1 truncate text-[10px]">{graphic.name}</span>
+          <span className="text-[9px] uppercase text-muted-foreground">
+            {graphic.graphicKind}
+          </span>
+        </div>
+      </button>
+    );
+    return (
+      <ContextMenu key={graphic.id}>
+        <ContextMenuTrigger render={card} />
+        <ContextMenuContent>
+          <ContextMenuItem onClick={() => addAssetToTimeline(graphic.id)}>
+            <Icon /> Add to timeline
+          </ContextMenuItem>
+          <ContextMenuItem
+            onClick={() => {
+              setRenameTarget(graphic);
+              setRenameName(graphic.name);
+            }}
+          >
+            <PencilIcon /> Rename
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => moveAssets([graphic.id], null)}>
+            <FolderUpIcon /> Move to Media
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          {clipboardMenuItems(graphic.id)}
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            variant="destructive"
+            onClick={() => requestDelete(graphic)}
+          >
+            <Trash2Icon />{" "}
+            {selectedIds.has(graphic.id) && selectedIds.size > 1
+              ? `Delete ${selectedIds.size} items`
+              : "Delete"}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  };
+
+  const renderNodeCard = (node: AssetNode) => {
+    if (node.kind === "folder") return renderFolderCard(node);
+    if (node.kind === "graphic") return renderGraphicCard(node);
+    return renderMediaCard(node);
+  };
 
   const paneBody = (
     <div
@@ -1125,8 +1311,8 @@ export default function Browser() {
               {nodes.length === 0 ? "No media yet" : "This folder is empty"}
             </p>
             <p className="max-w-44 text-[10px]">
-              Import video, audio, GIF, SVG, or images. Right-click to create
-              folders.
+              Import media, or add text and shapes from the timeline tools —
+              they appear here as reusable components.
             </p>
           </div>
         ) : browserView === "tree" ? (
@@ -1186,11 +1372,7 @@ export default function Browser() {
           </div>
         ) : (
           <div className="grid min-h-full grid-cols-2 content-start gap-2">
-            {visibleNodes.map((node) =>
-              node.kind === "folder"
-                ? renderFolderCard(node)
-                : renderMediaCard(node),
-            )}
+            {visibleNodes.map((node) => renderNodeCard(node))}
           </div>
         )}
       </div>
@@ -1226,6 +1408,8 @@ export default function Browser() {
           <ContextMenuItem onClick={() => input.current?.click()}>
             <FolderUpIcon /> Import media
           </ContextMenuItem>
+          <ContextMenuSeparator />
+          {clipboardMenuItems()}
           {selectedIds.size > 0 ? (
             <>
               <ContextMenuSeparator />
@@ -1279,6 +1463,11 @@ export default function Browser() {
               aria-label="Folder name"
               value={newFolderName}
               onChange={(event) => setNewFolderName(event.target.value)}
+              onFocus={(event) => {
+                if (!selectNewFolderNameOnFocus.current) return;
+                selectNewFolderNameOnFocus.current = false;
+                event.currentTarget.select();
+              }}
             />
             <DialogFooter>
               <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
@@ -1346,8 +1535,10 @@ export default function Browser() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTargets.some((target) => target.kind === "folder")
-                ? "Folders and everything inside them will be deleted. Clips using nested media will also be deleted. This can be undone."
-                : "Clips using this media will also be deleted. This can be undone."}
+                ? "Folders and everything inside them will be deleted. Timeline items that use nested media or graphics will also be deleted. This can be undone."
+                : deleteTargets.some((target) => target.kind === "graphic")
+                  ? "Every timeline instance of this graphic component will also be deleted. This can be undone."
+                  : "Clips using this media will also be deleted. This can be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

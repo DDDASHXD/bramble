@@ -95,9 +95,15 @@ export const rememberMediaPasteFocus = (active: Element | null) => {
 };
 
 export const mediaPasteFocusForAction = (
-  active: Element | null = document.activeElement,
+  active?: Element | null,
 ): Exclude<MediaPasteFocus, { pane: "other" }> => {
-  const focus = resolveMediaPasteFocus(active);
+  const resolved =
+    active !== undefined
+      ? active
+      : typeof document !== "undefined"
+        ? document.activeElement
+        : null;
+  const focus = resolveMediaPasteFocus(resolved);
   if (focus.pane !== "other") return focus;
   return lastMediaPasteFocus;
 };

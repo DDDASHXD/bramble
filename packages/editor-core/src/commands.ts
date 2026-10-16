@@ -2,6 +2,7 @@ import type {
   AssetNode,
   EditorProject,
   EffectInstance,
+  GraphicAsset,
   Marker,
   ProjectSettings,
   Sequence,
@@ -27,6 +28,13 @@ export type ProjectCommand =
   | { type: "asset/remove"; assetId: AssetId }
   | { type: "asset/rename"; assetId: AssetId; name: string }
   | { type: "asset/move"; assetId: AssetId; parentId: AssetId | null; order: number }
+  | {
+      type: "asset/update-graphic";
+      assetId: AssetId;
+      patch: Partial<
+        Pick<GraphicAsset, "name" | "text" | "shape" | "drawing" | "graphicKind">
+      >;
+    }
   | { type: "sequence/add"; sequence: Sequence }
   | { type: "sequence/remove"; sequenceId: SequenceId }
   | {
@@ -270,6 +278,22 @@ export const executeCommand = (
         assets: p.assets.map((a) =>
           a.id === command.assetId
             ? { ...a, parentId: command.parentId, order: command.order }
+            : a,
+        ),
+      };
+      ids = [command.assetId];
+      break;
+    }
+    case "asset/update-graphic": {
+      const asset = p.assets.find((a) => a.id === command.assetId);
+      if (!asset) return missing("Asset not found");
+      if (asset.kind !== "graphic")
+        return err(editorError("INVALID_ARGUMENT", "Asset is not a graphic"));
+      project = {
+        ...p,
+        assets: p.assets.map((a) =>
+          a.id === command.assetId && a.kind === "graphic"
+            ? { ...a, ...command.patch }
             : a,
         ),
       };

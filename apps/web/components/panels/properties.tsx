@@ -134,7 +134,7 @@ const KeyframeField = ({
 
 export default function Properties() {
   const store = useEditorStore();
-  const { assets, separateAudio } = useMediaWorkflow();
+  const { assets, separateAudio, patchItem } = useMediaWorkflow();
   const item = useEditorSelector(selectFocusedItem);
   const sequence = useEditorSelector(selectActiveSequence);
   const projectAssets = useEditorSelector((state) => state.project?.assets);
@@ -197,16 +197,9 @@ export default function Properties() {
   };
   const patch = (next: Partial<Omit<TimelineItem, "id">>) => {
     if (item && sequence && track)
-      store.dispatch(
-        {
-          type: "item/update",
-          sequenceId: sequence.id,
-          trackId: track.id,
-          itemId: item.id,
-          patch: next,
-        },
-        { mergeKey: `properties:${item.id}` },
-      );
+      patchItem(sequence.id, track.id, item.id, next, {
+        mergeKey: `properties:${item.id}`,
+      });
   };
   const flipHorizontalShortcut = useShortcutLabel("clip.flipHorizontal");
   const flipVerticalShortcut = useShortcutLabel("clip.flipVertical");
@@ -1118,10 +1111,13 @@ export default function Properties() {
             <KeyframeField label="Opacity" path="opacity" value={displayedItem.opacity}>
               <PcNumber
                 min={0}
-                max={1}
-                step={0.05}
-                value={displayedItem.opacity}
-                onChange={(opacity) => keyframedPatch("opacity", opacity, { opacity })}
+                max={100}
+                step={1}
+                value={Math.round(displayedItem.opacity * 100)}
+                onChange={(percent) => {
+                  const opacity = Math.min(1, Math.max(0, percent / 100));
+                  keyframedPatch("opacity", opacity, { opacity });
+                }}
               />
             </KeyframeField>
           </CollapsiblePanel>

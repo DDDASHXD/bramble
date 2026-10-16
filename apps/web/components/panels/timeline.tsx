@@ -1139,11 +1139,7 @@ export default function Timeline() {
   ) => {
     const id = event.dataTransfer.getData("application/x-skx-asset");
     const asset = id
-      ? store
-          .getState()
-          .project?.assets.find(
-            (candidate) => candidate.id === id && candidate.kind === "media",
-          )
+      ? store.getState().project?.assets.find((candidate) => candidate.id === id)
       : undefined;
     const definitionId = parseTransitionDrag(event.dataTransfer);
     const clipDuration = definitionId

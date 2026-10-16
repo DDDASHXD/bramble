@@ -49,7 +49,7 @@ apps/web/lib/
   video-frame-source.ts        Mediabunny video decoder/cache
   animated-image-frame-source.ts  Animated-image decoder/cache
   ffmpeg-client.ts             Promise client for the FFmpeg worker
-  clipboard-media.ts           System-clipboard media paste helpers and focus routing
+  clipboard-media.ts           System-clipboard media paste helpers and focus routing (`mediaPasteFocusForAction` is SSR-safe; no `document` at module load)
   canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
   text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
   google-fonts.ts              Google Fonts catalog helpers and on-demand loading
@@ -147,9 +147,14 @@ automation line follows `keyframeLane` when set, otherwise opacity or volume. Di
 on a clip belong to that selected path only.
 
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
-sequence with two mixed-media tracks. The UI creates media assets and folders (`AssetFolder` / `MediaAsset` via `AssetNode`)
-with optional `parentId` nesting, plus clip, text, shape, and drawing items. Text items store `TextContent`: `content`,
-`style` (`fontFamily`, `fontSize`, `fontWeight`, `color`, `align`, optional
+sequence with two mixed-media tracks. The UI creates media assets, folders, and graphic components (`AssetFolder` /
+`MediaAsset` / `GraphicAsset` via `AssetNode`) with optional `parentId` nesting, plus
+clip, text, shape, and drawing items. Adding text, a shape, or a drawing also creates a
+`GraphicAsset` in the media browser; the timeline item stores `assetId` so later browser
+drops place linked instances. Content lives on both the graphic and each instance;
+`MediaWorkflowProvider.patchItem` / `asset/update-graphic` keep them in sync so editing
+one instance updates every instance of that component. Text content is `TextContent`:
+`content`, `style` (`fontFamily`, `fontSize`, `fontWeight`, `color`, `align`, optional
 `verticalAlign`), `sizing` (`auto` | `fixed`), and optional `boxWidth`/`boxHeight` for
 fixed boxes. Missing `sizing` on older documents is treated as `auto`.
 
@@ -197,7 +202,7 @@ place.
 | Area      | Commands                                                  |
 | --------- | --------------------------------------------------------- |
 | Project   | `project/rename`, `project/settings`                      |
-| Assets    | `asset/add`, `asset/remove` (recursive for folders), `asset/rename`, `asset/move` (parent must be a folder or root; cycles rejected) |
+| Assets    | `asset/add`, `asset/remove` (recursive for folders), `asset/rename`, `asset/move` (parent must be a folder or root; cycles rejected), `asset/update-graphic` |
 | Sequences | `sequence/add`, `sequence/remove`, `sequence/update`      |
 | Tracks    | `track/add`, `track/remove`, `track/update`               |
 | Items     | `item/add`, `item/remove`, `item/update`, `item/move`     |
@@ -269,9 +274,10 @@ For each file the workflow:
 6. decodes any audio track into 100 peak-amplitude samples per second; and
 7. updates the runtime map.
 
-`MediaWorkflowProvider` also exposes `createFolder`, `moveAsset` / `moveAssets`, and
-folder-aware `removeAsset` / `removeAssets` (recursive descendant media clip cleanup,
-batched undo) for the browser pane.
+`MediaWorkflowProvider` also exposes `createFolder`, `moveAsset` / `moveAssets`,
+folder-aware `removeAsset` / `removeAssets` (recursive descendant cleanup, batched
+undo), and `patchItem` (syncs linked graphic content across instances) for the browser
+and properties/player editors.
 
 Video metadata width/height come from Mediabunny display size (pixel aspect and
 container rotation applied). Matching project settings to a phone portrait clip
@@ -315,17 +321,27 @@ raw JSON. Do not equate `.skx` and `.bramble` without implementing conversion.
 
 ### Browser
 
-Hierarchical media bin with folders. Grid view shows the current folder’s children
-(folders first) with a breadcrumb trail from Media root; double-click a folder to open
-it, or drop assets/OS files onto a folder card, breadcrumb segment, or the current
-folder surface to move/import there. Tree view lists the full hierarchy with expand /
-collapse; drop onto a folder row or the Media root row to move. View mode is
-`preferences.browserView` (`grid` | `tree`), toggled from the pane toolbar. New folders
-use `asset/add` with `kind: "folder"` via `MediaWorkflowProvider.createFolder`; moves use
-`asset/move` via `moveAsset` / `moveAssets`. Import/drop and the import button place
-media into the current folder (grid) or root when the target is Media. Drag payload
-remains `application/x-skx-asset` (folders and media); the timeline still accepts media
-only. Dragging a multi-selection moves every selected item in one undoable transaction.
+Hierarchical media bin with folders, imported media, and graphic components. Grid view
+shows the current folder’s children (folders first) with a breadcrumb trail from Media
+root; double-click a folder to open it, or drop assets/OS files onto a folder card,
+breadcrumb segment, or the current folder surface to move/import there. Tree view lists
+the full hierarchy with expand / collapse; drop onto a folder row or the Media root row
+to move. View mode is `preferences.browserView` (`grid` | `tree`), toggled from the pane
+toolbar. New folders use `asset/add` with `kind: "folder"` via
+`MediaWorkflowProvider.createFolder`; moves use `asset/move` via `moveAsset` /
+`moveAssets`. Import/drop and the import button place media into the current folder
+(grid) or root when the target is Media.
+
+Graphic components (`GraphicAsset`, `kind: "graphic"`) appear automatically when the
+user adds text, shapes, or drawings with the existing tools. Each creation is its own
+browser file. Dragging a graphic (payload `application/x-skx-asset`) onto the timeline
+places another linked instance that shares the same `assetId`; editing text/shape/
+drawing content (or renaming the component) updates every instance through
+`patchItem` / `asset/update-graphic`. Transform, timing, and opacity stay per instance.
+Double-clicking a graphic adds an instance at the playhead destination. Deleting a
+graphic removes it and every timeline item that references it. Media cards still use
+`application/x-skx-asset` for clips; folders are not placed on the timeline. Dragging a
+multi-selection of browser items moves them between folders in one undoable transaction.
 
 Selection matches desktop file browsers: click replaces the selection, Cmd/Ctrl-click
 toggles, Shift-click selects a contiguous range from the anchor through the clicked
@@ -337,13 +353,20 @@ Pasting an image (or other importable media) from the system clipboard while the
 browser pane is focused imports it into the bin root only. Double-clicking a media card
 selects that source in the player’s Preview tab; timeline placement remains available by
 dragging the card onto a track or onto the empty area below the last track, which
-creates a new bottom track. Right-click on empty space, a media card, or a folder opens
-a context menu for new folder, import, open, rename, move to Media, preview (media), or
-delete (including bulk delete of the current selection). Renaming uses an editable
-application dialog. Deletion uses an application alert dialog; `removeAssets` deletes
-roots in one transaction (folder delete is recursive) and removes every timeline clip
-that references any descendant media. Model assets without recovered runtime files are
-absent.
+creates a new bottom track. Right-click on empty space, a media/graphic card, or a folder opens a context menu for
+new folder, import, open, rename, move to Media, preview (media), add to timeline
+(graphics), cut/copy/paste/duplicate, or delete (including bulk delete of the current
+selection). Cut/copy/paste/duplicate also use the shared Edit shortcuts (`⌘X` / `⌘C` /
+`⌘V` / `⌘D`) when the browser pane is focused: copy stores the selection, cut stores it
+for a move on paste, paste duplicates into the current folder (or moves on cut), and
+duplicate immediately clones selected roots (folders include their contents; media files
+are re-stored under new IDs; graphics become independent components). New folder opens an
+editable dialog with “Untitled Folder” focused and fully selected so typing replaces it.
+Renaming uses an editable application dialog. Deletion uses an application alert dialog;
+`removeAssets`
+deletes roots in one transaction (folder delete is recursive) and removes every timeline
+item that references any removed asset id. Graphic assets need no packaged binary files.
+Model media without recovered runtime files are absent.
 
 The player pane still uses tab chrome:
 compact `text-xs` labels, a `bg-background` tab bar, and a
@@ -490,8 +513,9 @@ Google Fonts catalog (~1950 families in `data/google-fonts.json`); the empty lis
 popular faces and search reaches the full catalog. Each row renders in its own typeface
 after that face is lazy-loaded from `fonts.googleapis.com`. Weight options are filtered
 to cuts available for the selected family. The player also preloads fonts used by text
-items so the canvas redraws with the real faces. Volume is presented
-from 0–200% and stored internally as a 0–2 gain.
+items so the canvas redraws with the real faces. Opacity is presented from 0–100 and
+stored internally as 0–1. Volume is presented from 0–200% and stored internally as a
+0–2 gain.
 Audio-only clips omit the inapplicable transform and crop panels. Changes use
 `item/update` with a per-item merge key. Visual clips, text, shapes, and drawings also
 expose left/center/right and
@@ -582,8 +606,9 @@ committing via commands. This Canvas renderer drives interactive preview and exp
 frames; the core `RenderPlan` pipeline is not used. The Play button and Space shortcut
 share the same toggle: starting playback at the sequence end first returns the playhead
 to zero. The transport includes a marker button before its navigation controls and a
-loop toggle after them. Looping can also be toggled with `L`, and the Playback menu
-shows the same registered shortcut.
+loop toggle after them. Looping can also be toggled with `L`. The Playback menu exposes
+play/pause, go to start/end, previous/next frame, seek ±10s / ±5s, and loop — matching
+the transport and registered shortcuts (`Space`, `,` / `.`, arrows / Shift+arrows, `L`).
 
 Canvas transform bounds, resize handles, hit testing, gesture origins, and snapping use
 the same playhead-evaluated transform as the compositor. Overlay box size and handle
@@ -624,8 +649,10 @@ handling uses `preventDefault`/`stopPropagation` in the capture phase plus
 trigger browser back/forward navigation. Rulers remeasure from live
 canvas bounds so ticks and guides stay aligned. View menu splits Sequence Zoom In/Out /
 Fit Sequence to View from Canvas Zoom In/Out / Canvas Zoom to 100% (centered 1:1) / Fit
-Canvas to View (centered fit). Shortcuts: sequence uses the existing `⌘+` / `⌘-`
-bindings; canvas uses `⌘⌥=` / `⌘⌥-` / `⌘⌥0` (100%) / `⌘⌥1` (fit).
+Canvas to View (centered fit). Right-clicking the Timeline player canvas stage opens a
+context menu with the same Rulers checkbox and Canvas Zoom In/Out / 100% / Fit Canvas to
+View actions (including their shortcut labels). Shortcuts: sequence uses the existing
+`⌘+` / `⌘-` bindings; canvas uses `⌘⌥=` / `⌘⌥-` / `⌘⌥0` (100%) / `⌘⌥1` (fit).
 
 Playback resolution uses the shared shadcn Select and semantic theme tokens instead of
 PCUI's `SelectInput`; its trigger maps stored scale values to the visible labels Full,
