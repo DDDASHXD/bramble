@@ -84,8 +84,10 @@ type Workflow = {
   previewAsset(assetId: AssetId): void;
   renameAsset(assetId: AssetId, name: string): void;
   removeAsset(assetId: AssetId): void;
+  removeAssets(assetIds: AssetId[]): void;
   createFolder(name: string, parentId?: AssetId | null): AssetId | null;
   moveAsset(assetId: AssetId, parentId: AssetId | null): void;
+  moveAssets(assetIds: AssetId[], parentId: AssetId | null): void;
   registerCanvas(canvas: HTMLCanvasElement | null): void;
   registerFrameRenderer(renderer: ((time: number) => Promise<void>) | null): void;
   importFiles(
@@ -479,26 +481,47 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     [store],
   );
 
-  const removeAsset = React.useCallback(
-    (assetId: AssetId) => {
+  const removeAssets = React.useCallback(
+    (assetIds: AssetId[]) => {
       const project = store.getState().project;
-      if (!project) return;
-      const removedIds = new Set(collectDescendantAssetIds(project.assets, assetId));
-      const commands: ProjectCommand[] = project.sequences.flatMap((sequence) =>
-        commandsForRemovingItems(
-          sequence,
-          sequence.tracks.flatMap((track) =>
-            track.items
-              .filter((item) => item.assetId && removedIds.has(item.assetId))
-              .map((item) => ({ trackId: track.id, itemId: item.id })),
+      if (!project || !assetIds.length) return;
+      const roots = assetIds.filter((id, index) => {
+        if (assetIds.indexOf(id) !== index) return false;
+        const path = project.assets.find((asset) => asset.id === id);
+        if (!path) return false;
+        return !assetIds.some(
+          (other) =>
+            other !== id &&
+            collectDescendantAssetIds(project.assets, other).includes(id),
+        );
+      });
+      if (!roots.length) return;
+      const removedIds = new Set(
+        roots.flatMap((id) => collectDescendantAssetIds(project.assets, id)),
+      );
+      const commands: ProjectCommand[] = [
+        ...project.sequences.flatMap((sequence) =>
+          commandsForRemovingItems(
+            sequence,
+            sequence.tracks.flatMap((track) =>
+              track.items
+                .filter((item) => item.assetId && removedIds.has(item.assetId))
+                .map((item) => ({ trackId: track.id, itemId: item.id })),
+            ),
           ),
         ),
-      );
-      commands.push({ type: "asset/remove", assetId });
-      const target = project.assets.find((asset) => asset.id === assetId);
-      const result = store.transaction(commands, {
-        label: target?.kind === "folder" ? "Delete folder" : "Delete media",
-      });
+        ...roots.map(
+          (assetId): ProjectCommand => ({ type: "asset/remove", assetId }),
+        ),
+      ];
+      const label =
+        roots.length > 1
+          ? "Delete items"
+          : project.assets.find((asset) => asset.id === roots[0])?.kind ===
+              "folder"
+            ? "Delete folder"
+            : "Delete media";
+      const result = store.transaction(commands, { label });
       if (!result.ok) return window.alert(result.error.message);
       if (previewAssetId && removedIds.has(previewAssetId)) {
         setPreviewAssetId(null);
@@ -506,6 +529,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       }
     },
     [previewAssetId, store],
+  );
+
+  const removeAsset = React.useCallback(
+    (assetId: AssetId) => removeAssets([assetId]),
+    [removeAssets],
   );
 
   const createFolder = React.useCallback(
@@ -540,29 +568,54 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     [store],
   );
 
-  const moveAsset = React.useCallback(
-    (assetId: AssetId, parentId: AssetId | null) => {
+  const moveAssets = React.useCallback(
+    (assetIds: AssetId[], parentId: AssetId | null) => {
       const assets = store.getState().project?.assets ?? [];
-      const asset = assets.find((candidate) => candidate.id === assetId);
-      if (!asset || asset.parentId === parentId) return;
       if (parentId !== null) {
         const parent = assets.find((candidate) => candidate.id === parentId);
         if (!parent || parent.kind !== "folder") return;
       }
-      const siblings = assets.filter(
-        (candidate) =>
-          candidate.parentId === parentId && candidate.id !== assetId,
+      const unique = assetIds.filter(
+        (id, index) => assetIds.indexOf(id) === index,
       );
-      const order =
-        siblings.reduce((max, candidate) => Math.max(max, candidate.order), -1) +
-        1;
-      const result = store.dispatch(
-        { type: "asset/move", assetId, parentId, order },
-        { label: "Move asset" },
-      );
+      const movable = unique.filter((assetId) => {
+        const asset = assets.find((candidate) => candidate.id === assetId);
+        if (!asset || asset.parentId === parentId) return false;
+        if (parentId === null) return true;
+        let cursor: AssetId | null = parentId;
+        while (cursor) {
+          if (cursor === assetId) return false;
+          cursor =
+            assets.find((candidate) => candidate.id === cursor)?.parentId ??
+            null;
+        }
+        return true;
+      });
+      if (!movable.length) return;
+      const siblingMax = assets
+        .filter(
+          (candidate) =>
+            candidate.parentId === parentId && !movable.includes(candidate.id),
+        )
+        .reduce((max, candidate) => Math.max(max, candidate.order), -1);
+      const commands: ProjectCommand[] = movable.map((assetId, index) => ({
+        type: "asset/move",
+        assetId,
+        parentId,
+        order: siblingMax + 1 + index,
+      }));
+      const result = store.transaction(commands, {
+        label: movable.length > 1 ? "Move items" : "Move asset",
+      });
       if (!result.ok) window.alert(result.error.message);
     },
     [store],
+  );
+
+  const moveAsset = React.useCallback(
+    (assetId: AssetId, parentId: AssetId | null) =>
+      moveAssets([assetId], parentId),
+    [moveAssets],
   );
 
   const cancelExport = React.useCallback(() => {
@@ -1817,8 +1870,10 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         previewAsset,
         renameAsset,
         removeAsset,
+        removeAssets,
         createFolder,
         moveAsset,
+        moveAssets,
         registerCanvas,
         registerFrameRenderer,
         importFiles,

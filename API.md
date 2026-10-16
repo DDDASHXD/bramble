@@ -269,8 +269,9 @@ For each file the workflow:
 6. decodes any audio track into 100 peak-amplitude samples per second; and
 7. updates the runtime map.
 
-`MediaWorkflowProvider` also exposes `createFolder`, `moveAsset`, and folder-aware
-`removeAsset` (recursive descendant media clip cleanup) for the browser pane.
+`MediaWorkflowProvider` also exposes `createFolder`, `moveAsset` / `moveAssets`, and
+folder-aware `removeAsset` / `removeAssets` (recursive descendant media clip cleanup,
+batched undo) for the browser pane.
 
 Video metadata width/height come from Mediabunny display size (pixel aspect and
 container rotation applied). Matching project settings to a phone portrait clip
@@ -321,9 +322,16 @@ folder surface to move/import there. Tree view lists the full hierarchy with exp
 collapse; drop onto a folder row or the Media root row to move. View mode is
 `preferences.browserView` (`grid` | `tree`), toggled from the pane toolbar. New folders
 use `asset/add` with `kind: "folder"` via `MediaWorkflowProvider.createFolder`; moves use
-`asset/move` via `moveAsset`. Import/drop and the import button place media into the
-current folder (grid) or root when the target is Media. Drag payload remains
-`application/x-skx-asset` (folders and media); the timeline still accepts media only.
+`asset/move` via `moveAsset` / `moveAssets`. Import/drop and the import button place
+media into the current folder (grid) or root when the target is Media. Drag payload
+remains `application/x-skx-asset` (folders and media); the timeline still accepts media
+only. Dragging a multi-selection moves every selected item in one undoable transaction.
+
+Selection matches desktop file browsers: click replaces the selection, Cmd/Ctrl-click
+toggles, Shift-click selects a contiguous range from the anchor through the clicked
+item (grid order or visible tree order), and dragging on empty list space draws a
+marquee (Shift/Cmd/Ctrl keeps the previous selection and adds hits). Clicking empty
+space clears the selection. The subtitle shows how many items are selected.
 
 Pasting an image (or other importable media) from the system clipboard while the
 browser pane is focused imports it into the bin root only. Double-clicking a media card
@@ -331,10 +339,11 @@ selects that source in the player’s Preview tab; timeline placement remains av
 dragging the card onto a track or onto the empty area below the last track, which
 creates a new bottom track. Right-click on empty space, a media card, or a folder opens
 a context menu for new folder, import, open, rename, move to Media, preview (media), or
-delete. Renaming uses an editable application dialog. Deletion uses an application alert
-dialog; folder delete is recursive and removes every timeline clip that references any
-descendant media in the same undoable transaction. Model assets without recovered
-runtime files are absent.
+delete (including bulk delete of the current selection). Renaming uses an editable
+application dialog. Deletion uses an application alert dialog; `removeAssets` deletes
+roots in one transaction (folder delete is recursive) and removes every timeline clip
+that references any descendant media. Model assets without recovered runtime files are
+absent.
 
 The player pane still uses tab chrome:
 compact `text-xs` labels, a `bg-background` tab bar, and a

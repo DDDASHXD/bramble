@@ -61,6 +61,16 @@ import AppPane from "../app-pane";
 import { useMediaWorkflow } from "../media-workflow";
 
 const ASSET_MIME = "application/x-skx-asset";
+const MARQUEE_THRESHOLD = 3;
+
+type MarqueeState = {
+  originX: number;
+  originY: number;
+  x: number;
+  y: number;
+  additive: boolean;
+  baseline: Set<AssetId>;
+};
 
 const mediaIcon = (asset: MediaAsset) =>
   asset.mediaKind === "audio"
@@ -69,8 +79,39 @@ const mediaIcon = (asset: MediaAsset) =>
       ? FileVideoIcon
       : FileImageIcon;
 
+const rectsIntersect = (
+  a: { left: number; top: number; right: number; bottom: number },
+  b: { left: number; top: number; right: number; bottom: number },
+) =>
+  a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+const flattenVisibleTree = (
+  assets: AssetNode[],
+  parentId: AssetId | null,
+  expanded: Set<AssetId>,
+): AssetId[] => {
+  const ids: AssetId[] = [];
+  for (const node of selectAssetChildren(assets, parentId)) {
+    ids.push(node.id);
+    if (node.kind === "folder" && expanded.has(node.id)) {
+      ids.push(...flattenVisibleTree(assets, node.id, expanded));
+    }
+  }
+  return ids;
+};
+
+const selectionClass = (selected: boolean, dragging: boolean) =>
+  selected
+    ? dragging
+      ? "border-primary bg-primary/20 opacity-70 ring-1 ring-primary"
+      : "border-primary bg-primary/15 ring-1 ring-primary"
+    : dragging
+      ? "border-primary opacity-60"
+      : "border-border bg-background/50";
+
 export default function Browser() {
   const input = React.useRef<HTMLInputElement>(null);
+  const listRef = React.useRef<HTMLDivElement>(null);
   const store = useEditorStore();
   const [draggingFiles, setDraggingFiles] = React.useState(false);
   const [dropTargetId, setDropTargetId] = React.useState<AssetId | "root" | null>(
@@ -85,9 +126,16 @@ export default function Browser() {
   const [expandedFolderIds, setExpandedFolderIds] = React.useState<Set<AssetId>>(
     () => new Set(),
   );
+  const [selectedIds, setSelectedIds] = React.useState<Set<AssetId>>(
+    () => new Set(),
+  );
+  const [selectionAnchorId, setSelectionAnchorId] =
+    React.useState<AssetId | null>(null);
+  const [marquee, setMarquee] = React.useState<MarqueeState | null>(null);
+  const marqueeRef = React.useRef<MarqueeState | null>(null);
   const [renameTarget, setRenameTarget] = React.useState<AssetNode | null>(null);
   const [renameName, setRenameName] = React.useState("");
-  const [deleteTarget, setDeleteTarget] = React.useState<AssetNode | null>(null);
+  const [deleteIds, setDeleteIds] = React.useState<AssetId[] | null>(null);
   const [newFolderOpen, setNewFolderOpen] = React.useState(false);
   const [newFolderName, setNewFolderName] = React.useState("Untitled Folder");
   const [newFolderParentId, setNewFolderParentId] = React.useState<AssetId | null>(
@@ -100,9 +148,9 @@ export default function Browser() {
     importFiles,
     previewAsset,
     renameAsset,
-    removeAsset,
+    removeAssets,
     createFolder,
-    moveAsset,
+    moveAssets,
     assets,
   } = useMediaWorkflow();
 
@@ -120,6 +168,31 @@ export default function Browser() {
   );
   const visibleNodes = selectAssetChildren(nodes, activeFolderId);
   const rootChildren = selectAssetChildren(nodes, null);
+  const selectableOrder =
+    browserView === "grid"
+      ? visibleNodes.map((node) => node.id)
+      : flattenVisibleTree(nodes, null, expandedFolderIds);
+
+  React.useEffect(() => {
+    setSelectedIds(new Set());
+    setSelectionAnchorId(null);
+  }, [activeFolderId, browserView]);
+
+  React.useEffect(() => {
+    const living = new Set(nodes.map((node) => node.id));
+    setSelectedIds((current) => {
+      let changed = false;
+      const next = new Set<AssetId>();
+      for (const id of current) {
+        if (living.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : current;
+    });
+    setSelectionAnchorId((current) =>
+      current && living.has(current) ? current : null,
+    );
+  }, [nodes]);
 
   const setBrowserView = (view: "grid" | "tree") => {
     store.updatePreferences({ browserView: view });
@@ -141,15 +214,67 @@ export default function Browser() {
       next.add(id);
       return next;
     });
+    setSelectedIds(new Set([id]));
+    setSelectionAnchorId(id);
     if (browserView === "grid") setCurrentFolderId(newFolderParentId);
   };
 
+  const selectWithModifiers = (
+    assetId: AssetId,
+    event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean },
+  ) => {
+    const additive = event.metaKey || event.ctrlKey;
+    if (additive) {
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        if (next.has(assetId)) next.delete(assetId);
+        else next.add(assetId);
+        return next;
+      });
+      setSelectionAnchorId(assetId);
+      return;
+    }
+    if (event.shiftKey && selectionAnchorId) {
+      const from = selectableOrder.indexOf(selectionAnchorId);
+      const to = selectableOrder.indexOf(assetId);
+      if (from >= 0 && to >= 0) {
+        const [lo, hi] = from < to ? [from, to] : [to, from];
+        setSelectedIds(new Set(selectableOrder.slice(lo, hi + 1)));
+        return;
+      }
+    }
+    setSelectedIds(new Set([assetId]));
+    setSelectionAnchorId(assetId);
+  };
+
+  const prepareItemInteraction = (
+    assetId: AssetId,
+    event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean },
+  ) => {
+    // Leave Shift/Cmd/Ctrl selection to click so modifiers are not applied twice.
+    if (event.shiftKey || event.metaKey || event.ctrlKey) return;
+    if (!selectedIds.has(assetId)) {
+      setSelectedIds(new Set([assetId]));
+      setSelectionAnchorId(assetId);
+    }
+  };
+
+  const idsBeingDragged = (primaryId: AssetId) => {
+    if (selectedIds.has(primaryId) && selectedIds.size > 1) {
+      return [...selectedIds];
+    }
+    return [primaryId];
+  };
+
   const canDropOnto = (targetId: AssetId | "root") => {
-    if (!draggingAssetId) return true;
+    const dragging = draggingAssetId
+      ? idsBeingDragged(draggingAssetId)
+      : [];
+    if (!dragging.length) return true;
     if (targetId === "root") return true;
-    if (draggingAssetId === targetId) return false;
+    if (dragging.includes(targetId)) return false;
     const path = selectAssetPath(nodes, targetId);
-    return !path.some((node) => node.id === draggingAssetId);
+    return !path.some((node) => dragging.includes(node.id));
   };
 
   const handleAssetDrop = (
@@ -161,7 +286,7 @@ export default function Browser() {
     event.preventDefault();
     event.stopPropagation();
     if (targetParentId !== null && !canDropOnto(targetParentId)) return true;
-    moveAsset(assetId, targetParentId);
+    moveAssets(idsBeingDragged(assetId), targetParentId);
     return true;
   };
 
@@ -177,6 +302,10 @@ export default function Browser() {
   };
 
   const beginAssetDrag = (event: React.DragEvent, assetId: AssetId) => {
+    if (!selectedIds.has(assetId)) {
+      setSelectedIds(new Set([assetId]));
+      setSelectionAnchorId(assetId);
+    }
     event.dataTransfer.setData(ASSET_MIME, assetId);
     event.dataTransfer.effectAllowed = "copyMove";
     setDraggingAssetId(assetId);
@@ -196,24 +325,173 @@ export default function Browser() {
     });
   };
 
+  const requestDelete = (node: AssetNode) => {
+    if (selectedIds.has(node.id) && selectedIds.size > 1) {
+      setDeleteIds([...selectedIds]);
+      return;
+    }
+    setDeleteIds([node.id]);
+  };
+
+  const ensureContextSelection = (assetId: AssetId) => {
+    if (!selectedIds.has(assetId)) {
+      setSelectedIds(new Set([assetId]));
+      setSelectionAnchorId(assetId);
+    }
+  };
+
+  const hitTestMarquee = React.useCallback(
+    (state: MarqueeState) => {
+      const list = listRef.current;
+      if (!list) return new Set<AssetId>();
+      const listRect = list.getBoundingClientRect();
+      const left = Math.min(state.originX, state.x);
+      const right = Math.max(state.originX, state.x);
+      const top = Math.min(state.originY, state.y);
+      const bottom = Math.max(state.originY, state.y);
+      const marqueeBox = {
+        left: listRect.left + left - list.scrollLeft,
+        right: listRect.left + right - list.scrollLeft,
+        top: listRect.top + top - list.scrollTop,
+        bottom: listRect.top + bottom - list.scrollTop,
+      };
+      const hits = new Set<AssetId>();
+      list.querySelectorAll<HTMLElement>("[data-asset-id]").forEach((el) => {
+        const id = el.dataset.assetId as AssetId | undefined;
+        if (!id) return;
+        const box = el.getBoundingClientRect();
+        if (
+          rectsIntersect(marqueeBox, {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+          })
+        ) {
+          hits.add(id);
+        }
+      });
+      if (!state.additive) return hits;
+      const next = new Set(state.baseline);
+      for (const id of hits) next.add(id);
+      return next;
+    },
+    [],
+  );
+
+  React.useEffect(() => {
+    if (!marquee) return;
+    const onMove = (event: PointerEvent) => {
+      const list = listRef.current;
+      const current = marqueeRef.current;
+      if (!list || !current) return;
+      const listRect = list.getBoundingClientRect();
+      const next: MarqueeState = {
+        ...current,
+        x: event.clientX - listRect.left + list.scrollLeft,
+        y: event.clientY - listRect.top + list.scrollTop,
+      };
+      marqueeRef.current = next;
+      setMarquee(next);
+      setSelectedIds(hitTestMarquee(next));
+    };
+    const onUp = () => {
+      const current = marqueeRef.current;
+      marqueeRef.current = null;
+      setMarquee(null);
+      if (!current) return;
+      const dx = Math.abs(current.x - current.originX);
+      const dy = Math.abs(current.y - current.originY);
+      if (dx < MARQUEE_THRESHOLD && dy < MARQUEE_THRESHOLD) {
+        if (!current.additive) {
+          setSelectedIds(new Set());
+          setSelectionAnchorId(null);
+        }
+        return;
+      }
+      const hits = hitTestMarquee(current);
+      setSelectedIds(hits);
+      const last = [...hits].at(-1) ?? null;
+      if (last) setSelectionAnchorId(last);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [hitTestMarquee, marquee !== null]);
+
+  const beginMarquee = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement).closest("[data-asset-id]")) return;
+    if ((event.target as HTMLElement).closest("button, a, input")) return;
+    const list = listRef.current;
+    if (!list) return;
+    event.preventDefault();
+    const listRect = list.getBoundingClientRect();
+    const x = event.clientX - listRect.left + list.scrollLeft;
+    const y = event.clientY - listRect.top + list.scrollTop;
+    const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+    const next: MarqueeState = {
+      originX: x,
+      originY: y,
+      x,
+      y,
+      additive,
+      baseline: additive ? new Set(selectedIds) : new Set(),
+    };
+    marqueeRef.current = next;
+    setMarquee(next);
+    if (!additive) {
+      setSelectedIds(new Set());
+      setSelectionAnchorId(null);
+    }
+  };
+
+  const marqueeStyle = (() => {
+    if (!marquee) return null;
+    const left = Math.min(marquee.originX, marquee.x);
+    const top = Math.min(marquee.originY, marquee.y);
+    const width = Math.abs(marquee.x - marquee.originX);
+    const height = Math.abs(marquee.y - marquee.originY);
+    if (width < MARQUEE_THRESHOLD && height < MARQUEE_THRESHOLD) return null;
+    return { left, top, width, height };
+  })();
+
+  const deleteTargets =
+    deleteIds
+      ?.map((id) => nodes.find((node) => node.id === id))
+      .filter((node): node is AssetNode => Boolean(node)) ?? [];
+
   const renderMediaCard = (asset: MediaAsset) => {
     const runtime = assets.get(asset.id);
     const preview =
       runtime?.thumbnail ??
       (asset.mediaKind === "svg" ? runtime?.url : undefined);
     const Icon = mediaIcon(asset);
+    const selected = selectedIds.has(asset.id);
+    const dragging =
+      draggingAssetId !== null &&
+      (draggingAssetId === asset.id ||
+        (selectedIds.has(draggingAssetId) && selected));
     const card = (
       <button
         type="button"
+        data-asset-id={asset.id}
         draggable
+        onPointerDown={(e) => prepareItemInteraction(asset.id, e)}
+        onClick={(e) => {
+          e.stopPropagation();
+          selectWithModifiers(asset.id, e);
+        }}
+        onContextMenu={() => ensureContextSelection(asset.id)}
         onDragStart={(e) => beginAssetDrag(e, asset.id)}
         onDragEnd={endAssetDrag}
         onDoubleClick={() => previewAsset(asset.id)}
-        className={`group overflow-hidden rounded border bg-background/50 text-left hover:border-primary ${
-          draggingAssetId === asset.id
-            ? "border-primary opacity-60"
-            : "border-border"
-        }`}
+        className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
       >
         <div className="flex aspect-video items-center justify-center overflow-hidden bg-black/25">
           {preview ? (
@@ -253,15 +531,27 @@ export default function Browser() {
           >
             <PencilIcon /> Rename
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => moveAsset(asset.id, null)}>
+          <ContextMenuItem
+            onClick={() =>
+              moveAssets(
+                selectedIds.has(asset.id) && selectedIds.size > 1
+                  ? [...selectedIds]
+                  : [asset.id],
+                null,
+              )
+            }
+          >
             <FolderUpIcon /> Move to Media
           </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem
             variant="destructive"
-            onClick={() => setDeleteTarget(asset)}
+            onClick={() => requestDelete(asset)}
           >
-            <Trash2Icon /> Delete
+            <Trash2Icon />{" "}
+            {selectedIds.has(asset.id) && selectedIds.size > 1
+              ? `Delete ${selectedIds.size} items`
+              : "Delete"}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -271,10 +561,22 @@ export default function Browser() {
   const renderFolderCard = (folder: AssetFolder) => {
     const childCount = selectAssetChildren(nodes, folder.id).length;
     const isDropTarget = dropTargetId === folder.id;
+    const selected = selectedIds.has(folder.id);
+    const dragging =
+      draggingAssetId !== null &&
+      (draggingAssetId === folder.id ||
+        (selectedIds.has(draggingAssetId) && selected));
     const card = (
       <button
         type="button"
+        data-asset-id={folder.id}
         draggable
+        onPointerDown={(e) => prepareItemInteraction(folder.id, e)}
+        onClick={(e) => {
+          e.stopPropagation();
+          selectWithModifiers(folder.id, e);
+        }}
+        onContextMenu={() => ensureContextSelection(folder.id)}
         onDragStart={(e) => beginAssetDrag(e, folder.id)}
         onDragEnd={endAssetDrag}
         onDragEnter={(e) => {
@@ -318,10 +620,8 @@ export default function Browser() {
         }}
         className={`group overflow-hidden rounded border text-left hover:border-primary ${
           isDropTarget
-            ? "border-primary bg-primary/10"
-            : draggingAssetId === folder.id
-              ? "border-primary opacity-60"
-              : "border-border bg-background/50"
+            ? "border-primary bg-primary/10 ring-1 ring-primary"
+            : selectionClass(selected, dragging)
         }`}
       >
         <div className="flex aspect-video items-center justify-center bg-muted/40">
@@ -359,15 +659,27 @@ export default function Browser() {
           >
             <PencilIcon /> Rename
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => moveAsset(folder.id, null)}>
+          <ContextMenuItem
+            onClick={() =>
+              moveAssets(
+                selectedIds.has(folder.id) && selectedIds.size > 1
+                  ? [...selectedIds]
+                  : [folder.id],
+                null,
+              )
+            }
+          >
             <FolderUpIcon /> Move to Media
           </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem
             variant="destructive"
-            onClick={() => setDeleteTarget(folder)}
+            onClick={() => requestDelete(folder)}
           >
-            <Trash2Icon /> Delete
+            <Trash2Icon />{" "}
+            {selectedIds.has(folder.id) && selectedIds.size > 1
+              ? `Delete ${selectedIds.size} items`
+              : "Delete"}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -383,9 +695,21 @@ export default function Browser() {
       if (node.kind === "folder") {
         const expanded = expandedFolderIds.has(node.id);
         const isDropTarget = dropTargetId === node.id;
+        const selected = selectedIds.has(node.id);
+        const dragging =
+          draggingAssetId !== null &&
+          (draggingAssetId === node.id ||
+            (selectedIds.has(draggingAssetId) && selected));
         const row = (
           <div
+            data-asset-id={node.id}
             draggable
+            onPointerDown={(e) => prepareItemInteraction(node.id, e)}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithModifiers(node.id, e);
+            }}
+            onContextMenu={() => ensureContextSelection(node.id)}
             onDragStart={(e) => beginAssetDrag(e, node.id)}
             onDragEnd={endAssetDrag}
             onDragEnter={(e) => {
@@ -424,14 +748,21 @@ export default function Browser() {
               handleFilesDrop(e, node.id);
             }}
             className={`flex w-full items-center gap-1 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
-              isDropTarget ? "bg-primary/15 ring-1 ring-primary" : ""
-            } ${draggingAssetId === node.id ? "opacity-50" : ""}`}
+              isDropTarget
+                ? "bg-primary/15 ring-1 ring-primary"
+                : selected
+                  ? "bg-primary/15 ring-1 ring-primary"
+                  : ""
+            } ${dragging ? "opacity-50" : ""}`}
             style={{ paddingLeft: 4 + depth * 12 }}
           >
             <button
               type="button"
               className="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
-              onClick={() => toggleExpanded(node.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleExpanded(node.id);
+              }}
               aria-label={expanded ? "Collapse folder" : "Expand folder"}
             >
               {expanded ? (
@@ -443,7 +774,10 @@ export default function Browser() {
             <button
               type="button"
               className="flex min-w-0 flex-1 items-center gap-1.5"
-              onClick={() => toggleExpanded(node.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                selectWithModifiers(node.id, e);
+              }}
               onDoubleClick={() => {
                 setCurrentFolderId(node.id);
                 setBrowserView("grid");
@@ -478,15 +812,27 @@ export default function Browser() {
                 >
                   <PencilIcon /> Rename
                 </ContextMenuItem>
-                <ContextMenuItem onClick={() => moveAsset(node.id, null)}>
+                <ContextMenuItem
+                  onClick={() =>
+                    moveAssets(
+                      selectedIds.has(node.id) && selectedIds.size > 1
+                        ? [...selectedIds]
+                        : [node.id],
+                      null,
+                    )
+                  }
+                >
                   <FolderUpIcon /> Move to Media
                 </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuItem
                   variant="destructive"
-                  onClick={() => setDeleteTarget(node)}
+                  onClick={() => requestDelete(node)}
                 >
-                  <Trash2Icon /> Delete
+                  <Trash2Icon />{" "}
+                  {selectedIds.has(node.id) && selectedIds.size > 1
+                    ? `Delete ${selectedIds.size} items`
+                    : "Delete"}
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
@@ -497,16 +843,28 @@ export default function Browser() {
 
       const Icon = mediaIcon(node);
       const runtime = assets.get(node.id);
+      const selected = selectedIds.has(node.id);
+      const dragging =
+        draggingAssetId !== null &&
+        (draggingAssetId === node.id ||
+          (selectedIds.has(draggingAssetId) && selected));
       const row = (
         <button
           type="button"
+          data-asset-id={node.id}
           draggable
+          onPointerDown={(e) => prepareItemInteraction(node.id, e)}
+          onClick={(e) => {
+            e.stopPropagation();
+            selectWithModifiers(node.id, e);
+          }}
+          onContextMenu={() => ensureContextSelection(node.id)}
           onDragStart={(e) => beginAssetDrag(e, node.id)}
           onDragEnd={endAssetDrag}
           onDoubleClick={() => previewAsset(node.id)}
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
-            draggingAssetId === node.id ? "opacity-50" : ""
-          }`}
+            selected ? "bg-primary/15 ring-1 ring-primary" : ""
+          } ${dragging ? "opacity-50" : ""}`}
           style={{ paddingLeft: 20 + depth * 12 }}
         >
           <Icon size={14} className="shrink-0 text-muted-foreground" />
@@ -537,15 +895,27 @@ export default function Browser() {
             >
               <PencilIcon /> Rename
             </ContextMenuItem>
-            <ContextMenuItem onClick={() => moveAsset(node.id, null)}>
+            <ContextMenuItem
+              onClick={() =>
+                moveAssets(
+                  selectedIds.has(node.id) && selectedIds.size > 1
+                    ? [...selectedIds]
+                    : [node.id],
+                  null,
+                )
+              }
+            >
               <FolderUpIcon /> Move to Media
             </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem
               variant="destructive"
-              onClick={() => setDeleteTarget(node)}
+              onClick={() => requestDelete(node)}
             >
-              <Trash2Icon /> Delete
+              <Trash2Icon />{" "}
+              {selectedIds.has(node.id) && selectedIds.size > 1
+                ? `Delete ${selectedIds.size} items`
+                : "Delete"}
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
@@ -597,7 +967,9 @@ export default function Browser() {
         <div className="min-w-0">
           <p className="text-xs font-semibold text-foreground">Media</p>
           <p className="text-[10px] text-muted-foreground">
-            Local project files and folders
+            {selectedIds.size > 0
+              ? `${selectedIds.size} selected`
+              : "Local project files and folders"}
           </p>
         </div>
         <div className="flex shrink-0 gap-1">
@@ -658,17 +1030,25 @@ export default function Browser() {
           <button
             type="button"
             className={`rounded px-1.5 py-0.5 hover:bg-muted ${
-              activeFolderId === null ? "font-semibold text-foreground" : "text-muted-foreground"
+              activeFolderId === null
+                ? "font-semibold text-foreground"
+                : "text-muted-foreground"
             }`}
             onClick={() => setCurrentFolderId(null)}
             onDragEnter={(e) => {
-              if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
+              if (
+                e.dataTransfer.types.includes(ASSET_MIME) &&
+                canDropOnto("root")
+              ) {
                 e.preventDefault();
                 setDropTargetId("root");
               }
             }}
             onDragOver={(e) => {
-              if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
+              if (
+                e.dataTransfer.types.includes(ASSET_MIME) &&
+                canDropOnto("root")
+              ) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
                 setDropTargetId("root");
@@ -722,7 +1102,22 @@ export default function Browser() {
           ))}
         </nav>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={listRef}
+        className={`relative min-h-0 flex-1 overflow-y-auto ${marquee ? "select-none" : ""}`}
+        onPointerDown={beginMarquee}
+      >
+        {marqueeStyle ? (
+          <div
+            className="pointer-events-none absolute z-20 border border-primary bg-primary/15"
+            style={{
+              left: marqueeStyle.left,
+              top: marqueeStyle.top,
+              width: marqueeStyle.width,
+              height: marqueeStyle.height,
+            }}
+          />
+        ) : null}
         {emptyMessage ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground">
             <FileVideoIcon size={25} />
@@ -735,20 +1130,26 @@ export default function Browser() {
             </p>
           </div>
         ) : browserView === "tree" ? (
-          <div className="flex flex-col gap-0.5 pr-1">
+          <div className="flex min-h-full flex-col gap-0.5 pr-1">
             <button
               type="button"
               className={`mb-1 flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] font-medium hover:bg-muted/60 ${
                 dropTargetId === "root" ? "bg-primary/15 ring-1 ring-primary" : ""
               }`}
               onDragEnter={(e) => {
-                if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
+                if (
+                  e.dataTransfer.types.includes(ASSET_MIME) &&
+                  canDropOnto("root")
+                ) {
                   e.preventDefault();
                   setDropTargetId("root");
                 }
               }}
               onDragOver={(e) => {
-                if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
+                if (
+                  e.dataTransfer.types.includes(ASSET_MIME) &&
+                  canDropOnto("root")
+                ) {
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "move";
                   setDropTargetId("root");
@@ -784,7 +1185,7 @@ export default function Browser() {
             {renderTreeRows(null, 0)}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid min-h-full grid-cols-2 content-start gap-2">
             {visibleNodes.map((node) =>
               node.kind === "folder"
                 ? renderFolderCard(node)
@@ -825,6 +1226,17 @@ export default function Browser() {
           <ContextMenuItem onClick={() => input.current?.click()}>
             <FolderUpIcon /> Import media
           </ContextMenuItem>
+          {selectedIds.size > 0 ? (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                variant="destructive"
+                onClick={() => setDeleteIds([...selectedIds])}
+              >
+                <Trash2Icon /> Delete {selectedIds.size} selected
+              </ContextMenuItem>
+            </>
+          ) : null}
           {activeFolderId ? (
             <>
               <ContextMenuSeparator />
@@ -920,17 +1332,21 @@ export default function Browser() {
         </DialogContent>
       </Dialog>
       <AlertDialog
-        open={deleteTarget !== null}
+        open={deleteIds !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
+          if (!open) setDeleteIds(null);
         }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete “{deleteTarget?.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {deleteTargets.length > 1
+                ? `Delete ${deleteTargets.length} items?`
+                : `Delete “${deleteTargets[0]?.name ?? "item"}”?`}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteTarget?.kind === "folder"
-                ? "This folder and everything inside it will be deleted. Clips using nested media will also be deleted. This can be undone."
+              {deleteTargets.some((target) => target.kind === "folder")
+                ? "Folders and everything inside them will be deleted. Clips using nested media will also be deleted. This can be undone."
                 : "Clips using this media will also be deleted. This can be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -939,21 +1355,26 @@ export default function Browser() {
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
-                if (!deleteTarget) return;
+                if (!deleteIds?.length) return;
                 if (
                   activeFolderId &&
-                  (deleteTarget.id === activeFolderId ||
-                    selectAssetPath(nodes, activeFolderId).some(
-                      (node) => node.id === deleteTarget.id,
-                    ))
+                  deleteIds.some(
+                    (id) =>
+                      id === activeFolderId ||
+                      selectAssetPath(nodes, activeFolderId).some(
+                        (node) => node.id === id,
+                      ),
+                  )
                 ) {
+                  const first = deleteIds[0];
                   const parent =
-                    nodes.find((node) => node.id === deleteTarget.id)
-                      ?.parentId ?? null;
+                    nodes.find((node) => node.id === first)?.parentId ?? null;
                   setCurrentFolderId(parent);
                 }
-                removeAsset(deleteTarget.id);
-                setDeleteTarget(null);
+                removeAssets(deleteIds);
+                setSelectedIds(new Set());
+                setSelectionAnchorId(null);
+                setDeleteIds(null);
               }}
             >
               Delete
