@@ -7,7 +7,6 @@ import {
   selectDestinationTrack,
   timeToSeconds,
   type ProjectCommand,
-  type TimelineItem,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import {
@@ -115,8 +114,10 @@ const download = (name: string, blob: Blob) => {
 
 export default function AppMenu({
   openOverlay,
+  openCommandPalette,
 }: {
   openOverlay(kind: Exclude<OverlayKind, null>): void;
+  openCommandPalette(): void;
 }) {
   const store = useEditorStore();
   const project = useEditorSelector((snapshot) => snapshot.project);
@@ -153,10 +154,11 @@ export default function AppMenu({
     separateAudio,
     handleBrowserEditShortcut,
     browserClipboard,
+    timelineClipboard,
+    setTimelineClipboard,
   } = useMediaWorkflow();
   const mediaInput = React.useRef<HTMLInputElement>(null);
   const projectInput = React.useRef<HTMLInputElement>(null);
-  const [clipboard, setClipboard] = React.useState<TimelineItem[]>([]);
   const sequence = project?.sequences.find(
     (item) => item.id === activeSequenceId,
   );
@@ -256,17 +258,17 @@ export default function AppMenu({
   };
   const copy = React.useCallback(() => {
     if (handleBrowserEditShortcut("copy")) return;
-    setClipboard(selected.map((item) => structuredClone(item)));
-  }, [handleBrowserEditShortcut, selected]);
+    setTimelineClipboard(selected.map((item) => structuredClone(item)));
+  }, [handleBrowserEditShortcut, selected, setTimelineClipboard]);
   const pasteClips = React.useCallback(() => {
     const current = store.getState();
     const active = current.project?.sequences.find(
       (item) => item.id === current.session.activeSequenceId,
     );
-    if (!active || clipboard.length === 0) return;
+    if (!active || timelineClipboard.length === 0) return;
     const target = selectDestinationTrack(current);
     if (!target) return;
-    const commands: ProjectCommand[] = clipboard.map((item, index) => ({
+    const commands: ProjectCommand[] = timelineClipboard.map((item, index) => ({
       type: "item/add",
       sequenceId: active.id,
       trackId: target.id,
@@ -280,7 +282,7 @@ export default function AppMenu({
       },
     }));
     store.transaction(commands, { label: "Paste clips" });
-  }, [clipboard, store]);
+  }, [store, timelineClipboard]);
   const paste = React.useCallback(async () => {
     const browserPaste = handleBrowserEditShortcut("paste");
     if (browserPaste === true) return;
@@ -296,9 +298,9 @@ export default function AppMenu({
   ]);
   const cut = React.useCallback(() => {
     if (handleBrowserEditShortcut("cut")) return;
-    setClipboard(selected.map((item) => structuredClone(item)));
+    setTimelineClipboard(selected.map((item) => structuredClone(item)));
     removeSelected();
-  }, [handleBrowserEditShortcut, removeSelected, selected]);
+  }, [handleBrowserEditShortcut, removeSelected, selected, setTimelineClipboard]);
   const duplicate = React.useCallback(() => {
     const browserDuplicate = handleBrowserEditShortcut("duplicate");
     if (browserDuplicate === true) return;
@@ -547,7 +549,7 @@ export default function AppMenu({
         });
         return;
       }
-      if (!clipboard.length) return;
+      if (!timelineClipboard.length) return;
       event.preventDefault();
       event.stopPropagation();
       pasteClips();
@@ -561,7 +563,7 @@ export default function AppMenu({
     };
   }, [
     addTrack,
-    clipboard.length,
+    timelineClipboard.length,
     copy,
     cut,
     duplicate,
@@ -696,7 +698,7 @@ export default function AppMenu({
               </MenubarItem>
               <MenubarItem
                 disabled={
-                  !clipboard.length &&
+                  !timelineClipboard.length &&
                   !browserClipboard &&
                   mediaPasteFocusForAction().pane !== "browser"
                 }
@@ -977,6 +979,12 @@ export default function AppMenu({
         <MenubarMenu>
           <MenubarTrigger>Help</MenubarTrigger>
           <MenubarContent className="w-52">
+            <MenubarItem onClick={openCommandPalette}>
+              Command Palette…
+              <MenubarShortcut>
+                <ShortcutLabel id="command.palette" />
+              </MenubarShortcut>
+            </MenubarItem>
             <MenubarItem onClick={() => openOverlay("shortcuts")}>
               Keyboard Shortcuts…
             </MenubarItem>

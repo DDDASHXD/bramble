@@ -36,13 +36,14 @@ import {
 import { ShortcutLabel } from "../shortcut-label";
 import {
   evaluateTimelineItem,
+  isPathAnimated,
   selectActiveSequence,
   selectFocusedItem,
   selectDestinationTrack,
   createId,
-  defaultTransform,
   timeToSeconds,
   secondsToTime,
+  upsertKeyframeAtTime,
   type ItemId,
   type SequenceId,
   type TimelineItem,
@@ -66,6 +67,9 @@ import {
 import { ensureTextFontsLoaded } from "@/lib/google-fonts";
 import { drawTextContent, textItemSize } from "@/lib/text-layout";
 import { CanvasRulers, RULER_SIZE } from "./canvas-rulers";
+import { VectorEditor } from "./vector-editor";
+import type { PlayerTab } from "../media-workflow";
+import { drawingSize, strokePenPath } from "@/lib/drawing-path";
 
 const format = (seconds: number, fps = 25) => {
   const safe = Math.max(0, seconds);
@@ -155,8 +159,10 @@ export default function Player() {
   const {
     assets,
     previewAssetId,
+    vectorAssetId,
     playerTab,
     setPlayerTab,
+    openVectorEditor,
     registerCanvas,
     registerFrameRenderer,
     exporting,
@@ -575,15 +581,7 @@ export default function Player() {
       const shapeData = item.shape?.data as
         | { width?: number; height?: number }
         | undefined;
-      const drawingPoints = item.drawing?.points ?? [];
-      const drawingWidth = drawingPoints.length
-        ? Math.max(...drawingPoints.map((point) => point.x)) -
-          Math.min(...drawingPoints.map((point) => point.x))
-        : 0;
-      const drawingHeight = drawingPoints.length
-        ? Math.max(...drawingPoints.map((point) => point.y)) -
-          Math.min(...drawingPoints.map((point) => point.y))
-        : 0;
+      const drawn = item.kind === "drawing" ? drawingSize(item.drawing) : null;
       return {
         width:
           item.kind === "text"
@@ -591,7 +589,7 @@ export default function Player() {
             : item.kind === "shape"
               ? (shapeData?.width ?? 340)
               : item.kind === "drawing"
-                ? Math.max(20, drawingWidth)
+                ? drawn!.width
                 : asset?.width || 400,
         height:
           item.kind === "text"
@@ -599,7 +597,7 @@ export default function Player() {
             : item.kind === "shape"
               ? (shapeData?.height ?? 340)
               : item.kind === "drawing"
-                ? Math.max(20, drawingHeight)
+                ? drawn!.height
                 : asset?.height || 225,
       };
     },
@@ -642,6 +640,14 @@ export default function Player() {
       })) {
         const item = evaluateTimelineItem(sourceItem, playhead);
         if (!item.enabled || !activeAt(item, playhead) || item.kind === "transition")
+          continue;
+        // Hide the drawing under edit so the vector overlay is the sole stroke.
+        if (
+          playerTab === "vector" &&
+          vectorAssetId &&
+          item.kind === "drawing" &&
+          item.assetId === vectorAssetId
+        )
           continue;
         ctx.save();
         const visual = transitionDrawState(
@@ -716,17 +722,7 @@ export default function Player() {
             ctx.stroke();
           }
         } else if (item.kind === "drawing" && item.drawing?.points.length) {
-          ctx.beginPath();
-          item.drawing.points.forEach((point, index) => {
-            if (index === 0) ctx.moveTo(point.x, point.y);
-            else ctx.lineTo(point.x, point.y);
-          });
-          if (item.drawing.closed) ctx.closePath();
-          ctx.strokeStyle = item.drawing.color ?? "#ffffff";
-          ctx.lineWidth = item.drawing.width ?? 8;
-          ctx.lineCap = "round";
-          ctx.lineJoin = "round";
-          ctx.stroke();
+          strokePenPath(ctx, item.drawing);
         } else if (item.assetId) {
           const runtime = assets.get(item.assetId);
           const sourceTime =
@@ -836,11 +832,13 @@ export default function Player() {
     ensureMedia,
     playbackResolution,
     playhead,
+    playerTab,
     sequenceWidth,
     sequenceHeight,
     sequence,
     session.playing,
     frameVersion,
+    vectorAssetId,
   ]);
   React.useEffect(() => {
     draw();
@@ -1249,75 +1247,18 @@ export default function Player() {
       x: ((event.clientX - rect.left) * sequence.width) / rect.width,
       y: ((event.clientY - rect.top) * sequence.height) / rect.height,
     };
-    let points = [{ x: 0, y: 0, pressure: event.pressure || 0.5 }];
     const created = addDrawing({
       position: origin,
-      drawing: { points, closed: false, color: "#ffffff", width: 8 },
+      drawing: { points: [], closed: false, color: "#ffffff", width: 8 },
     });
-    if (!created) return false;
-    const { itemId, trackId } = created;
-    const move = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== event.pointerId || !canvas.current) return;
-      const bounds = canvas.current.getBoundingClientRect();
-      points = [
-        ...points,
-        {
-          x:
-            ((moveEvent.clientX - bounds.left) * sequence.width) / bounds.width -
-            origin.x,
-          y:
-            ((moveEvent.clientY - bounds.top) * sequence.height) / bounds.height -
-            origin.y,
-          pressure: moveEvent.pressure || 0.5,
-        },
-      ];
-      patchItem(
-        sequence.id,
-        trackId,
-        itemId,
-        { drawing: { points, closed: false, color: "#ffffff", width: 8 } },
-        { mergeKey: `draw:${itemId}` },
-      );
-    };
-    const end = (endEvent: PointerEvent) => {
-      if (endEvent.pointerId !== event.pointerId) return;
-      const minX = Math.min(...points.map((point) => point.x)),
-        maxX = Math.max(...points.map((point) => point.x));
-      const minY = Math.min(...points.map((point) => point.y)),
-        maxY = Math.max(...points.map((point) => point.y));
-      const offset = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
-      const normalized = points.map((point) => ({
-        ...point,
-        x: point.x - offset.x,
-        y: point.y - offset.y,
-      }));
-      patchItem(
-        sequence.id,
-        trackId,
-        itemId,
-        {
-          transform: {
-            ...defaultTransform(),
-            position: { x: origin.x + offset.x, y: origin.y + offset.y },
-          },
-          drawing: {
-            points: normalized,
-            closed: false,
-            color: "#ffffff",
-            width: 8,
-          },
-        },
-        { mergeKey: `draw:${itemId}` },
-      );
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
-      window.removeEventListener("pointercancel", end);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end);
-    window.addEventListener("pointercancel", end);
-    return true;
+    return Boolean(created);
   };
+
+  React.useEffect(() => {
+    if (focused?.kind === "drawing" && focused.assetId) {
+      openVectorEditor(focused.assetId);
+    }
+  }, [focused?.assetId, focused?.id, focused?.kind, openVectorEditor]);
   const collectSnapGuides = React.useCallback(
     (excludeItemId?: ItemId | null, excludeGuideId?: string | null) => {
       const state = store.getState();
@@ -1516,7 +1457,8 @@ export default function Player() {
           }
         : null;
     let keyframes = currentItem?.keyframes;
-    if (currentTrack?.keyframesEnabled && currentItem) {
+    let keyed = false;
+    if (currentItem) {
       const localTime = Math.max(
         0,
         timeToSeconds(state.session.playhead) - timeToSeconds(currentItem.range.start),
@@ -1531,23 +1473,15 @@ export default function Player() {
           ["transform.scale.y", transform.scale.y],
         );
       }
-      keyframes = { ...currentItem.keyframes };
       for (const [path, value] of values) {
-        const frames = [...(keyframes[path] ?? [])];
-        const existing = frames.findIndex(
-          (frame) => Math.abs(timeToSeconds(frame.time) - localTime) < 0.0005,
+        if (!isPathAnimated(currentItem, path)) continue;
+        keyframes = upsertKeyframeAtTime(
+          { ...currentItem, keyframes },
+          path,
+          localTime,
+          value,
         );
-        if (existing >= 0) frames[existing] = { ...frames[existing]!, value };
-        else
-          frames.push({
-            time: secondsToTime(localTime),
-            value,
-            easing: "linear",
-          });
-        frames.sort(
-          (first, second) => timeToSeconds(first.time) - timeToSeconds(second.time),
-        );
-        keyframes[path] = frames;
+        keyed = true;
       }
     }
     patchItem(
@@ -1557,22 +1491,24 @@ export default function Player() {
       {
         transform,
         ...(textBoxResize ? { text: textBoxResize } : {}),
-        ...(currentTrack?.keyframesEnabled ? { keyframes } : {}),
+        ...(keyed ? { keyframes } : {}),
       },
       { mergeKey: g.historyKey },
     );
   };
+  const resolvePlayerTab = (value: string): PlayerTab =>
+    value === "preview" ? "preview" : value === "vector" ? "vector" : "timeline";
+
   return (
     <Tabs
       value={playerTab}
-      onValueChange={(value) =>
-        setPlayerTab(value === "preview" ? "preview" : "timeline")
-      }
+      onValueChange={(value) => setPlayerTab(resolvePlayerTab(value))}
       className="h-full w-full"
     >
       <TabsList className="shrink-0">
         <TabsTrigger value="timeline">Timeline</TabsTrigger>
         <TabsTrigger value="preview">Preview</TabsTrigger>
+        <TabsTrigger value="vector">Vector</TabsTrigger>
       </TabsList>
       <TabsContent
         value="timeline"
@@ -1956,6 +1892,13 @@ export default function Player() {
             )
           ) : null}
         </div>
+      </TabsContent>
+      <TabsContent
+        value="vector"
+        keepMounted
+        className="min-h-0 overflow-hidden rounded-sm rounded-tl-none"
+      >
+        <VectorEditor />
       </TabsContent>
     </Tabs>
   );

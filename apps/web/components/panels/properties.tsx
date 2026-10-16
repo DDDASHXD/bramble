@@ -2,14 +2,12 @@
 import React from "react";
 import {
   evaluateTimelineItem,
-  keyframePointId,
-  secondsToTime,
+  isPathAnimated,
   selectActiveSequence,
   selectFocusedItem,
   timeToSeconds,
+  upsertKeyframeAtTime,
   type JsonValue,
-  type KeyframeEasing,
-  type ProjectCommand,
   type TimelineItem,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
@@ -25,6 +23,12 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select";
 import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@workspace/ui/components/tabs";
+import {
   AlignCenterHorizontalIcon,
   AlignCenterVerticalIcon,
   AlignEndHorizontalIcon,
@@ -36,7 +40,6 @@ import {
   Volume2Icon,
   VolumeXIcon,
   AudioLinesIcon,
-  DiamondIcon,
 } from "lucide-react";
 import {
   TRANSITIONS,
@@ -47,9 +50,11 @@ import {
 import { flippedScalePatch, type FlipAxis } from "@/lib/item-flip";
 import { fontEntryFor } from "@/lib/google-fonts";
 import { measureTextBox, textItemSize } from "@/lib/text-layout";
+import { drawingSize } from "@/lib/drawing-path";
 import { FontPicker } from "../font-picker";
 import { useShortcutLabel } from "../shortcut-label";
 import { TransitionGrid } from "./transition-grid";
+import { EffectsPanel } from "./effects";
 import { useMediaWorkflow } from "../media-workflow";
 
 const TEXT_WEIGHTS = [
@@ -63,74 +68,6 @@ const TEXT_WEIGHTS = [
   { value: 800, label: "Extra bold" },
   { value: 900, label: "Black" },
 ] as const;
-
-const EASINGS: Array<{ value: KeyframeEasing; label: string }> = [
-  { value: "linear", label: "Linear" },
-  { value: "ease", label: "Ease" },
-  { value: "ease-in", label: "Ease in" },
-  { value: "ease-out", label: "Ease out" },
-  { value: "ease-in-out", label: "Ease in out" },
-  { value: "hold", label: "Hold" },
-  { value: "spring", label: "Spring" },
-  { value: "spring-gentle", label: "Spring gentle" },
-  { value: "spring-bouncy", label: "Spring bouncy" },
-];
-
-const KeyframeFieldContext = React.createContext<{
-  enabled: boolean;
-  localTime: number;
-  keyframes: TimelineItem["keyframes"];
-  put(path: string, value: JsonValue): void;
-  remove(path: string): void;
-} | null>(null);
-
-const KeyframeField = ({
-  label,
-  path,
-  value,
-  children,
-}: {
-  label: string;
-  path: string;
-  value: JsonValue;
-  children: React.ReactNode;
-}) => {
-  const context = React.useContext(KeyframeFieldContext);
-  const hasPoint = Boolean(
-    context?.keyframes?.[path]?.some(
-      (frame) => Math.abs(timeToSeconds(frame.time) - context.localTime) < 0.0005,
-    ),
-  );
-  return (
-    <PcField
-      label={label}
-      action={
-        context?.enabled ? (
-          <Button
-            type="button"
-            size="icon-sm"
-            variant={hasPoint ? "secondary" : "ghost"}
-            aria-label={
-              hasPoint ? `Remove ${label} keyframe` : `Add ${label} keyframe`
-            }
-            title={
-              hasPoint
-                ? `Remove ${label} keyframe at playhead`
-                : `Add ${label} keyframe at playhead`
-            }
-            onClick={() =>
-              hasPoint ? context.remove(path) : context.put(path, value)
-            }
-          >
-            <DiamondIcon />
-          </Button>
-        ) : undefined
-      }
-    >
-      {children}
-    </PcField>
-  );
-};
 
 export default function Properties() {
   const store = useEditorStore();
@@ -153,48 +90,9 @@ export default function Properties() {
   const selectedKeyframeIds = useEditorSelector(
     (state) => state.session.selectedKeyframeIds,
   );
-  const setSelectedEasing = (easing: KeyframeEasing) => {
-    if (!sequence || !selectedKeyframeIds.length) return;
-    const selected = new Set(selectedKeyframeIds);
-    const commands: ProjectCommand[] = [];
-    for (const candidateTrack of sequence.tracks)
-      for (const candidateItem of candidateTrack.items) {
-        let changed = false;
-        const keyframes = Object.fromEntries(
-          Object.entries(candidateItem.keyframes ?? {}).map(([path, frames]) => {
-            const selectedTimes = frames
-              .filter((frame) =>
-                  selected.has(keyframePointId(candidateItem.id, path, frame.time)),
-                )
-              .map((frame) => timeToSeconds(frame.time));
-            if (!selectedTimes.length) return [path, frames];
-            const minimum = Math.min(...selectedTimes);
-            const maximum = Math.max(...selectedTimes);
-            const next = frames.map((frame) => {
-              const time = timeToSeconds(frame.time);
-              const inSelectedInterval =
-                selectedTimes.length > 1
-                  ? time >= minimum && time < maximum
-                  : selectedTimes.includes(time);
-              if (!inSelectedInterval) return frame;
-              changed = true;
-              return { ...frame, easing };
-            });
-            return [path, next];
-          }),
-        );
-        if (changed)
-          commands.push({
-            type: "item/update",
-            sequenceId: sequence.id,
-            trackId: candidateTrack.id,
-            itemId: candidateItem.id,
-            patch: { keyframes },
-          });
-      }
-    if (commands.length)
-      store.transaction(commands, { label: "Change keyframe easing" });
-  };
+  const [panelTab, setPanelTab] = React.useState<"properties" | "effects">(
+    "properties",
+  );
   const patch = (next: Partial<Omit<TimelineItem, "id">>) => {
     if (item && sequence && track)
       patchItem(sequence.id, track.id, item.id, next, {
@@ -205,12 +103,36 @@ export default function Properties() {
   const flipVerticalShortcut = useShortcutLabel("clip.flipVertical");
   if (!item)
     return (
-      <AppPane className="h-full">
-        <p className="text-xs font-semibold">Properties</p>
-        <div className="flex flex-1 items-center justify-center text-center text-[11px] text-muted-foreground">
-          Select a timeline or canvas element to edit it.
-        </div>
-      </AppPane>
+      <Tabs
+        value={panelTab}
+        onValueChange={(value) =>
+          setPanelTab(value === "effects" ? "effects" : "properties")
+        }
+        className="h-full w-full"
+      >
+        <TabsList className="shrink-0">
+          <TabsTrigger value="properties">Properties</TabsTrigger>
+          <TabsTrigger value="effects">Effects</TabsTrigger>
+        </TabsList>
+        <TabsContent
+          value="properties"
+          className="min-h-0 rounded-sm rounded-tl-none"
+        >
+          <AppPane className="h-full rounded-tl-none">
+            <div className="flex flex-1 items-center justify-center text-center text-[11px] text-muted-foreground">
+              Select a timeline or canvas element to edit it.
+            </div>
+          </AppPane>
+        </TabsContent>
+        <TabsContent
+          value="effects"
+          className="min-h-0 rounded-sm rounded-tl-none"
+        >
+          <AppPane className="h-full overflow-hidden rounded-tl-none p-0 focus:after:ring-0">
+            <EffectsPanel />
+          </AppPane>
+        </TabsContent>
+      </Tabs>
     );
   const selectedItemTarget = [...selectedKeyframeIds]
     .reverse()
@@ -232,26 +154,15 @@ export default function Properties() {
     item,
     timeToSeconds(item.range.start) + localTime,
   );
-  const selectedKeyframeSet = new Set(selectedKeyframeIds);
-  const selectedEasings = [
-    ...new Set(
-      sequence?.tracks.flatMap((candidateTrack) =>
-        candidateTrack.items.flatMap((candidateItem) =>
-          Object.entries(candidateItem.keyframes ?? {}).flatMap(([path, frames]) =>
-            frames.flatMap((frame) =>
-              selectedKeyframeSet.has(
-                keyframePointId(candidateItem.id, path, frame.time),
-              )
-                ? [frame.easing]
-                : [],
-            ),
-          ),
-        ),
-      ) ?? [],
-    ),
-  ];
-  const putKeyframe = (path: string, value: JsonValue) => {
-    if (!sequence || !track?.keyframesEnabled) return;
+  const keyframedPatch = (
+    path: string,
+    value: JsonValue,
+    next: Partial<Omit<TimelineItem, "id">>,
+  ) => {
+    if (!isPathAnimated(item, path)) {
+      patch(next);
+      return;
+    }
     const selectedTarget = [...selectedKeyframeIds]
       .reverse()
       .map((key) => key.split("|"))
@@ -261,38 +172,10 @@ export default function Properties() {
       );
     const selectedTime = selectedTarget ? Number(selectedTarget[2]) : Number.NaN;
     const targetTime = Number.isFinite(selectedTime) ? selectedTime : localTime;
-    const frames = [...(item.keyframes?.[path] ?? [])];
-    const existing = frames.findIndex(
-      (frame) => Math.abs(timeToSeconds(frame.time) - targetTime) < 0.0005,
-    );
-    const frame = { time: secondsToTime(targetTime), value, easing: "linear" as const };
-    if (existing >= 0) frames[existing] = { ...frames[existing]!, value };
-    else frames.push(frame);
-    frames.sort((a, b) => timeToSeconds(a.time) - timeToSeconds(b.time));
-    patch({ keyframes: { ...item.keyframes, [path]: frames } });
-  };
-  const removeKeyframe = (path: string) => {
-    if (!sequence || !track?.keyframesEnabled) return;
-    const frames = (item.keyframes?.[path] ?? []).filter(
-      (frame) => Math.abs(timeToSeconds(frame.time) - localTime) >= 0.0005,
-    );
-    const next = { ...item.keyframes };
-    if (frames.length) next[path] = frames;
-    else delete next[path];
-    patch({ keyframes: Object.keys(next).length ? next : undefined });
-    store.updateSession({
-      selectedKeyframeIds: selectedKeyframeIds.filter(
-        (key) => key !== keyframePointId(item.id, path, secondsToTime(localTime)),
-      ),
+    patch({
+      ...next,
+      keyframes: upsertKeyframeAtTime(item, path, targetTime, value),
     });
-  };
-  const keyframedPatch = (
-    path: string,
-    value: JsonValue,
-    next: Partial<Omit<TimelineItem, "id">>,
-  ) => {
-    patch(next);
-    if (track?.keyframesEnabled) putKeyframe(path, value);
   };
   const focusedAsset = item.assetId
     ? projectAssets?.find((asset) => asset.id === item.assetId)
@@ -318,15 +201,8 @@ export default function Properties() {
         sides?: number;
       }
     | undefined;
-  const drawingPoints = displayedItem.drawing?.points ?? [];
-  const drawingWidth = drawingPoints.length
-    ? Math.max(...drawingPoints.map((point) => point.x)) -
-      Math.min(...drawingPoints.map((point) => point.x))
-    : 0;
-  const drawingHeight = drawingPoints.length
-    ? Math.max(...drawingPoints.map((point) => point.y)) -
-      Math.min(...drawingPoints.map((point) => point.y))
-    : 0;
+  const drawnSize =
+    item.kind === "drawing" ? drawingSize(displayedItem.drawing) : null;
   const textSize =
     item.kind === "text" ? textItemSize(displayedItem) : { width: 0, height: 0 };
   const clipWidth =
@@ -335,7 +211,7 @@ export default function Properties() {
       : item.kind === "shape"
         ? (shapeData?.width ?? 340)
         : item.kind === "drawing"
-          ? Math.max(20, drawingWidth)
+          ? drawnSize!.width
           : focusedAsset?.kind === "media"
             ? (focusedAsset.metadata?.width ?? 400)
             : 400;
@@ -345,7 +221,7 @@ export default function Properties() {
       : item.kind === "shape"
         ? (shapeData?.height ?? 340)
         : item.kind === "drawing"
-          ? Math.max(20, drawingHeight)
+          ? drawnSize!.height
           : focusedAsset?.kind === "media"
             ? (focusedAsset.metadata?.height ?? 225)
             : 225;
@@ -410,45 +286,26 @@ export default function Properties() {
       item.kind === "text") &&
     !isTransitionItem(item);
   return (
-    <KeyframeFieldContext.Provider
-      value={{
-        enabled: Boolean(track?.keyframesEnabled),
-        localTime,
-        keyframes: item.keyframes,
-        put: putKeyframe,
-        remove: removeKeyframe,
-      }}
+    <Tabs
+      value={panelTab}
+      onValueChange={(value) =>
+        setPanelTab(value === "effects" ? "effects" : "properties")
+      }
+      className="h-full w-full"
     >
-      <AppPane className="h-full gap-3 overflow-y-auto p-3">
+      <TabsList className="shrink-0">
+        <TabsTrigger value="properties">Properties</TabsTrigger>
+        <TabsTrigger value="effects">Effects</TabsTrigger>
+      </TabsList>
+      <TabsContent
+        value="properties"
+        className="min-h-0 overflow-hidden rounded-sm rounded-tl-none"
+      >
+      <AppPane className="h-full gap-3 overflow-y-auto rounded-tl-none p-3">
         <div>
           <p className="text-xs font-semibold text-foreground">{item.name}</p>
           <p className="text-[10px] uppercase text-muted-foreground">{item.kind}</p>
         </div>
-        {selectedKeyframeIds.length > 0 && (
-          <CollapsiblePanel title="Keyframes">
-            <PcField label="Easing">
-              <Select
-                value={selectedEasings.length === 1 ? selectedEasings[0] : null}
-                onValueChange={(value) =>
-                  value && setSelectedEasing(value as KeyframeEasing)
-                }
-              >
-                <SelectTrigger size="sm" className="w-full text-[11px]">
-                  <SelectValue
-                    placeholder={selectedEasings.length > 1 ? "Mixed" : "Choose easing"}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  {EASINGS.map((easing) => (
-                    <SelectItem key={easing.value} value={easing.value}>
-                      {easing.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </PcField>
-          </CollapsiblePanel>
-        )}
         {TRANSITIONS_ENABLED && item.kind === "transition" && (
           <CollapsiblePanel title="Transitions">
             <TransitionGrid
@@ -545,11 +402,7 @@ export default function Properties() {
                 </SelectContent>
               </Select>
             </PcField>
-            <KeyframeField
-              label="Font size"
-              path="text.style.fontSize"
-              value={displayedItem.text?.style.fontSize ?? item.text.style.fontSize}
-            >
+            <PcField label="Font size">
               <PcNumber
                 min={1}
                 value={displayedItem.text?.style.fontSize ?? item.text.style.fontSize}
@@ -562,12 +415,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Color"
-              path="text.style.color"
-              value={displayedItem.text?.style.color ?? item.text.style.color}
-            >
+            </PcField>
+            <PcField label="Color">
               <PcColor
                 value={displayedItem.text?.style.color ?? item.text.style.color}
                 onChange={(color) =>
@@ -579,7 +428,7 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
+            </PcField>
             <PcField label="Align">
               <div className="flex overflow-hidden rounded-lg bg-muted">
                 {(
@@ -742,11 +591,7 @@ export default function Properties() {
         )}
         {item.kind === "shape" && item.shape && shapeData && (
           <CollapsiblePanel title="Shape">
-            <KeyframeField
-              label="Width"
-              path="shape.data.width"
-              value={shapeData.width ?? 340}
-            >
+            <PcField label="Width">
               <PcNumber
                 min={1}
                 value={shapeData.width ?? 340}
@@ -756,12 +601,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Height"
-              path="shape.data.height"
-              value={shapeData.height ?? 340}
-            >
+            </PcField>
+            <PcField label="Height">
               <PcNumber
                 min={1}
                 value={shapeData.height ?? 340}
@@ -771,13 +612,9 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
+            </PcField>
             {item.shape.kind === "polygon" && (
-              <KeyframeField
-                label="Sides"
-                path="shape.data.sides"
-                value={shapeData.sides ?? 5}
-              >
+              <PcField label="Sides">
                 <PcNumber
                   min={3}
                   max={24}
@@ -791,14 +628,10 @@ export default function Properties() {
                     })
                   }
                 />
-              </KeyframeField>
+              </PcField>
             )}
             {item.shape.kind !== "line" && (
-              <KeyframeField
-                label="Fill"
-                path="shape.data.fill"
-                value={shapeData.fill ?? "#ffffff"}
-              >
+              <PcField label="Fill">
                 <PcColor
                   value={shapeData.fill ?? "#ffffff"}
                   onChange={(fill) =>
@@ -807,13 +640,9 @@ export default function Properties() {
                     })
                   }
                 />
-              </KeyframeField>
+              </PcField>
             )}
-            <KeyframeField
-              label="Outline"
-              path="shape.data.stroke"
-              value={shapeData.stroke ?? "#000000"}
-            >
+            <PcField label="Outline">
               <PcColor
                 value={shapeData.stroke ?? "#000000"}
                 onChange={(stroke) =>
@@ -822,12 +651,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Outline width"
-              path="shape.data.strokeWidth"
-              value={shapeData.strokeWidth ?? 0}
-            >
+            </PcField>
+            <PcField label="Outline width">
               <PcNumber
                 min={0}
                 value={shapeData.strokeWidth ?? 0}
@@ -837,16 +662,12 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
+            </PcField>
           </CollapsiblePanel>
         )}
         {item.kind === "drawing" && item.drawing && (
           <CollapsiblePanel title="Drawing">
-            <KeyframeField
-              label="Color"
-              path="drawing.color"
-              value={displayedItem.drawing?.color ?? "#ffffff"}
-            >
+            <PcField label="Color">
               <PcColor
                 value={displayedItem.drawing?.color ?? "#ffffff"}
                 onChange={(color) =>
@@ -855,12 +676,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Width"
-              path="drawing.width"
-              value={displayedItem.drawing?.width ?? 8}
-            >
+            </PcField>
+            <PcField label="Width">
               <PcNumber
                 min={1}
                 max={200}
@@ -871,7 +688,7 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
+            </PcField>
           </CollapsiblePanel>
         )}
         {item.kind === "clip" && (
@@ -895,11 +712,7 @@ export default function Properties() {
                 </Button>
               </div>
             )}
-            <KeyframeField
-              label="Volume (%)"
-              path="audio.volume"
-              value={displayedItem.audio?.volume ?? 1}
-            >
+            <PcField label="Volume (%)">
               <PcNumber
                 min={0}
                 max={200}
@@ -915,12 +728,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Pan"
-              path="audio.pan"
-              value={displayedItem.audio?.pan ?? 0}
-            >
+            </PcField>
+            <PcField label="Pan">
               <PcNumber
                 min={-1}
                 max={1}
@@ -936,7 +745,7 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
+            </PcField>
             <div className="flex items-center justify-between px-2 py-1">
               <span className="text-[11px] text-muted-foreground">Mute</span>
               <Button
@@ -1010,11 +819,7 @@ export default function Properties() {
         )}
         {!isAudioOnly && item.kind !== "transition" && (
           <CollapsiblePanel key={item.id} title="Transform">
-            <KeyframeField
-              label="Position X"
-              path="transform.position.x"
-              value={transform.position.x}
-            >
+            <PcField label="Position X">
               <PcNumber
                 value={transform.position.x}
                 onChange={(x) =>
@@ -1023,12 +828,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Position Y"
-              path="transform.position.y"
-              value={transform.position.y}
-            >
+            </PcField>
+            <PcField label="Position Y">
               <PcNumber
                 value={transform.position.y}
                 onChange={(y) =>
@@ -1037,12 +838,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Scale X"
-              path="transform.scale.x"
-              value={transform.scale.x}
-            >
+            </PcField>
+            <PcField label="Scale X">
               <PcNumber
                 step={0.05}
                 value={transform.scale.x}
@@ -1052,12 +849,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Scale Y"
-              path="transform.scale.y"
-              value={transform.scale.y}
-            >
+            </PcField>
+            <PcField label="Scale Y">
               <PcNumber
                 step={0.05}
                 value={transform.scale.y}
@@ -1067,12 +860,8 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
-            <KeyframeField
-              label="Rotation"
-              path="transform.rotation"
-              value={transform.rotation}
-            >
+            </PcField>
+            <PcField label="Rotation">
               <PcNumber
                 value={transform.rotation}
                 onChange={(rotation) =>
@@ -1081,7 +870,7 @@ export default function Properties() {
                   })
                 }
               />
-            </KeyframeField>
+            </PcField>
             <PcField label="Flip">
               <div className="flex overflow-hidden rounded-lg bg-muted">
                 <Button
@@ -1108,7 +897,7 @@ export default function Properties() {
                 </Button>
               </div>
             </PcField>
-            <KeyframeField label="Opacity" path="opacity" value={displayedItem.opacity}>
+            <PcField label="Opacity">
               <PcNumber
                 min={0}
                 max={100}
@@ -1119,29 +908,33 @@ export default function Properties() {
                   keyframedPatch("opacity", opacity, { opacity });
                 }}
               />
-            </KeyframeField>
+            </PcField>
           </CollapsiblePanel>
         )}
         {item.kind === "clip" && !isAudioOnly && (
           <CollapsiblePanel title="Crop (%)">
             {(["left", "top", "right", "bottom"] as const).map((key) => (
-              <KeyframeField
-                key={key}
-                label={key[0]!.toUpperCase() + key.slice(1)}
-                path={`crop.${key}`}
-                value={crop[key]}
-              >
+              <PcField key={key} label={key[0]!.toUpperCase() + key.slice(1)}>
                 <PcNumber
                   min={0}
                   max={90}
                   value={crop[key]}
                   onChange={(value) => patchCrop(key, value)}
                 />
-              </KeyframeField>
+              </PcField>
             ))}
           </CollapsiblePanel>
         )}
       </AppPane>
-    </KeyframeFieldContext.Provider>
+      </TabsContent>
+      <TabsContent
+        value="effects"
+        className="min-h-0 overflow-hidden rounded-sm rounded-tl-none"
+      >
+        <AppPane className="h-full overflow-hidden rounded-tl-none p-0 focus:after:ring-0">
+          <EffectsPanel />
+        </AppPane>
+      </TabsContent>
+    </Tabs>
   );
 }

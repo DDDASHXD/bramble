@@ -18,6 +18,7 @@ import {
   ProjectSettingsOverlay,
   type OverlayKind,
 } from "./editor-overlays";
+import { CommandPalette } from "./command-palette";
 import { makeProject } from "./project-utils";
 
 export const AppProviders = ({ children }: { children: React.ReactNode }) => (
@@ -34,6 +35,7 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
   const project = useEditorSelector((state) => state.project);
   const { createProject, exportProject } = useMediaWorkflow();
   const [overlay, setOverlay] = React.useState<OverlayKind>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -44,8 +46,16 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
 
   return (
     <div className="flex h-screen min-h-0 flex-col gap-0.5 overflow-hidden overscroll-none">
-      <AppMenu openOverlay={setOverlay} />
+      <AppMenu
+        openOverlay={setOverlay}
+        openCommandPalette={() => setCommandPaletteOpen(true)}
+      />
       {children}
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        openOverlay={setOverlay}
+      />
       {overlay === "new" && (
         <NewProjectOverlay
           onClose={project ? () => setOverlay(null) : undefined}

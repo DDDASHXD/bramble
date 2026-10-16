@@ -163,6 +163,7 @@ export default function Browser() {
   const {
     importFiles,
     previewAsset,
+    openVectorEditor,
     renameAsset,
     removeAssets,
     createFolder,
@@ -176,6 +177,14 @@ export default function Browser() {
     browserClipboard,
     assets,
   } = useMediaWorkflow();
+
+  const openGraphic = React.useCallback(
+    (node: GraphicAsset) => {
+      if (node.graphicKind === "drawing") openVectorEditor(node.id);
+      else addAssetToTimeline(node.id);
+    },
+    [addAssetToTimeline, openVectorEditor],
+  );
 
   const folderExists =
     currentFolderId === null ||
@@ -960,7 +969,7 @@ export default function Browser() {
           onDragStart={(e) => beginAssetDrag(e, node.id)}
           onDragEnd={endAssetDrag}
           onDoubleClick={() =>
-            isGraphic ? addAssetToTimeline(node.id) : previewAsset(node.id)
+            isGraphic ? openGraphic(node) : previewAsset(node.id)
           }
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
             selected ? "bg-primary/15 ring-1 ring-primary" : ""
@@ -985,9 +994,16 @@ export default function Browser() {
           <ContextMenuTrigger render={row} />
           <ContextMenuContent>
             {isGraphic ? (
-              <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
-                <Icon /> Add to timeline
-              </ContextMenuItem>
+              <>
+                {node.graphicKind === "drawing" ? (
+                  <ContextMenuItem onClick={() => openVectorEditor(node.id)}>
+                    <PencilIcon /> Edit drawing
+                  </ContextMenuItem>
+                ) : null}
+                <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
+                  <Icon /> Add to timeline
+                </ContextMenuItem>
+              </>
             ) : (
               <ContextMenuItem onClick={() => previewAsset(node.id)}>
                 <EyeIcon /> Preview
@@ -1056,7 +1072,7 @@ export default function Browser() {
         onContextMenu={() => ensureContextSelection(graphic.id)}
         onDragStart={(e) => beginAssetDrag(e, graphic.id)}
         onDragEnd={endAssetDrag}
-        onDoubleClick={() => addAssetToTimeline(graphic.id)}
+        onDoubleClick={() => openGraphic(graphic)}
         className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
       >
         <div className="flex aspect-video items-center justify-center bg-muted/40">
@@ -1077,6 +1093,11 @@ export default function Browser() {
       <ContextMenu key={graphic.id}>
         <ContextMenuTrigger render={card} />
         <ContextMenuContent>
+          {graphic.graphicKind === "drawing" ? (
+            <ContextMenuItem onClick={() => openVectorEditor(graphic.id)}>
+              <PencilIcon /> Edit drawing
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuItem onClick={() => addAssetToTimeline(graphic.id)}>
             <Icon /> Add to timeline
           </ContextMenuItem>

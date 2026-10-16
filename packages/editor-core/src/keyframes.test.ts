@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultTransform,
+  disablePathAnimation,
+  enablePathAnimation,
   evaluateTimelineItem,
+  isPathAnimated,
   keyframePointId,
   mediaTime,
   selectKeyframeLane,
@@ -80,5 +83,21 @@ describe("timeline keyframes", () => {
     const second = keyframePointId(item.id, "opacity", mediaTime(1_000_000));
     expect(first).toBe(second);
     expect(first.endsWith("|1.000000")).toBe(true);
+  });
+
+  it("treats keyframe presence as per-path animation enablement", () => {
+    expect(isPathAnimated(item, "opacity")).toBe(true);
+    expect(isPathAnimated(item, "transform.rotation")).toBe(false);
+    const enabled = enablePathAnimation(
+      { ...item, keyframes: undefined, opacity: 0.75 },
+      "opacity",
+      1,
+    );
+    expect(isPathAnimated({ ...item, ...enabled } as TimelineItem, "opacity")).toBe(
+      true,
+    );
+    const disabled = disablePathAnimation(item, "opacity", 1);
+    expect(disabled.opacity).toBeCloseTo(0.5);
+    expect(disabled.keyframes).toBeUndefined();
   });
 });

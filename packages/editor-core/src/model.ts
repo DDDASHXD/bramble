@@ -141,11 +141,25 @@ export interface ShapeGeometry {
   kind: "rectangle" | "ellipse" | "polygon" | "line";
   data: JsonValue;
 }
+/** Anchor on a drawing path. `pressure === 0` starts a new subpath after a lift. */
+export interface PenPoint {
+  x: number;
+  y: number;
+  pressure?: number;
+  /** Outgoing cubic handle, relative to the anchor. */
+  handleOut?: { x: number; y: number };
+  /** Incoming cubic handle, relative to the anchor. */
+  handleIn?: { x: number; y: number };
+  /** Independent handles (corner) instead of mirrored smooth. */
+  corner?: boolean;
+}
+export type BrushKind = "round" | "square" | "soft";
 export interface PenPath {
-  points: Array<{ x: number; y: number; pressure?: number }>;
+  points: PenPoint[];
   closed: boolean;
   color?: string;
   width?: number;
+  brush?: BrushKind;
 }
 export interface TimelineItem {
   id: ItemId;
@@ -182,8 +196,9 @@ export interface Track {
   locked: boolean;
   height: number;
   color?: string;
+  /** @deprecated Legacy track-level automation toggle; unused by the Effects panel. */
   keyframesEnabled?: boolean;
-  /** Property path drawn on the clip automation lane. */
+  /** @deprecated Legacy clip-envelope lane path; unused by the Effects panel. */
   keyframeLane?: string;
   items: TimelineItem[];
 }

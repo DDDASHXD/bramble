@@ -209,6 +209,12 @@ export const keyboardShortcuts = [
     bindings: [{ key: "r", primary: true, alt: true }],
   },
   {
+    id: "command.palette",
+    label: "Command palette",
+    category: "View",
+    bindings: [{ key: "p", primary: true, shift: true }],
+  },
+  {
     id: "playback.toggle",
     label: "Play / pause",
     category: "Playback",

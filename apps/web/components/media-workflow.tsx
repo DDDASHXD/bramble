@@ -82,12 +82,27 @@ type ExportAudioClip = {
   fadeIn: number;
   fadeOut: number;
 };
+export type PlayerTab = "timeline" | "preview" | "vector";
+
 type Workflow = {
   assets: Map<string, RuntimeAsset>;
   previewAssetId: AssetId | null;
-  playerTab: "timeline" | "preview";
-  setPlayerTab(tab: "timeline" | "preview"): void;
+  vectorAssetId: AssetId | null;
+  playerTab: PlayerTab;
+  setPlayerTab(tab: PlayerTab): void;
   previewAsset(assetId: AssetId): void;
+  openVectorEditor(assetId: AssetId): void;
+  getTimelineCanvas(): HTMLCanvasElement | null;
+  patchDrawing(
+    assetId: AssetId,
+    drawing: PenPath,
+    options?: {
+      mergeKey?: string;
+      label?: string;
+      /** Shift every linked instance's position (used after path recentering). */
+      positionDelta?: { x: number; y: number };
+    },
+  ): void;
   renameAsset(assetId: AssetId, name: string): void;
   removeAsset(assetId: AssetId): void;
   removeAssets(assetIds: AssetId[]): void;
@@ -95,6 +110,9 @@ type Workflow = {
   moveAsset(assetId: AssetId, parentId: AssetId | null): void;
   moveAssets(assetIds: AssetId[], parentId: AssetId | null): void;
   browserClipboard: { mode: "copy" | "cut"; assetIds: AssetId[] } | null;
+  /** In-memory timeline clip clipboard shared by the menu and command palette. */
+  timelineClipboard: TimelineItem[];
+  setTimelineClipboard(items: TimelineItem[]): void;
   registerBrowserSelection(handlers: {
     getSelection: () => AssetId[];
     getPasteParent: () => AssetId | null;
@@ -126,6 +144,7 @@ type Workflow = {
   recentProjects: Array<Pick<EditorProject, "id" | "name" | "updatedAt">>;
   openRecentProject(projectId: string): Promise<void>;
   armTextTool(): void;
+  armPenTool(): void;
   addText(placement?: {
     position: { x: number; y: number };
     width?: number;
@@ -384,7 +403,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   const projectSnapshot = useEditorSelector((state) => state.project);
   const [assets, setAssets] = React.useState<Map<string, RuntimeAsset>>(new Map());
   const [previewAssetId, setPreviewAssetId] = React.useState<AssetId | null>(null);
-  const [playerTab, setPlayerTab] = React.useState<"timeline" | "preview">("timeline");
+  const [vectorAssetId, setVectorAssetId] = React.useState<AssetId | null>(null);
+  const [playerTab, setPlayerTab] = React.useState<PlayerTab>("timeline");
   const [recentProjectSnapshots, setRecentProjectSnapshots] = React.useState<
     EditorProject[]
   >([]);
@@ -422,6 +442,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
 
   const armTextTool = React.useCallback(() => {
     store.updateSession({ activeTool: "text" });
+    setPlayerTab("timeline");
+  }, [store]);
+
+  const armPenTool = React.useCallback(() => {
+    store.updateSession({ activeTool: "pen" });
     setPlayerTab("timeline");
   }, [store]);
 
@@ -516,6 +541,71 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     setPlayerTab("preview");
   }, []);
 
+  const openVectorEditor = React.useCallback((assetId: AssetId) => {
+    setVectorAssetId(assetId);
+    setPlayerTab("vector");
+  }, []);
+
+  const getTimelineCanvas = React.useCallback(
+    () => canvasRef.current,
+    [],
+  );
+
+  const patchDrawing = React.useCallback(
+    (
+      assetId: AssetId,
+      drawing: PenPath,
+      options?: {
+        mergeKey?: string;
+        label?: string;
+        positionDelta?: { x: number; y: number };
+      },
+    ) => {
+      const project = store.getState().project;
+      if (!project) return;
+      const graphic = project.assets.find(
+        (asset): asset is GraphicAsset =>
+          asset.id === assetId &&
+          asset.kind === "graphic" &&
+          asset.graphicKind === "drawing",
+      );
+      if (!graphic) return;
+      const delta = options?.positionDelta;
+      const commands: ProjectCommand[] = [
+        { type: "asset/update-graphic", assetId, patch: { drawing } },
+      ];
+      for (const sequence of project.sequences) {
+        for (const track of sequence.tracks) {
+          for (const item of track.items) {
+            if (item.assetId !== assetId) continue;
+            const patch: Partial<Omit<TimelineItem, "id">> = { drawing };
+            if (delta && (delta.x !== 0 || delta.y !== 0)) {
+              patch.transform = {
+                ...item.transform,
+                position: {
+                  x: item.transform.position.x + delta.x,
+                  y: item.transform.position.y + delta.y,
+                },
+              };
+            }
+            commands.push({
+              type: "item/update",
+              sequenceId: sequence.id,
+              trackId: track.id,
+              itemId: item.id,
+              patch,
+            });
+          }
+        }
+      }
+      store.transaction(commands, {
+        mergeKey: options?.mergeKey,
+        label: options?.label ?? "Edit drawing",
+      });
+    },
+    [store],
+  );
+
   const renameAsset = React.useCallback(
     (assetId: AssetId, name: string) => {
       const nextName = name.trim();
@@ -592,10 +682,14 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       if (!result.ok) return window.alert(result.error.message);
       if (previewAssetId && removedIds.has(previewAssetId)) {
         setPreviewAssetId(null);
-        setPlayerTab("timeline");
+        if (playerTab === "preview") setPlayerTab("timeline");
+      }
+      if (vectorAssetId && removedIds.has(vectorAssetId)) {
+        setVectorAssetId(null);
+        if (playerTab === "vector") setPlayerTab("timeline");
       }
     },
-    [previewAssetId, store],
+    [playerTab, previewAssetId, store, vectorAssetId],
   );
 
   const removeAsset = React.useCallback(
@@ -689,6 +783,9 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     mode: "copy" | "cut";
     assetIds: AssetId[];
   } | null>(null);
+  const [timelineClipboard, setTimelineClipboard] = React.useState<TimelineItem[]>(
+    [],
+  );
   const browserSelectionRef = React.useRef<{
     getSelection: () => AssetId[];
     getPasteParent: () => AssetId | null;
@@ -1786,7 +1883,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         : resolveOverlayDestination(sequence);
       if (!destination) return;
       const drawing: PenPath = placement?.drawing ?? {
-        points: [{ x: 0, y: 0, pressure: 0.5 }],
+        points: [],
         closed: false,
         color: "#ffffff",
         width: 8,
@@ -1846,6 +1943,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         focusedTrackId: destination.trackId,
         activeTool: "select",
       });
+      setVectorAssetId(assetId);
+      setPlayerTab("vector");
       return { itemId: item.id, trackId: destination.trackId, assetId };
     },
     [nextAssetOrder, resolveOverlayDestination, store],
@@ -2466,9 +2565,13 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       value={{
         assets,
         previewAssetId,
+        vectorAssetId,
         playerTab,
         setPlayerTab,
         previewAsset,
+        openVectorEditor,
+        getTimelineCanvas,
+        patchDrawing,
         renameAsset,
         removeAsset,
         removeAssets,
@@ -2476,6 +2579,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         moveAsset,
         moveAssets,
         browserClipboard,
+        timelineClipboard,
+        setTimelineClipboard,
         registerBrowserSelection,
         copyBrowserAssets,
         cutBrowserAssets,
@@ -2498,6 +2603,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         })),
         openRecentProject,
         armTextTool,
+        armPenTool,
         addText,
         shapeToolPreset,
         armShapeTool,

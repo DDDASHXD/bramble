@@ -32,6 +32,8 @@ type PcNumberProps = {
   min?: number;
   max?: number;
   step?: number;
+  /** `bare` drops the field chrome so only the scrub icon and value show. */
+  variant?: "default" | "bare";
 };
 
 const clampNumber = (value: number, min?: number, max?: number) =>
@@ -43,7 +45,14 @@ const stepPrecision = (step: number) => {
   return text.split(".")[1]?.length ?? 0;
 };
 
-export const PcNumber = ({ value, onChange, min, max, step = 1 }: PcNumberProps) => {
+export const PcNumber = ({
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  variant = "default",
+}: PcNumberProps) => {
   const [draft, setDraft] = React.useState(String(value));
   const editing = React.useRef(false);
   const stopDragging = React.useRef<(() => void) | null>(null);
@@ -137,16 +146,27 @@ export const PcNumber = ({ value, onChange, min, max, step = 1 }: PcNumberProps)
     document.addEventListener("pointerlockchange", onPointerLockChange);
   };
 
+  const bare = variant === "bare";
   return (
-    <div className="relative flex h-7 w-full items-center rounded-sm border border-input bg-background focus-within:border-primary">
+    <div
+      className={
+        bare
+          ? "relative flex h-6 w-full items-center"
+          : "relative flex h-7 w-full items-center rounded-sm border border-input bg-background focus-within:border-primary"
+      }
+    >
       <button
         type="button"
         aria-label="Drag horizontally to change value"
         title="Drag to adjust · Shift for 10× · Option/Alt for 0.1×"
-        className="absolute inset-y-0 left-0 z-10 flex w-7 touch-none cursor-ew-resize items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        className={
+          bare
+            ? "absolute inset-y-0 left-0 z-10 flex w-5 touch-none cursor-ew-resize items-center justify-center text-primary/80 hover:text-primary focus-visible:outline-none"
+            : "absolute inset-y-0 left-0 z-10 flex w-7 touch-none cursor-ew-resize items-center justify-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        }
         onPointerDown={startDragging}
       >
-        <MoveHorizontalIcon className="size-3.5" />
+        <MoveHorizontalIcon className={bare ? "size-3" : "size-3.5"} />
       </button>
       <input
         type="number"
@@ -155,7 +175,11 @@ export const PcNumber = ({ value, onChange, min, max, step = 1 }: PcNumberProps)
         min={min}
         max={max}
         step={step}
-        className="h-full w-full rounded-sm bg-transparent pr-2 pl-7 text-xs text-foreground outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        className={
+          bare
+            ? "h-full w-full bg-transparent pr-0.5 pl-5 text-right text-[11px] text-primary outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            : "h-full w-full rounded-sm bg-transparent pr-2 pl-7 text-xs text-foreground outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        }
         onFocus={() => {
           editing.current = true;
         }}

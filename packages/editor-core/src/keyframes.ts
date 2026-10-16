@@ -1,6 +1,6 @@
 import type { JsonValue, MediaTime } from "./types";
 import type { Keyframe, TimelineItem } from "./model";
-import { timeToSeconds } from "./types";
+import { secondsToTime, timeToSeconds } from "./types";
 
 export const keyframePointId = (
   itemId: TimelineItem["id"] | string,
@@ -31,6 +31,10 @@ export const KEYFRAME_LANE_PROPERTIES = [
 
 export const keyframeLaneLabel = (path: string) =>
   KEYFRAME_LANE_PROPERTIES.find((property) => property.path === path)?.label ?? path;
+
+/** Animation is enabled for a path when that path has one or more keyframes. */
+export const isPathAnimated = (item: TimelineItem, path: string) =>
+  Boolean(item.keyframes?.[path]?.length);
 
 export const getItemPathValue = (item: TimelineItem, path: string): JsonValue | undefined => {
   if (path.startsWith("crop.")) {
@@ -213,4 +217,70 @@ export const evaluateTimelineItem = (item: TimelineItem, sequenceSeconds: number
     } else setPath(result as unknown as Record<string, unknown>, path, value);
   }
   return result;
+};
+
+export const upsertKeyframeAtTime = (
+  item: TimelineItem,
+  path: string,
+  localSeconds: number,
+  value: JsonValue,
+  easing: Keyframe["easing"] = "linear",
+): Record<string, Keyframe[]> => {
+  const frames = [...(item.keyframes?.[path] ?? [])];
+  const existing = frames.findIndex(
+    (frame) => Math.abs(timeToSeconds(frame.time) - localSeconds) < 0.0005,
+  );
+  if (existing >= 0) frames[existing] = { ...frames[existing]!, value };
+  else
+    frames.push({
+      time: secondsToTime(localSeconds),
+      value,
+      easing,
+    });
+  frames.sort((a, b) => timeToSeconds(a.time) - timeToSeconds(b.time));
+  return { ...item.keyframes, [path]: frames };
+};
+
+const defaultPathValue = (item: TimelineItem, path: string): JsonValue | undefined => {
+  const stored = getItemPathValue(item, path);
+  if (stored !== undefined) return stored;
+  if (path === "opacity") return 1;
+  if (path === "audio.volume") return item.audio?.volume ?? 1;
+  if (path === "audio.pan") return item.audio?.pan ?? 0;
+  if (path.startsWith("crop.")) return 0;
+  return KEYFRAME_LANE_PROPERTIES.find((property) => property.path === path)?.min;
+};
+
+/** Turn animation on for a path by seeding a keyframe at clip-local time. */
+export const enablePathAnimation = (
+  item: TimelineItem,
+  path: string,
+  localSeconds: number,
+): Partial<Omit<TimelineItem, "id">> => {
+  const sequenceSeconds = timeToSeconds(item.range.start) + localSeconds;
+  const evaluated = evaluateTimelineItem(item, sequenceSeconds);
+  const value =
+    getItemPathValue(evaluated, path) ?? defaultPathValue(item, path);
+  if (value === undefined) return {};
+  return {
+    keyframes: upsertKeyframeAtTime(item, path, localSeconds, value),
+  };
+};
+
+/** Turn animation off: bake the playhead value into the item and drop that path's curve. */
+export const disablePathAnimation = (
+  item: TimelineItem,
+  path: string,
+  localSeconds: number,
+): Partial<Omit<TimelineItem, "id">> => {
+  const sequenceSeconds = timeToSeconds(item.range.start) + localSeconds;
+  const evaluated = evaluateTimelineItem(item, sequenceSeconds);
+  const value = getItemPathValue(evaluated, path);
+  const nextKeyframes = { ...item.keyframes };
+  delete nextKeyframes[path];
+  const baked = value === undefined ? {} : itemPatchForPath(item, path, value);
+  return {
+    ...baked,
+    keyframes: Object.keys(nextKeyframes).length ? nextKeyframes : undefined,
+  };
 };
