@@ -23,14 +23,57 @@ export const selectDestinationTrack = (s: EditorState) => {
   if (focused && !focused.locked) return focused;
   return sequence.tracks.find((track) => !track.locked) ?? null;
 };
+const compareAssetNodes = (a: AssetNode, b: AssetNode) => {
+  if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+  if (a.order !== b.order) return a.order - b.order;
+  return a.name.localeCompare(b.name);
+};
+
 export const selectProjectTree = (s: EditorState) => {
   const assets = s.project?.assets;
   if (!assets?.length) return EMPTY_ASSETS;
   const cached = sortedProjectTree.get(assets);
   if (cached) return cached;
-  const sorted = assets.slice().sort((a, b) => a.order - b.order);
+  const sorted = assets.slice().sort(compareAssetNodes);
   sortedProjectTree.set(assets, sorted);
   return sorted;
+};
+
+export const selectBrowserView = (s: EditorState) => s.preferences.browserView;
+
+export const selectAssetChildren = (
+  assets: AssetNode[],
+  parentId: AssetNode["parentId"],
+) => assets.filter((asset) => asset.parentId === parentId).sort(compareAssetNodes);
+
+export const selectAssetPath = (
+  assets: AssetNode[],
+  assetId: AssetNode["id"] | null,
+): AssetNode[] => {
+  if (!assetId) return [];
+  const byId = new Map(assets.map((asset) => [asset.id, asset]));
+  const path: AssetNode[] = [];
+  let current = byId.get(assetId) ?? null;
+  while (current) {
+    path.unshift(current);
+    current = current.parentId ? (byId.get(current.parentId) ?? null) : null;
+  }
+  return path;
+};
+
+export const collectDescendantAssetIds = (
+  assets: AssetNode[],
+  rootId: AssetNode["id"],
+): AssetNode["id"][] => {
+  const ids: AssetNode["id"][] = [];
+  const walk = (id: AssetNode["id"]) => {
+    ids.push(id);
+    for (const asset of assets) {
+      if (asset.parentId === id) walk(asset.id);
+    }
+  };
+  walk(rootId);
+  return ids;
 };
 export const selectSequenceTimeRange = (s: EditorState) => ({ start: 0, end: Math.max(0, ...selectOrderedTracks(s).flatMap(t => t.items.map(i => timeEnd(i.range)))) });
 export const selectJobStatus = (jobId: string) => (s: EditorState) => s.runtime.activeJobs.includes(jobId as never) ? "active" as const : "idle" as const;

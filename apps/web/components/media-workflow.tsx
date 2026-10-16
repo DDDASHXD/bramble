@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  collectDescendantAssetIds,
   createId,
   defaultTransform,
   secondsToTime,
@@ -10,6 +11,7 @@ import {
   timeToSeconds,
   validateProject,
   type AssetId,
+  type AssetFolder,
   type MediaAsset,
   type EditorProject,
   type Sequence,
@@ -82,9 +84,14 @@ type Workflow = {
   previewAsset(assetId: AssetId): void;
   renameAsset(assetId: AssetId, name: string): void;
   removeAsset(assetId: AssetId): void;
+  createFolder(name: string, parentId?: AssetId | null): AssetId | null;
+  moveAsset(assetId: AssetId, parentId: AssetId | null): void;
   registerCanvas(canvas: HTMLCanvasElement | null): void;
   registerFrameRenderer(renderer: ((time: number) => Promise<void>) | null): void;
-  importFiles(files: FileList | File[]): Promise<AssetId[]>;
+  importFiles(
+    files: FileList | File[],
+    parentId?: AssetId | null,
+  ): Promise<AssetId[]>;
   pasteClipboardMedia(files: File[]): Promise<boolean>;
   readClipboardMedia(): Promise<File[]>;
   addAssetToTimeline(
@@ -476,25 +483,86 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     (assetId: AssetId) => {
       const project = store.getState().project;
       if (!project) return;
+      const removedIds = new Set(collectDescendantAssetIds(project.assets, assetId));
       const commands: ProjectCommand[] = project.sequences.flatMap((sequence) =>
         commandsForRemovingItems(
           sequence,
           sequence.tracks.flatMap((track) =>
             track.items
-              .filter((item) => item.assetId === assetId)
+              .filter((item) => item.assetId && removedIds.has(item.assetId))
               .map((item) => ({ trackId: track.id, itemId: item.id })),
           ),
         ),
       );
       commands.push({ type: "asset/remove", assetId });
-      const result = store.transaction(commands, { label: "Delete media" });
+      const target = project.assets.find((asset) => asset.id === assetId);
+      const result = store.transaction(commands, {
+        label: target?.kind === "folder" ? "Delete folder" : "Delete media",
+      });
       if (!result.ok) return window.alert(result.error.message);
-      if (previewAssetId === assetId) {
+      if (previewAssetId && removedIds.has(previewAssetId)) {
         setPreviewAssetId(null);
         setPlayerTab("timeline");
       }
     },
     [previewAssetId, store],
+  );
+
+  const createFolder = React.useCallback(
+    (name: string, parentId: AssetId | null = null): AssetId | null => {
+      const nextName = name.trim() || "Untitled Folder";
+      const assets = store.getState().project?.assets ?? [];
+      if (parentId !== null) {
+        const parent = assets.find((asset) => asset.id === parentId);
+        if (!parent || parent.kind !== "folder") return null;
+      }
+      const siblings = assets.filter((asset) => asset.parentId === parentId);
+      const order =
+        siblings.reduce((max, asset) => Math.max(max, asset.order), -1) + 1;
+      const id = createId("AssetId");
+      const folder: AssetFolder = {
+        id,
+        kind: "folder",
+        parentId,
+        name: nextName,
+        order,
+      };
+      const result = store.dispatch(
+        { type: "asset/add", asset: folder },
+        { label: "New folder" },
+      );
+      if (!result.ok) {
+        window.alert(result.error.message);
+        return null;
+      }
+      return id;
+    },
+    [store],
+  );
+
+  const moveAsset = React.useCallback(
+    (assetId: AssetId, parentId: AssetId | null) => {
+      const assets = store.getState().project?.assets ?? [];
+      const asset = assets.find((candidate) => candidate.id === assetId);
+      if (!asset || asset.parentId === parentId) return;
+      if (parentId !== null) {
+        const parent = assets.find((candidate) => candidate.id === parentId);
+        if (!parent || parent.kind !== "folder") return;
+      }
+      const siblings = assets.filter(
+        (candidate) =>
+          candidate.parentId === parentId && candidate.id !== assetId,
+      );
+      const order =
+        siblings.reduce((max, candidate) => Math.max(max, candidate.order), -1) +
+        1;
+      const result = store.dispatch(
+        { type: "asset/move", assetId, parentId, order },
+        { label: "Move asset" },
+      );
+      if (!result.ok) window.alert(result.error.message);
+    },
+    [store],
   );
 
   const cancelExport = React.useCallback(() => {
@@ -616,13 +684,20 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   );
 
   const importFiles = React.useCallback(
-    async (input: FileList | File[]) => {
+    async (input: FileList | File[], parentId: AssetId | null = null) => {
       const files = Array.from(input);
       const additions = new Map<string, RuntimeAsset>();
       const ids: AssetId[] = [];
+      const projectAssets = store.getState().project?.assets ?? [];
+      const resolvedParentId =
+        parentId !== null &&
+        projectAssets.some(
+          (asset) => asset.id === parentId && asset.kind === "folder",
+        )
+          ? parentId
+          : null;
       let offeredProjectMatch =
-        store.getState().project?.assets.some((asset) => asset.kind === "media") ??
-        true;
+        projectAssets.some((asset) => asset.kind === "media") ?? true;
       for (const [order, file] of files.entries()) {
         const frameSource =
           file.type === "image/gif"
@@ -680,14 +755,23 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
               : isSvgFile(file)
                 ? "svg"
                 : "image";
+        const siblings =
+          store
+            .getState()
+            .project?.assets.filter(
+              (asset) => asset.parentId === resolvedParentId,
+            ) ?? [];
         store.dispatch({
           type: "asset/add",
           asset: {
             id,
             kind: "media",
-            parentId: null,
+            parentId: resolvedParentId,
             name: file.name,
-            order: store.getState().project?.assets.length ?? order,
+            order:
+              siblings.reduce((max, asset) => Math.max(max, asset.order), -1) +
+              1 +
+              order,
             mediaKind,
             source: {
               id: createId("StorageId"),
@@ -1733,6 +1817,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         previewAsset,
         renameAsset,
         removeAsset,
+        createFolder,
+        moveAsset,
         registerCanvas,
         registerFrameRenderer,
         importFiles,

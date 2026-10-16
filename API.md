@@ -147,8 +147,8 @@ automation line follows `keyframeLane` when set, otherwise opacity or volume. Di
 on a clip belong to that selected path only.
 
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
-sequence with two mixed-media tracks. The UI currently creates root-level media assets
-and clip, text, shape, and drawing items. Text items store `TextContent`: `content`,
+sequence with two mixed-media tracks. The UI creates media assets and folders (`AssetFolder` / `MediaAsset` via `AssetNode`)
+with optional `parentId` nesting, plus clip, text, shape, and drawing items. Text items store `TextContent`: `content`,
 `style` (`fontFamily`, `fontSize`, `fontWeight`, `color`, `align`, optional
 `verticalAlign`), `sizing` (`auto` | `fixed`), and optional `boxWidth`/`boxHeight` for
 fixed boxes. Missing `sizing` on older documents is treated as `auto`.
@@ -169,7 +169,7 @@ numeric invariants. Archive input is therefore only partially validated.
   guide lines (`canvasGuides`), canvas view (`canvasZoom` / `canvasFit` / `canvasPan`), gesture preview,
   selected keyframe IDs, playback state and resolution;
 - `runtime`: hydration/dirty/capabilities/storage/engine/jobs/errors/notifications;
-- `preferences`: shortcuts, layout, browser mode and recents; and
+- `preferences`: shortcuts, layout, `browserView` (`grid` | `tree`), and recents; and
 - `canUndo`/`canRedo`.
 
 Only project commands are undoable. `updateSession`, `updateRuntime`, and
@@ -197,7 +197,7 @@ place.
 | Area      | Commands                                                  |
 | --------- | --------------------------------------------------------- |
 | Project   | `project/rename`, `project/settings`                      |
-| Assets    | `asset/add`, `asset/remove`, `asset/rename`, `asset/move` |
+| Assets    | `asset/add`, `asset/remove` (recursive for folders), `asset/rename`, `asset/move` (parent must be a folder or root; cycles rejected) |
 | Sequences | `sequence/add`, `sequence/remove`, `sequence/update`      |
 | Tracks    | `track/add`, `track/remove`, `track/update`               |
 | Items     | `item/add`, `item/remove`, `item/update`, `item/move`     |
@@ -219,14 +219,17 @@ callers often ignore `Result`; new UI should surface meaningful failures.
 
 Selectors cover project, active sequence, ordered tracks, visible items, selection,
 focused item, focused track, destination track (the focused unlocked track, else the
-first unlocked track), asset tree, sequence range, and coarse job status. `useEditorSelector`
-subscribes through the store's selector equality (default `Object.is`). `getSnapshot` is
-memoized on the current store state object so selectors that allocate (such as a sorted
-copy) do not trip React's cached-snapshot check. When the store changes, the previous
-selection is reused if the equality function says it is unchanged. An optional second
-equality function can ignore fields such as playhead. The menubar selects project, undo
-flags, and individual session fields instead of the whole store. `selectProjectTree`
-reuses a sorted list for the same assets array.
+first unlocked track), asset tree, browser view preference (`selectBrowserView`),
+asset children/path helpers (`selectAssetChildren`, `selectAssetPath`), descendant
+collection (`collectDescendantAssetIds`), sequence range, and coarse job status.
+`useEditorSelector` subscribes through the store's selector equality (default
+`Object.is`). `getSnapshot` is memoized on the current store state object so selectors
+that allocate (such as a sorted copy) do not trip React's cached-snapshot check. When
+the store changes, the previous selection is reused if the equality function says it is
+unchanged. An optional second equality function can ignore fields such as playhead. The
+menubar selects project, undo flags, and individual session fields instead of the whole
+store. `selectProjectTree` reuses a sorted list for the same assets array (folders
+before media, then `order`, then `name`).
 
 ## Shipping persistence and project lifecycle
 
@@ -261,9 +264,13 @@ For each file the workflow:
    dimensions/frame rate to the first visual file;
 3. creates an asset ID and saves the `File` in app-specific IndexedDB;
 4. creates an object URL and thumbnail;
-5. dispatches a ready `asset/add` with metadata; and
+5. dispatches a ready `asset/add` with metadata and optional `parentId` (folder or
+   root; browser import/drop pass the current folder); and
 6. decodes any audio track into 100 peak-amplitude samples per second; and
 7. updates the runtime map.
+
+`MediaWorkflowProvider` also exposes `createFolder`, `moveAsset`, and folder-aware
+`removeAsset` (recursive descendant media clip cleanup) for the browser pane.
 
 Video metadata width/height come from Mediabunny display size (pixel aspect and
 container rotation applied). Matching project settings to a phone portrait clip
@@ -307,18 +314,29 @@ raw JSON. Do not equate `.skx` and `.bramble` without implementing conversion.
 
 ### Browser
 
-Shows runtime-backed thumbnail cards. It supports import/drop and drag payload
-`application/x-skx-asset`. Pasting an image (or other importable media) from the system
-clipboard while the browser pane is focused imports it into the bin only. Double-clicking
-a card selects that source in the
-player’s Preview tab; timeline placement remains available by dragging the card onto a
-track or onto the empty area below the last track, which creates a new bottom track.
-Right-clicking a card opens a context menu for previewing, renaming, or deleting
-the media. Renaming uses an editable application dialog. Deletion uses an application
-alert dialog and removes every timeline clip that references the asset in the same
-undoable transaction. Model assets without recovered runtime files are absent.
+Hierarchical media bin with folders. Grid view shows the current folder’s children
+(folders first) with a breadcrumb trail from Media root; double-click a folder to open
+it, or drop assets/OS files onto a folder card, breadcrumb segment, or the current
+folder surface to move/import there. Tree view lists the full hierarchy with expand /
+collapse; drop onto a folder row or the Media root row to move. View mode is
+`preferences.browserView` (`grid` | `tree`), toggled from the pane toolbar. New folders
+use `asset/add` with `kind: "folder"` via `MediaWorkflowProvider.createFolder`; moves use
+`asset/move` via `moveAsset`. Import/drop and the import button place media into the
+current folder (grid) or root when the target is Media. Drag payload remains
+`application/x-skx-asset` (folders and media); the timeline still accepts media only.
 
-The browser pane is a single media bin. The player pane still uses tab chrome:
+Pasting an image (or other importable media) from the system clipboard while the
+browser pane is focused imports it into the bin root only. Double-clicking a media card
+selects that source in the player’s Preview tab; timeline placement remains available by
+dragging the card onto a track or onto the empty area below the last track, which
+creates a new bottom track. Right-click on empty space, a media card, or a folder opens
+a context menu for new folder, import, open, rename, move to Media, preview (media), or
+delete. Renaming uses an editable application dialog. Deletion uses an application alert
+dialog; folder delete is recursive and removes every timeline clip that references any
+descendant media in the same undoable transaction. Model assets without recovered
+runtime files are absent.
+
+The player pane still uses tab chrome:
 compact `text-xs` labels, a `bg-background` tab bar, and a
 borderless `bg-card` fill on the active tab so it joins the panel below. The browser
 pane itself is `bg-background` with a `bg-card` fill for the media list. Clip transitions

@@ -224,15 +224,22 @@ export const executeCommand = (
       project = { ...p, assets: [...p.assets, command.asset] };
       ids = [command.asset.id];
       break;
-    case "asset/remove":
+    case "asset/remove": {
+      const removeIds = new Set<AssetId>();
+      const collect = (id: AssetId) => {
+        removeIds.add(id);
+        for (const asset of p.assets) {
+          if (asset.parentId === id) collect(asset.id);
+        }
+      };
+      collect(command.assetId);
       project = {
         ...p,
-        assets: p.assets.filter(
-          (a) => a.id !== command.assetId && a.parentId !== command.assetId,
-        ),
+        assets: p.assets.filter((a) => !removeIds.has(a.id)),
       };
-      ids = [command.assetId];
+      ids = [...removeIds];
       break;
+    }
     case "asset/rename":
       if (!exists(p.assets, command.assetId)) return missing("Asset not found");
       project = {
@@ -246,6 +253,12 @@ export const executeCommand = (
     case "asset/move": {
       const asset = p.assets.find((a) => a.id === command.assetId);
       if (!asset) return missing("Asset not found");
+      if (command.parentId !== null) {
+        const parentAsset = p.assets.find((a) => a.id === command.parentId);
+        if (!parentAsset) return missing("Parent folder not found");
+        if (parentAsset.kind !== "folder")
+          return err(editorError("INVALID_ARGUMENT", "Parent must be a folder"));
+      }
       let parent = command.parentId;
       while (parent) {
         if (parent === command.assetId)

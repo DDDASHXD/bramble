@@ -274,6 +274,70 @@ describe("commands and history", () => {
       }).ok,
     ).toBe(false);
   });
+  it("removes nested folder descendants", () => {
+    const root = {
+      id: "asset_a" as AssetId,
+      kind: "folder" as const,
+      parentId: null,
+      name: "A",
+      order: 0,
+    };
+    const nested = {
+      id: "asset_b" as AssetId,
+      kind: "folder" as const,
+      parentId: root.id,
+      name: "B",
+      order: 0,
+    };
+    const leaf = {
+      id: "asset_c" as AssetId,
+      kind: "folder" as const,
+      parentId: nested.id,
+      name: "C",
+      order: 0,
+    };
+    const p = { ...project(), assets: [root, nested, leaf] };
+    const result = executeCommand(p, {
+      type: "asset/remove",
+      assetId: root.id,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.project.assets).toHaveLength(0);
+  });
+  it("rejects moves onto non-folder parents", () => {
+    const media = {
+      id: "asset_m" as AssetId,
+      kind: "media" as const,
+      parentId: null,
+      name: "clip.mp4",
+      order: 0,
+      mediaKind: "video" as const,
+      source: {
+        id: "storage_a" as StorageId,
+        namespace: "source" as const,
+        path: "clip.mp4",
+      },
+      artifacts: [],
+      status: "ready" as const,
+    };
+    const folder = {
+      id: "asset_f" as AssetId,
+      kind: "folder" as const,
+      parentId: null,
+      name: "Folder",
+      order: 1,
+    };
+    const p = { ...project(), assets: [media, folder] };
+    expect(
+      executeCommand(p, {
+        type: "asset/move",
+        assetId: folder.id,
+        parentId: media.id,
+        order: 0,
+      }).ok,
+    ).toBe(false);
+  });
 });
 
 describe("storage and plugins", () => {
