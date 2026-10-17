@@ -110,6 +110,7 @@ import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react"
 import AppPane from "../app-pane";
 import { rememberMediaPasteFocus } from "@/lib/clipboard-media";
 import { useMediaWorkflow } from "../media-workflow";
+import AudioMeter from "./audio-meter";
 import {
   TRANSITION_DRAG_TYPE,
   TRANSITIONS_ENABLED,
@@ -2635,6 +2636,7 @@ export default function Timeline() {
           ) : null}
         </div>
       </AppPane>
+      <AudioMeter />
       {markerMenu && markerMenuTarget && (
         <div
           data-marker-menu

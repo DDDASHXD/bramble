@@ -75,6 +75,7 @@ import {
   type CompositorAsset,
 } from "@/lib/compositor";
 import { VideoElementPreview } from "@/lib/video-element-preview";
+import { playbackAudioBus } from "@/lib/playback-audio-bus";
 
 const format = (seconds: number, fps = 25) => {
   const safe = Math.max(0, seconds);
@@ -237,13 +238,16 @@ export default function Player() {
     : undefined;
   const togglePlayback = React.useCallback(() => {
     const current = store.getState().session;
+    if (!current.playing) void playbackAudioBus.resume();
     if (!current.playing && timeToSeconds(current.playhead) >= duration)
       store.updateSession({ playhead: secondsToTime(0), playing: true });
     else store.updateSession({ playing: !current.playing });
   }, [duration, store]);
   React.useEffect(() => {
     const activeIds = new Set<string>();
+    playbackAudioBus.setPlaying(session.playing);
     if (session.playing && sequence) {
+      void playbackAudioBus.resume();
       for (const track of sequence.tracks)
         for (const sourceItem of track.items) {
           const item = evaluateTimelineItem(sourceItem, playhead);
@@ -268,12 +272,17 @@ export default function Player() {
           if (Math.abs(element.currentTime - sourceOffset) > Math.max(0.05, 2 / sequenceFrameRate))
             element.currentTime = Math.max(0, sourceOffset);
           const transition = transitionProgress(item, playhead, track);
-          element.volume = Math.max(
+          const volume = Math.max(
             0,
-            Math.min(1, item.audio?.volume ?? 1) *
+            Math.min(2, item.audio?.volume ?? 1) *
               Math.min(transition.incoming, transition.outgoing),
           );
-          element.muted = track.muted || (item.audio?.muted ?? false);
+          const muted = track.muted || (item.audio?.muted ?? false);
+          playbackAudioBus.sync(item.id, element, {
+            volume,
+            muted,
+            pan: item.audio?.pan ?? 0,
+          });
           element.playbackRate = Math.max(0.05, Math.min(16, item.playbackRate ?? 1));
           if (element.paused) void element.play().catch(() => undefined);
         }
@@ -281,14 +290,19 @@ export default function Player() {
     audio.current.forEach((element, id) => {
       if (!activeIds.has(id)) {
         element.pause();
+        playbackAudioBus.release(id);
         audio.current.delete(id);
       }
     });
-  }, [assets, playhead, sequence, session.playing]);
+  }, [assets, playhead, sequence, session.playing, sequenceFrameRate]);
   React.useEffect(
     () => () => {
-      audio.current.forEach((element) => element.pause());
+      audio.current.forEach((element, id) => {
+        element.pause();
+        playbackAudioBus.release(id);
+      });
       audio.current.clear();
+      playbackAudioBus.setPlaying(false);
     },
     [],
   );

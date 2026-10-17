@@ -45,13 +45,13 @@ function TooltipContent({
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
           className={cn(
-            "origin-(--transform-origin) rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground shadow-md transition-[transform,opacity] duration-100 data-ending-style:scale-95 data-ending-style:opacity-0 data-instant:transition-none data-starting-style:scale-95 data-starting-style:opacity-0",
+            "relative flex w-fit origin-(--transform-origin) flex-col rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground shadow-md transition-[transform,opacity] duration-100 data-ending-style:scale-95 data-ending-style:opacity-0 data-instant:transition-none data-starting-style:scale-95 data-starting-style:opacity-0",
             className,
           )}
           {...props}
         >
+          <TooltipPrimitive.Arrow className="z-50 size-[10px] rotate-45 rounded-[2px] bg-primary data-[side=bottom]:top-[-5px] data-[side=left]:right-[-5px] data-[side=right]:left-[-5px] data-[side=top]:bottom-[-5px]" />
           {children}
-          <TooltipPrimitive.Arrow className="z-[-1] size-2 rotate-45 bg-primary" />
         </TooltipPrimitive.Popup>
       </TooltipPrimitive.Positioner>
     </TooltipPrimitive.Portal>

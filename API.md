@@ -44,6 +44,7 @@ apps/web/components/
   panels/vector-editor.tsx     Drawing path editor (Vector player tab)
   panels/canvas-rulers.tsx     Optional player rulers and canvas guide lines
   panels/timeline.tsx          Tracks, clips, snapping and timeline gestures
+  panels/audio-meter.tsx       Stereo peak meter to the right of the timeline
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
   panels/properties.tsx        Focused-item editing (Properties / Controls tabs)
@@ -58,6 +59,7 @@ apps/web/lib/
   video-frame-source.ts        Mediabunny video decoder/cache (exact/export frames)
   video-element-preview.ts     HTMLVideoElement scrub/play preview seeks
   animated-image-frame-source.ts  Animated-image decoder/cache
+  playback-audio-bus.ts        Shared Web Audio mix bus, pan, and stereo peak metering
   ffmpeg-client.ts             Promise client for the FFmpeg worker
   clipboard-media.ts           System-clipboard media paste helpers and focus routing (`mediaPasteFocusForAction` is SSR-safe; no `document` at module load)
   canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
@@ -350,10 +352,11 @@ root; double-click a folder to open it, or drop assets/OS files onto a folder ca
 breadcrumb segment, or the current folder surface to move/import there. Tree view lists
 the full hierarchy with expand / collapse; drop onto a folder row or the Media root row
 to move. View mode is `preferences.browserView` (`grid` | `tree`), toggled from the pane
-toolbar. New folders use `asset/add` with `kind: "folder"` via
-`MediaWorkflowProvider.createFolder`; moves use `asset/move` via `moveAsset` /
-`moveAssets`. Import/drop and the import button place media into the current folder
-(grid) or root when the target is Media.
+header alongside New folder and Import; those icon buttons use the same shadcn tooltips as
+the timeline tool rail (`side="bottom"`). New folders use `asset/add` with
+`kind: "folder"` via `MediaWorkflowProvider.createFolder`; moves use `asset/move` via
+`moveAsset` / `moveAssets`. Import/drop and the import button place media into the
+current folder (grid) or root when the target is Media.
 
 Graphic components (`GraphicAsset`, `kind: "graphic"`) appear automatically when the
 user adds text, shapes, or drawings with the existing tools. Each creation is its own
@@ -407,9 +410,11 @@ Transitions grid is hidden. Existing transition items and legacy `transitionIn` 
 Renders ordered mixed-media tracks/items and sequence markers on a seconds ruler and
 handles playhead scrubbing, selection, multi-move, source-bounded trimming,
 Shift-stretching, snapping, track drops, zoom, track creation, split/delete, text/shape
-insertion, and pointer/pen tool activation. The current-time indicator is a blue
-downward triangle on the sticky ruler with a 1px vertical line through the tracks. It
-stays above clips and ignores pointer hits so ruler and clip gestures stay reliable.
+insertion, and pointer/pen tool activation. Layout is a left tool rail, the scrollable
+track pane, and a full-height stereo audio meter on the right. The current-time
+indicator is a blue downward triangle on the sticky ruler with a 1px vertical line
+through the tracks. It stays above clips and ignores pointer hits so ruler and clip
+gestures stay reliable.
 Playhead seeks quantize to the active sequence frame rate; with snapping enabled they
 also magnet to markers and clip edges. Markers are small colored flags on the ruler
 only. Clicking a flag without dragging seeks to it; dragging past a few pixels moves
@@ -675,9 +680,15 @@ directly with its active tab and uses a square top-left corner while the remaini
 corners are rounded.
 
 Timeline playback creates synchronized audio elements for active audio and video clips,
-respecting per-clip volume, mute, and playback rate plus legacy track mute. Pan is
-persisted for rendering/export but interactive playback does not yet spatialize it.
-Interactive scrub/play paints video through a per-asset `HTMLVideoElement`
+respecting per-clip volume (0–2), mute, playback rate, pan, and legacy track mute.
+Those elements route through a shared Web Audio bus (`playback-audio-bus.ts`) with per-clip
+gain and stereo panner into the destination; the bus also feeds left/right analysers for
+peak metering. A stereo audio meter sits to the right of the timeline
+(`panels/audio-meter.tsx`): 0 to −36 dB scale, green/yellow/red gradient, and peak-hold
+ticks. While audio is active the bars follow live peaks with no smoothing; when playback
+stops they ease down to silence instead of snapping. The meter column keeps extra
+bottom padding below the scale. Interactive
+scrub/play paints video through a per-asset `HTMLVideoElement`
 (`VideoElementPreview`). Exact/export frames still use Mediabunny `VideoFrameSource`.
 Animated images use `AnimatedImageFrameSource`; ordinary images use compositor-managed
 `HTMLImageElement`s.

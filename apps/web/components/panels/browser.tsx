@@ -50,10 +50,7 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@workspace/ui/components/context-menu";
-import {
-  useEditorSelector,
-  useEditorStore,
-} from "@workspace/editor-core/react";
+import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import {
   selectAssetChildren,
   selectAssetPath,
@@ -65,6 +62,12 @@ import {
   type GraphicAsset,
   type MediaAsset,
 } from "@workspace/editor-core";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip";
 import AppPane from "../app-pane";
 import { useMediaWorkflow } from "../media-workflow";
 
@@ -97,8 +100,7 @@ const mediaIcon = (asset: MediaAsset) =>
 const rectsIntersect = (
   a: { left: number; top: number; right: number; bottom: number },
   b: { left: number; top: number; right: number; bottom: number },
-) =>
-  a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 const flattenVisibleTree = (
   assets: AssetNode[],
@@ -129,23 +131,16 @@ export default function Browser() {
   const listRef = React.useRef<HTMLDivElement>(null);
   const store = useEditorStore();
   const [draggingFiles, setDraggingFiles] = React.useState(false);
-  const [dropTargetId, setDropTargetId] = React.useState<AssetId | "root" | null>(
-    null,
-  );
-  const [draggingAssetId, setDraggingAssetId] = React.useState<AssetId | null>(
-    null,
-  );
-  const [currentFolderId, setCurrentFolderId] = React.useState<AssetId | null>(
-    null,
-  );
+  const [dropTargetId, setDropTargetId] = React.useState<AssetId | "root" | null>(null);
+  const [draggingAssetId, setDraggingAssetId] = React.useState<AssetId | null>(null);
+  const [currentFolderId, setCurrentFolderId] = React.useState<AssetId | null>(null);
   const [expandedFolderIds, setExpandedFolderIds] = React.useState<Set<AssetId>>(
     () => new Set(),
   );
-  const [selectedIds, setSelectedIds] = React.useState<Set<AssetId>>(
-    () => new Set(),
+  const [selectedIds, setSelectedIds] = React.useState<Set<AssetId>>(() => new Set());
+  const [selectionAnchorId, setSelectionAnchorId] = React.useState<AssetId | null>(
+    null,
   );
-  const [selectionAnchorId, setSelectionAnchorId] =
-    React.useState<AssetId | null>(null);
   const [marquee, setMarquee] = React.useState<MarqueeState | null>(null);
   const marqueeRef = React.useRef<MarqueeState | null>(null);
   const [renameTarget, setRenameTarget] = React.useState<AssetNode | null>(null);
@@ -313,9 +308,7 @@ export default function Browser() {
   };
 
   const canDropOnto = (targetId: AssetId | "root") => {
-    const dragging = draggingAssetId
-      ? idsBeingDragged(draggingAssetId)
-      : [];
+    const dragging = draggingAssetId ? idsBeingDragged(draggingAssetId) : [];
     if (!dragging.length) return true;
     if (targetId === "root") return true;
     if (dragging.includes(targetId)) return false;
@@ -323,10 +316,7 @@ export default function Browser() {
     return !path.some((node) => dragging.includes(node.id));
   };
 
-  const handleAssetDrop = (
-    event: React.DragEvent,
-    targetParentId: AssetId | null,
-  ) => {
+  const handleAssetDrop = (event: React.DragEvent, targetParentId: AssetId | null) => {
     const assetId = event.dataTransfer.getData(ASSET_MIME) as AssetId;
     if (!assetId) return false;
     event.preventDefault();
@@ -336,10 +326,7 @@ export default function Browser() {
     return true;
   };
 
-  const handleFilesDrop = (
-    event: React.DragEvent,
-    parentId: AssetId | null,
-  ) => {
+  const handleFilesDrop = (event: React.DragEvent, parentId: AssetId | null) => {
     if (!event.dataTransfer.files.length) return false;
     event.preventDefault();
     event.stopPropagation();
@@ -395,9 +382,7 @@ export default function Browser() {
   };
 
   const clipboardMenuItems = (assetId?: AssetId) => {
-    const hasSelection = assetId
-      ? true
-      : selectedIds.size > 0;
+    const hasSelection = assetId ? true : selectedIds.size > 0;
     return (
       <>
         <ContextMenuItem
@@ -440,44 +425,41 @@ export default function Browser() {
     );
   };
 
-  const hitTestMarquee = React.useCallback(
-    (state: MarqueeState) => {
-      const list = listRef.current;
-      if (!list) return new Set<AssetId>();
-      const listRect = list.getBoundingClientRect();
-      const left = Math.min(state.originX, state.x);
-      const right = Math.max(state.originX, state.x);
-      const top = Math.min(state.originY, state.y);
-      const bottom = Math.max(state.originY, state.y);
-      const marqueeBox = {
-        left: listRect.left + left - list.scrollLeft,
-        right: listRect.left + right - list.scrollLeft,
-        top: listRect.top + top - list.scrollTop,
-        bottom: listRect.top + bottom - list.scrollTop,
-      };
-      const hits = new Set<AssetId>();
-      list.querySelectorAll<HTMLElement>("[data-asset-id]").forEach((el) => {
-        const id = el.dataset.assetId as AssetId | undefined;
-        if (!id) return;
-        const box = el.getBoundingClientRect();
-        if (
-          rectsIntersect(marqueeBox, {
-            left: box.left,
-            right: box.right,
-            top: box.top,
-            bottom: box.bottom,
-          })
-        ) {
-          hits.add(id);
-        }
-      });
-      if (!state.additive) return hits;
-      const next = new Set(state.baseline);
-      for (const id of hits) next.add(id);
-      return next;
-    },
-    [],
-  );
+  const hitTestMarquee = React.useCallback((state: MarqueeState) => {
+    const list = listRef.current;
+    if (!list) return new Set<AssetId>();
+    const listRect = list.getBoundingClientRect();
+    const left = Math.min(state.originX, state.x);
+    const right = Math.max(state.originX, state.x);
+    const top = Math.min(state.originY, state.y);
+    const bottom = Math.max(state.originY, state.y);
+    const marqueeBox = {
+      left: listRect.left + left - list.scrollLeft,
+      right: listRect.left + right - list.scrollLeft,
+      top: listRect.top + top - list.scrollTop,
+      bottom: listRect.top + bottom - list.scrollTop,
+    };
+    const hits = new Set<AssetId>();
+    list.querySelectorAll<HTMLElement>("[data-asset-id]").forEach((el) => {
+      const id = el.dataset.assetId as AssetId | undefined;
+      if (!id) return;
+      const box = el.getBoundingClientRect();
+      if (
+        rectsIntersect(marqueeBox, {
+          left: box.left,
+          right: box.right,
+          top: box.top,
+          bottom: box.bottom,
+        })
+      ) {
+        hits.add(id);
+      }
+    });
+    if (!state.additive) return hits;
+    const next = new Set(state.baseline);
+    for (const id of hits) next.add(id);
+    return next;
+  }, []);
 
   React.useEffect(() => {
     if (!marquee) return;
@@ -569,14 +551,12 @@ export default function Browser() {
   const renderMediaCard = (asset: MediaAsset) => {
     const runtime = assets.get(asset.id);
     const preview =
-      runtime?.thumbnail ??
-      (asset.mediaKind === "svg" ? runtime?.url : undefined);
+      runtime?.thumbnail ?? (asset.mediaKind === "svg" ? runtime?.url : undefined);
     const Icon = mediaIcon(asset);
     const selected = selectedIds.has(asset.id);
     const dragging =
       draggingAssetId !== null &&
-      (draggingAssetId === asset.id ||
-        (selectedIds.has(draggingAssetId) && selected));
+      (draggingAssetId === asset.id || (selectedIds.has(draggingAssetId) && selected));
     const card = (
       <button
         type="button"
@@ -646,10 +626,7 @@ export default function Browser() {
           <ContextMenuSeparator />
           {clipboardMenuItems(asset.id)}
           <ContextMenuSeparator />
-          <ContextMenuItem
-            variant="destructive"
-            onClick={() => requestDelete(asset)}
-          >
+          <ContextMenuItem variant="destructive" onClick={() => requestDelete(asset)}>
             <Trash2Icon />{" "}
             {selectedIds.has(asset.id) && selectedIds.size > 1
               ? `Delete ${selectedIds.size} items`
@@ -666,8 +643,7 @@ export default function Browser() {
     const selected = selectedIds.has(folder.id);
     const dragging =
       draggingAssetId !== null &&
-      (draggingAssetId === folder.id ||
-        (selectedIds.has(draggingAssetId) && selected));
+      (draggingAssetId === folder.id || (selectedIds.has(draggingAssetId) && selected));
     const card = (
       <button
         type="button"
@@ -706,9 +682,7 @@ export default function Browser() {
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-            setDropTargetId((current) =>
-              current === folder.id ? null : current,
-            );
+            setDropTargetId((current) => (current === folder.id ? null : current));
           }
         }}
         onDrop={(e) => {
@@ -776,10 +750,7 @@ export default function Browser() {
           <ContextMenuSeparator />
           {clipboardMenuItems(folder.id)}
           <ContextMenuSeparator />
-          <ContextMenuItem
-            variant="destructive"
-            onClick={() => requestDelete(folder)}
-          >
+          <ContextMenuItem variant="destructive" onClick={() => requestDelete(folder)}>
             <Trash2Icon />{" "}
             {selectedIds.has(folder.id) && selectedIds.size > 1
               ? `Delete ${selectedIds.size} items`
@@ -790,10 +761,7 @@ export default function Browser() {
     );
   };
 
-  const renderTreeRows = (
-    parentId: AssetId | null,
-    depth: number,
-  ): React.ReactNode => {
+  const renderTreeRows = (parentId: AssetId | null, depth: number): React.ReactNode => {
     const children = selectAssetChildren(nodes, parentId);
     return children.map((node) => {
       if (node.kind === "folder") {
@@ -831,9 +799,7 @@ export default function Browser() {
                 e.dataTransfer.types.includes("Files")
               ) {
                 e.preventDefault();
-                e.dataTransfer.dropEffect = e.dataTransfer.types.includes(
-                  ASSET_MIME,
-                )
+                e.dataTransfer.dropEffect = e.dataTransfer.types.includes(ASSET_MIME)
                   ? "move"
                   : "copy";
                 if (canDropOnto(node.id)) setDropTargetId(node.id);
@@ -841,9 +807,7 @@ export default function Browser() {
             }}
             onDragLeave={(e) => {
               if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                setDropTargetId((current) =>
-                  current === node.id ? null : current,
-                );
+                setDropTargetId((current) => (current === node.id ? null : current));
               }
             }}
             onDrop={(e) => {
@@ -953,8 +917,7 @@ export default function Browser() {
       const selected = selectedIds.has(node.id);
       const dragging =
         draggingAssetId !== null &&
-        (draggingAssetId === node.id ||
-          (selectedIds.has(draggingAssetId) && selected));
+        (draggingAssetId === node.id || (selectedIds.has(draggingAssetId) && selected));
       const row = (
         <button
           type="button"
@@ -968,9 +931,7 @@ export default function Browser() {
           onContextMenu={() => ensureContextSelection(node.id)}
           onDragStart={(e) => beginAssetDrag(e, node.id)}
           onDragEnd={endAssetDrag}
-          onDoubleClick={() =>
-            isGraphic ? openGraphic(node) : previewAsset(node.id)
-          }
+          onDoubleClick={() => (isGraphic ? openGraphic(node) : previewAsset(node.id))}
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
             selected ? "bg-primary/15 ring-1 ring-primary" : ""
           } ${dragging ? "opacity-50" : ""}`}
@@ -1032,10 +993,7 @@ export default function Browser() {
             <ContextMenuSeparator />
             {clipboardMenuItems(node.id)}
             <ContextMenuSeparator />
-            <ContextMenuItem
-              variant="destructive"
-              onClick={() => requestDelete(node)}
-            >
+            <ContextMenuItem variant="destructive" onClick={() => requestDelete(node)}>
               <Trash2Icon />{" "}
               {selectedIds.has(node.id) && selectedIds.size > 1
                 ? `Delete ${selectedIds.size} items`
@@ -1048,9 +1006,7 @@ export default function Browser() {
   };
 
   const emptyMessage =
-    browserView === "tree"
-      ? nodes.length === 0
-      : visibleNodes.length === 0;
+    browserView === "tree" ? nodes.length === 0 : visibleNodes.length === 0;
 
   const renderGraphicCard = (graphic: GraphicAsset) => {
     const Icon = graphicIcon(graphic);
@@ -1076,10 +1032,7 @@ export default function Browser() {
         className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
       >
         <div className="flex aspect-video items-center justify-center bg-muted/40">
-          <Icon
-            className="text-muted-foreground group-hover:text-primary"
-            size={26}
-          />
+          <Icon className="text-muted-foreground group-hover:text-primary" size={26} />
         </div>
         <div className="flex items-center gap-1 p-2">
           <span className="min-w-0 flex-1 truncate text-[10px]">{graphic.name}</span>
@@ -1115,10 +1068,7 @@ export default function Browser() {
           <ContextMenuSeparator />
           {clipboardMenuItems(graphic.id)}
           <ContextMenuSeparator />
-          <ContextMenuItem
-            variant="destructive"
-            onClick={() => requestDelete(graphic)}
-          >
+          <ContextMenuItem variant="destructive" onClick={() => requestDelete(graphic)}>
             <Trash2Icon />{" "}
             {selectedIds.has(graphic.id) && selectedIds.size > 1
               ? `Delete ${selectedIds.size} items`
@@ -1179,40 +1129,70 @@ export default function Browser() {
               : "Local project files and folders"}
           </p>
         </div>
-        <div className="flex shrink-0 gap-1">
-          <Button
-            size="icon-sm"
-            variant={browserView === "grid" ? "secondary" : "ghost"}
-            title="Grid view"
-            onClick={() => setBrowserView("grid")}
-          >
-            <LayoutGridIcon />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant={browserView === "tree" ? "secondary" : "ghost"}
-            title="Tree view"
-            onClick={() => setBrowserView("tree")}
-          >
-            <ListTreeIcon />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="secondary"
-            title="New folder"
-            onClick={() => openNewFolderDialog(activeFolderId)}
-          >
-            <FolderPlusIcon />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="secondary"
-            title="Import media"
-            onClick={() => input.current?.click()}
-          >
-            <FolderUpIcon />
-          </Button>
-        </div>
+        <TooltipProvider>
+          <div className="flex shrink-0 gap-1">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant={browserView === "grid" ? "secondary" : "ghost"}
+                    aria-label="Grid view"
+                    onClick={() => setBrowserView("grid")}
+                  >
+                    <LayoutGridIcon />
+                  </Button>
+                }
+              />
+              <TooltipContent side="bottom">Grid view</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant={browserView === "tree" ? "secondary" : "ghost"}
+                    aria-label="Tree view"
+                    onClick={() => setBrowserView("tree")}
+                  >
+                    <ListTreeIcon />
+                  </Button>
+                }
+              />
+              <TooltipContent side="bottom">Tree view</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant="secondary"
+                    aria-label="New folder"
+                    onClick={() => openNewFolderDialog(activeFolderId)}
+                  >
+                    <FolderPlusIcon />
+                  </Button>
+                }
+              />
+              <TooltipContent side="bottom">New folder</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant="secondary"
+                    aria-label="Import media"
+                    onClick={() => input.current?.click()}
+                  >
+                    <FolderUpIcon />
+                  </Button>
+                }
+              />
+              <TooltipContent side="bottom">Import media</TooltipContent>
+            </Tooltip>
+          </div>
+        </TooltipProvider>
       </div>
       <input
         ref={input}
@@ -1243,19 +1223,13 @@ export default function Browser() {
             }`}
             onClick={() => setCurrentFolderId(null)}
             onDragEnter={(e) => {
-              if (
-                e.dataTransfer.types.includes(ASSET_MIME) &&
-                canDropOnto("root")
-              ) {
+              if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
                 e.preventDefault();
                 setDropTargetId("root");
               }
             }}
             onDragOver={(e) => {
-              if (
-                e.dataTransfer.types.includes(ASSET_MIME) &&
-                canDropOnto("root")
-              ) {
+              if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = "move";
                 setDropTargetId("root");
@@ -1332,8 +1306,8 @@ export default function Browser() {
               {nodes.length === 0 ? "No media yet" : "This folder is empty"}
             </p>
             <p className="max-w-44 text-[10px]">
-              Import media, or add text and shapes from the timeline tools —
-              they appear here as reusable components.
+              Import media, or add text and shapes from the timeline tools — they appear
+              here as reusable components.
             </p>
           </div>
         ) : browserView === "tree" ? (
@@ -1344,19 +1318,13 @@ export default function Browser() {
                 dropTargetId === "root" ? "bg-primary/15 ring-1 ring-primary" : ""
               }`}
               onDragEnter={(e) => {
-                if (
-                  e.dataTransfer.types.includes(ASSET_MIME) &&
-                  canDropOnto("root")
-                ) {
+                if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
                   e.preventDefault();
                   setDropTargetId("root");
                 }
               }}
               onDragOver={(e) => {
-                if (
-                  e.dataTransfer.types.includes(ASSET_MIME) &&
-                  canDropOnto("root")
-                ) {
+                if (e.dataTransfer.types.includes(ASSET_MIME) && canDropOnto("root")) {
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "move";
                   setDropTargetId("root");
@@ -1364,9 +1332,7 @@ export default function Browser() {
               }}
               onDragLeave={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                  setDropTargetId((current) =>
-                    current === "root" ? null : current,
-                  );
+                  setDropTargetId((current) => (current === "root" ? null : current));
                 }
               }}
               onDrop={(e) => {
@@ -1411,9 +1377,7 @@ export default function Browser() {
         <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-primary/10 text-sm font-semibold text-foreground">
           <span className="rounded border border-primary bg-background/90 px-5 py-3">
             Drop files to import
-            {activeFolderId
-              ? ` into ${breadcrumbPath.at(-1)?.name ?? "folder"}`
-              : ""}
+            {activeFolderId ? ` into ${breadcrumbPath.at(-1)?.name ?? "folder"}` : ""}
           </span>
         </div>
       )}
@@ -1448,8 +1412,7 @@ export default function Browser() {
               <ContextMenuItem
                 onClick={() => {
                   const parent =
-                    nodes.find((node) => node.id === activeFolderId)?.parentId ??
-                    null;
+                    nodes.find((node) => node.id === activeFolderId)?.parentId ?? null;
                   setCurrentFolderId(parent);
                 }}
               >
