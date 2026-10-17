@@ -29,6 +29,7 @@ import {
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import { FfmpegClient, fetchBytes, toBlobUrl } from "@/lib/ffmpeg-client";
 import { VideoFrameSource } from "@/lib/video-frame-source";
+import { VideoElementPreview } from "@/lib/video-element-preview";
 import { AnimatedImageFrameSource } from "@/lib/animated-image-frame-source";
 import { analyzeAudioWaveform, type AudioWaveform } from "@/lib/audio-waveform";
 import {
@@ -56,6 +57,8 @@ export type RuntimeAsset = {
   width: number;
   height: number;
   frameSource?: VideoFrameSource | AnimatedImageFrameSource;
+  /** Browser video element for interactive scrub/play preview. */
+  videoPreview?: VideoElementPreview;
   thumbnail?: string;
   waveform?: AudioWaveform;
 };
@@ -93,6 +96,10 @@ type Workflow = {
   previewAsset(assetId: AssetId): void;
   openVectorEditor(assetId: AssetId): void;
   getTimelineCanvas(): HTMLCanvasElement | null;
+  /** Register a getter for the compositor snapshot (off-DOM last-good frame). */
+  registerCompositeSnapshot(
+    getter: (() => HTMLCanvasElement | null) | null,
+  ): void;
   patchDrawing(
     assetId: AssetId,
     drawing: PenPath,
@@ -298,6 +305,15 @@ const frameSourceFor = async (file: File) => {
   return undefined;
 };
 
+const videoPreviewFor = (file: File, url: string) =>
+  file.type.startsWith("video/") ? VideoElementPreview.create(url) : undefined;
+
+const disposeRuntimeAsset = (runtime: RuntimeAsset) => {
+  URL.revokeObjectURL(runtime.url);
+  runtime.frameSource?.dispose();
+  runtime.videoPreview?.dispose();
+};
+
 const isSvgFile = (file: File) =>
   file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
 
@@ -413,6 +429,9 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   const [exportProgress, setExportProgress] = React.useState(0);
   const [exportStatus, setExportStatus] = React.useState("");
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const compositeSnapshotRef = React.useRef<
+    (() => HTMLCanvasElement | null) | null
+  >(null);
   const frameRendererRef = React.useRef<((time: number) => Promise<void>) | null>(null);
   const exportAbortRef = React.useRef<AbortController | null>(null);
   const ffmpegRef = React.useRef<FfmpegClient | null>(null);
@@ -546,8 +565,18 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     setPlayerTab("vector");
   }, []);
 
-  const getTimelineCanvas = React.useCallback(
-    () => canvasRef.current,
+  const getTimelineCanvas = React.useCallback(() => {
+    // Prefer the compositor's off-DOM snapshot — the Timeline display canvas is
+    // often empty while its tab panel is `hidden` (Vector / Preview).
+    const snapshot = compositeSnapshotRef.current?.() ?? null;
+    if (snapshot && snapshot.width > 0 && snapshot.height > 0) return snapshot;
+    return canvasRef.current;
+  }, []);
+
+  const registerCompositeSnapshot = React.useCallback(
+    (getter: (() => HTMLCanvasElement | null) | null) => {
+      compositeSnapshotRef.current = getter;
+    },
     [],
   );
 
@@ -919,6 +948,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
             thumbnail: runtime?.thumbnail,
             waveform: runtime?.waveform,
             frameSource: undefined,
+            videoPreview: videoPreviewFor(file, url),
           });
           commands.push({
             type: "asset/add",
@@ -1130,10 +1160,12 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
               height: frameSource.height,
             }
           : await inspectFile(file);
+        const url = URL.createObjectURL(file);
         recovered.set(asset.id, {
           file,
-          url: URL.createObjectURL(file),
+          url,
           frameSource,
+          videoPreview: videoPreviewFor(file, url),
           thumbnail: await thumbnailFor(file, frameSource),
           waveform: await analyzeAudioWaveform(file),
           ...details,
@@ -1147,11 +1179,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   }, [assets.size, projectSnapshot]);
 
   React.useEffect(
-    () => () =>
-      assetsRef.current.forEach(({ url, frameSource }) => {
-        URL.revokeObjectURL(url);
-        frameSource?.dispose();
-      }),
+    () => () => assetsRef.current.forEach(disposeRuntimeAsset),
     [],
   );
 
@@ -1214,6 +1242,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           file,
           url,
           frameSource,
+          videoPreview: videoPreviewFor(file, url),
           thumbnail,
           waveform: await analyzeAudioWaveform(file),
           ...details,
@@ -1463,10 +1492,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     async (project: EditorProject, files: File[] = []) => {
       store.loadProject(project);
       setAssets((current) => {
-        current.forEach(({ url, frameSource }) => {
-          URL.revokeObjectURL(url);
-          frameSource?.dispose();
-        });
+        current.forEach(disposeRuntimeAsset);
         return new Map();
       });
       if (files.length) {
@@ -1558,10 +1584,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         project = value;
       }
 
-      assetsRef.current.forEach(({ url, frameSource }) => {
-        URL.revokeObjectURL(url);
-        frameSource?.dispose();
-      });
+      assetsRef.current.forEach(disposeRuntimeAsset);
       const restored = new Map<string, RuntimeAsset>();
       for (const entry of packagedMedia) {
         await storeMediaFile(entry.assetId, entry.file);
@@ -1573,10 +1596,12 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
               height: frameSource.height,
             }
           : await inspectFile(entry.file);
+        const url = URL.createObjectURL(entry.file);
         restored.set(entry.assetId, {
           file: entry.file,
-          url: URL.createObjectURL(entry.file),
+          url,
           frameSource,
+          videoPreview: videoPreviewFor(entry.file, url),
           thumbnail: await thumbnailFor(entry.file, frameSource),
           waveform: await analyzeAudioWaveform(entry.file),
           ...details,
@@ -1595,10 +1620,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       );
       if (!project) throw new Error("This recent project is no longer available.");
 
-      assetsRef.current.forEach(({ url, frameSource }) => {
-        URL.revokeObjectURL(url);
-        frameSource?.dispose();
-      });
+      assetsRef.current.forEach(disposeRuntimeAsset);
       const restored = new Map<string, RuntimeAsset>();
       for (const asset of project.assets) {
         if (asset.kind !== "media") continue;
@@ -1612,10 +1634,12 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
               height: frameSource.height,
             }
           : await inspectFile(file);
+        const url = URL.createObjectURL(file);
         restored.set(asset.id, {
           file,
-          url: URL.createObjectURL(file),
+          url,
           frameSource,
+          videoPreview: videoPreviewFor(file, url),
           thumbnail: await thumbnailFor(file, frameSource),
           waveform: await analyzeAudioWaveform(file),
           ...details,
@@ -2571,6 +2595,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         previewAsset,
         openVectorEditor,
         getTimelineCanvas,
+        registerCompositeSnapshot,
         patchDrawing,
         renameAsset,
         removeAsset,

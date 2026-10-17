@@ -37,21 +37,26 @@ apps/web/components/
   media-workflow.tsx           Projects, media, packages, edit actions and export
   editor-overlays.tsx          New/settings/export/shortcuts/about dialogs
   project-utils.ts             Initial project construction
+  panels/browser-pane.tsx      Media / Effects tabs wrapping the left browser column
   panels/browser.tsx           Media bin and import/drop UI
-  panels/player.tsx            Canvas compositor, playback and stage gestures
+  panels/effect-browser.tsx    Effect library tree (drag onto clips or Controls)
+  panels/player.tsx            Player chrome, transport, stage gestures; owns SequenceCompositor
   panels/vector-editor.tsx     Drawing path editor (Vector player tab)
   panels/canvas-rulers.tsx     Optional player rulers and canvas guide lines
   panels/timeline.tsx          Tracks, clips, snapping and timeline gestures
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
-  panels/properties.tsx        Focused-item editing (Properties / Effects tabs)
-  panels/effects.tsx           Premiere-style effect controls and clip keyframe timeline
+  panels/properties.tsx        Focused-item editing (Properties / Controls tabs)
+  panels/effects.tsx           Premiere-style Controls panel and clip keyframe timeline
   font-picker.tsx              Searchable font popover with live typeface previews
   pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
 apps/web/hooks/
   use-global-commands.tsx      Runnable global command list for the command palette
 apps/web/lib/
-  video-frame-source.ts        Mediabunny video decoder/cache
+  compositor/                  GPU SequenceCompositor (WebGL2), scene builder, presenter, effect pipeline
+  effects/                     Per-file video effect definitions, registry, drag MIME, legacy canvas filters
+  video-frame-source.ts        Mediabunny video decoder/cache (exact/export frames)
+  video-element-preview.ts     HTMLVideoElement scrub/play preview seeks
   animated-image-frame-source.ts  Animated-image decoder/cache
   ffmpeg-client.ts             Promise client for the FFmpeg worker
   clipboard-media.ts           System-clipboard media paste helpers and focus routing (`mediaPasteFocusForAction` is SSR-safe; no `document` at module load)
@@ -95,10 +100,11 @@ themes. Dialog text fields such as project name and export file name use the sha
 also uses `@playcanvas/pcui` controls directly. Shared `PcNumber` fields expose a
 left-edge drag handle that scrub-adjusts the value (Shift = 10×, Option/Alt = 0.1×).
 `variant="bare"` drops the border and background so only the scrub icon and value show
-(used by the Effects panel). Mouse scrubbing requests Pointer Lock so the cursor
+(used by the Controls panel). Mouse scrubbing requests Pointer Lock so the cursor
 disappears and horizontal movement can continue past the screen edge; releasing the
 pointer or exiting lock restores the cursor at the handle. Touch and non-lock fallbacks
-keep absolute client-X deltas.
+keep absolute client-X deltas. Shared `PcColor` popovers include a Sample pipette that
+uses the EyeDropper API when available, otherwise a crosshair page/canvas sampler.
 `ThemeProvider` persists the selected
 class theme under `bramble:theme:v1`. View > Themes lists 27 class themes behind a
 search field at the top of the submenu: Classic and Classic Light, Blue Dark and Blue
@@ -125,7 +131,8 @@ EditorProvider
 
 `EditorProvider` creates one store. `MediaWorkflowProvider` owns browser-only resources
 that must not enter the project: `File`s, object URLs, decoders, thumbnails, export
-state, the FFmpeg client, the display Canvas, and an exact-frame render callback.
+state, the FFmpeg client, the display Canvas, and an exact-frame render callback
+(`SequenceCompositor.renderExact`).
 
 `AppChrome` owns overlay state (`new` / `settings` / `export` / `shortcuts` / `about`)
 and the command palette open flag. On mount, if the store has no project, it opens the
@@ -153,8 +160,14 @@ clip-relative keyframes. Each point stores a `MediaTime`, JSON value, and the ea
 used for the following interval. Supported easings are linear, hold, ease, ease-in,
 ease-out, ease-in-out, and three damped spring presets. Numeric values and six-digit hex
 colors interpolate; other JSON values hold until the next point. A property is animated
-when its path has one or more keyframes (`isPathAnimated`); the Effects panel stopwatch
-toggles that per path.
+when its path has one or more keyframes (`isPathAnimated`); the Controls panel stopwatch
+toggles that per path. Effect parameters use paths
+`effects:<effectInstanceId>:<parameterId>` and are evaluated the same way as Motion /
+Opacity (via `evaluateTimelineItem`). Timeline items also store
+`effects: EffectInstance[]` (definition id/version, enabled flag, and parameter map).
+The app applies those via the GPU `SequenceCompositor` effect pipeline
+(`lib/compositor/effect-pipeline.ts`). Removing an effect strips its parameter keyframe
+curves.
 
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
 sequence with two mixed-media tracks. The UI creates media assets, folders, and graphic components (`AssetFolder` /
@@ -427,7 +440,7 @@ instead of shrinking to fill the pane. When the
 rows exceed the timeline viewport, the pane scrolls vertically; the time ruler stays
 sticky at the top. The playhead line is positioned against that full-height track stack
 so it continues through every track while scrolled, with the triangle sticky on the
-ruler. Both use the theme `primary` color (same token as the Effects playhead). Dragging the top or bottom edge of a track header (the left controls
+ruler. Both use the theme `primary` color (same token as the Controls playhead). Dragging the top or bottom edge of a track header (the left controls
 column only, not the clip lane) updates that track's height through merged `track/update`
 commands. Double-clicking either handle restores the default 72px height. Resizing from
 the top also shifts vertical scroll so the track's bottom edge
@@ -487,24 +500,46 @@ no transition pairing. The model and library code remain so the feature can be r
 later by flipping the flag.
 
 Clip automation envelopes are no longer drawn on the main timeline. Keyframe editing
-lives in the Effects panel (`panels/effects.tsx`). Delete/Backspace and the timeline
+lives in the Controls panel (`panels/effects.tsx`). Delete/Backspace and the timeline
 trash action still delete selected keyframes before falling back to selected clip
 deletion. Empty property curves are removed automatically.
 
 Keyframe ids are stable `item|path|seconds` tokens rounded to microseconds. Keyframe
-selection is session state shared with the Effects panel: while a property has a
+selection is session state shared with the Controls panel: while a property has a
 selected point, edits to that property update the selected point even if another
-playhead-based target would otherwise be inferred. The Effects add/remove diamond
+playhead-based target would otherwise be inferred. The Controls add/remove diamond
 reflects whether a keyframe exists at the playhead only (selection does not move that
-indicator). Clicking empty space on the Effects clip timeline or its ruler seeks and
-clears keyframe selection. Dragging across empty Effects timeline space draws a marquee
+indicator). Clicking empty space on the Controls clip timeline or its ruler seeks and
+clears keyframe selection. Dragging across empty Controls timeline space draws a marquee
 (same pattern as the media browser): every keyframe diamond intersecting the rectangle
 joins the selection; Shift/Cmd/Ctrl keeps the prior selection and adds hits. Clicking
 empty track space on the main timeline clears clip and keyframe selection.
 
+### Browser pane
+
+The left column uses **Media** and **Effects** tabs (`panels/browser-pane.tsx`), matching
+the player / properties tab chrome.
+
+**Media** is the existing media bin (`panels/browser.tsx`).
+
+**Effects** (`panels/effect-browser.tsx`) is a searchable category tree of video effect
+definitions from `lib/effects`, styled like the media browser tree (folder chevrons,
+compact rows, selection ring). Categories start collapsed; effect rows are indented
+under their folder with a per-effect Lucide icon from `lib/effects/effect-icons.ts`. A
+header icon toggles expand/collapse all (search still auto-expands matching categories).
+Each definition lives in its own file and registers in `lib/effects/registry.ts`. Built-in effects: Gaussian Blur, Sharpen, Brightness /
+Contrast, Exposure, Saturation / Vibrance, Hue Shift, Levels, Temperature / Tint,
+Invert, Chromatic Aberration, Wave Warp, Twirl, Vignette, Grain, Pixelate, Glow, and
+Chroma Key. Rows are draggable (`application/x-skx-effect`).
+Drop onto a timeline clip or anywhere on the properties pane (with a focused non-transition
+item) runs `effect/add`, shows the effect under Properties > Effects, and focuses Controls.
+While dragging an effect over the timeline, empty-track / new-track drop zones do not show a
+media place ghost; the hovered clip gets a primary ring highlight (`effectDropTargetId`)
+instead. Effects only apply when dropped on a clip (or the properties pane).
+
 ### Properties
 
-The properties pane mirrors the player tab pattern with **Properties** and **Effects**
+The properties pane mirrors the player tab pattern with **Properties** and **Controls**
 tabs (shared `Tabs` / `TabsTrigger` chrome: compact labels, `bg-background` bar,
 borderless `bg-card` active fill).
 
@@ -540,32 +575,73 @@ while `TRANSITIONS_ENABLED` is false.
 If a property path is already animated, editing that value from Properties (or the
 canvas) still upserts a keyframe for that path only. Paths without keyframes stay static.
 
-**Effects** is a Premiere-style effect controls panel. The left column is a collapsible
-tree (Motion, Opacity, Crop, Text, Shape, Drawing, Audio) with a stopwatch toggle, property
-name, and scrubbable value on each leaf. Toggling the stopwatch on seeds a keyframe at
+**Properties** lists each applied `EffectInstance` as its own top-level collapsible
+at the bottom of the pane (same header chrome as Transform), with scrubbable
+parameters, enable/disable, and delete. No parent Effects wrapper.
+
+**Controls** is a Premiere-style effect controls panel. The left column is a collapsible
+tree (applied video effects first, then Motion, Opacity, Crop, Text, Shape, Drawing, Audio)
+with a stopwatch toggle, property name, and scrubbable value on each leaf. Applied video
+effects from `item.effects` appear as groups at the top (auto-expanded) with the same
+stopwatch / keyframe diamonds as Motion and Opacity, plus enable/disable and delete.
+Dropping an effect onto the panel (or the properties pane) appends an
+`EffectInstance` via `effect/add`. Toggling the stopwatch on seeds a keyframe at
 the playhead (`enablePathAnimation`); toggling off bakes the playhead value into the item
 and clears that path's curve (`disablePathAnimation`). Only stopwatch-on properties
-record further edits. The right column is a clip-scoped keyframe timeline whose width
-maps to the selected item's duration (not the full sequence). A ruler and playhead stay in
-sync with the sequence playhead; the Effects timeline uses `user-select: none` so scrubbing
-does not highlight text. Diamonds on each property row show that path's keyframes and can
-be selected or dragged horizontally to retime. Double-clicking a diamond seeks the
-playhead to that keyframe. A diamond action on animated rows adds or removes the
-playhead keyframe. When keyframes are selected, an Easing select in the Effects
-header applies the same interval rules as before (single point vs range, `Mixed` when values
-differ). Playback, canvas compositing, exact-frame rendering/export, and live audio volume
-evaluate the same property curves.
+record further edits. Editing an already-animated effect parameter from Properties also
+upserts a keyframe at the playhead. The right column is a clip-scoped keyframe timeline
+whose width maps to the selected item's duration (not the full sequence). A ruler and
+playhead stay in sync with the sequence playhead; the Controls timeline uses
+`user-select: none` so scrubbing does not highlight text. Diamonds on each property row
+show that path's keyframes and can be selected or dragged horizontally to retime.
+Double-clicking a diamond seeks the playhead to that keyframe. A diamond action on
+animated rows adds or removes the playhead keyframe. When keyframes are selected, an
+Easing select in the Controls header applies the same interval rules as before (single
+point vs range, `Mixed` when values differ). Playback, canvas compositing, exact-frame
+rendering/export, and live audio volume evaluate the same property curves (including
+effect parameters).
+
+### Video effects (`lib/effects`)
+
+Effect definitions are one file each under `apps/web/lib/effects/` and export an
+`EffectDefinition` (`id`, `name`, `category`, `version`, `parameters`, optional
+`toCanvasFilter` / `applyPixels`). Parameter types are `number`, `color`, or
+`boolean` (checkbox in Properties and Controls). Register new effects in
+`registry.ts`. The live Timeline compositor applies all built-in effects as
+**WebGL2 shader passes** via `lib/compositor/effect-pipeline.ts`: Gaussian Blur,
+Sharpen, Brightness/Contrast, Exposure, Saturation/Vibrance, Hue Shift, Levels,
+Temperature/Tint, Invert, Chromatic Aberration, Wave Warp, Twirl, Vignette, Grain,
+Pixelate, Glow, and Chroma Key. Legacy `toCanvasFilter` / `applyPixels` /
+`chroma-key-gpu.ts` helpers remain for tooling and fallbacks but are not on the hot
+preview path. Chroma Key exposes key color, tolerance, softness, and spill
+suppression. Grain is animated with a time uniform; Glow thresholds bright areas,
+separable-blurs them, and composites back.
+
+`PcColor` includes a Sample (pipette) control: browsers with the EyeDropper API pick
+from the full page including the canvas; otherwise a crosshair fallback samples the
+topmost canvas pixel or computed CSS color under the pointer.
 
 ### Player/compositor
 
-The player owns and registers the display Canvas. It finds active enabled items at the
-playhead, composites visible tracks, and draws clip media, text, shapes, and drawings
-with transforms, opacity, blend mode, and crop. Text is laid out by `text-layout.ts`:
-`auto` sizing measures the content box from font metrics; `fixed` wraps to
-`boxWidth`/`boxHeight` with horizontal and vertical alignment. With the shape or text
-tool armed, the canvas accepts click/drag placement (rubber-band preview) instead of
-selection gestures. Resizing a text item on the canvas converts it to `fixed` sizing and
-updates the box dimensions without changing font size via scale.
+Painting is owned by `SequenceCompositor` (`apps/web/lib/compositor/`), not by React.
+The player mounts a display `<canvas>`, constructs the compositor, and calls
+`setConfig` / `setPlayhead(time, mode)` when the sequence, assets, resolution, or
+playhead change. Modes are `scrub` | `play` | `exact`. The compositor:
+
+1. Builds an ordered draw list (`scene-builder.ts`) from visible tracks/items.
+2. Paints video via `VideoElementPreview` on scrub/play; exact/export uses
+   `VideoFrameSource` / `AnimatedImageFrameSource`.
+3. Rasterizes text/shape/drawing layers to textures (`layer-raster.ts`).
+4. Runs GPU effect passes, composites layers into a presentation FBO, and blits to
+   an offscreen WebGL2 canvas then to the display 2d canvas.
+5. Keeps a **last-good presentation buffer** (`presenter.ts`) only for empty cold
+   paints; any painted media (including drifted video-element frames) is adopted.
+
+Text is laid out by `text-layout.ts`: `auto` sizing measures the content box from font
+metrics; `fixed` wraps to `boxWidth`/`boxHeight` with horizontal and vertical alignment.
+With the shape or text tool armed, the canvas accepts click/drag placement (rubber-band
+preview) instead of selection gestures. Resizing a text item on the canvas converts it to
+`fixed` sizing and updates the box dimensions without changing font size via scale.
 Audio-only clips can be focused from the timeline but do not render canvas transform
 controls or participate in canvas transform gestures.
 
@@ -585,8 +661,12 @@ cancel); the eraser removes anchors within the current size radius and splits su
 origin and shift linked instance positions via `patchDrawing` `positionDelta`, so the
 Timeline selection box stays around the ink. Compositor sizing uses the same
 `drawingSize` helper (anchors, handles, and half stroke width). Its stage mirrors the
-Timeline compositor at the playhead as a live background (the drawing under edit is
-omitted from that background so the overlay is the sole stroke). Creating a drawing
+Timeline compositor at the playhead as a live background via the compositor’s off-DOM
+last-good snapshot (`getTimelineCanvas` / `registerCompositeSnapshot`) — not the hidden
+Timeline display canvas, which browsers often return empty while the Vector tab is
+active. The drawing under edit is omitted from that background so the overlay is the
+sole stroke; if no snapshot is ready yet, the stage fills with the sequence background
+color so the frame is still visible. Creating a drawing
 (pen tool click on the Timeline canvas via `armPenTool` / `addDrawing`) or selecting a
 drawing clip opens the Vector tab for that graphic (`vectorAssetId` + `openVectorEditor`
 / `patchDrawing` in `MediaWorkflowProvider`). Active tabs use the shared borderless
@@ -597,31 +677,19 @@ corners are rounded.
 Timeline playback creates synchronized audio elements for active audio and video clips,
 respecting per-clip volume, mute, and playback rate plus legacy track mute. Pan is
 persisted for rendering/export but interactive playback does not yet spatialize it.
-Video uses Mediabunny through `VideoFrameSource`; animated images use
-`AnimatedImageFrameSource`; ordinary images use cached `HTMLImageElement`s. Interactive
-preview coalesces seeks to the latest requested time so scrubbing does not queue every
-intermediate decode, except when two clips share one asset at the same time (a
-transition overlap): then each clip queues its own exact frame so the decoder cannot
-show the other clip's picture. A finished decode increments a frame version so the
-paused canvas actually redraws; previously the bitmap could sit in cache while the
-picture stayed black until the playhead moved. Playback and frame stepping hold the last
-good picture at or before the playhead until the exact frame is ready, then swap; a slow
-decode must not flash the sequence background between frames. Prefetch is background-only
-and does not force redraws. Overlapping clips of the same asset still request exact
-frames so one picture cannot replace the other, but they keep separate sequential decode
-streams and still prefetch. `frameAt` never returns a later timestamp's picture.
-Background prefetch must not replace the displayed picture with a future frame. Prefetch
-is serialized through the same decode queue, drops jobs behind the playhead, and keeps
-recently drawn keys in cache. Export and thumbnails still wait for an exact frame.
-`VideoFrameSource` keys cache entries at the file's measured frame rate rather than a
-fixed 25 FPS. Decoder caches are bounded. Random `getSample` calls would start a new
-decoder from the previous keyframe on every frame; playback instead keeps up to two
-`samples()` iterators so forward playback decodes each packet once, including when two
-clips overlap. Seek or a jump larger than 0.75s starts a new iterator. Downscaled
-preview bitmaps use cheap resize quality.
+Interactive scrub/play paints video through a per-asset `HTMLVideoElement`
+(`VideoElementPreview`). Exact/export frames still use Mediabunny `VideoFrameSource`.
+Animated images use `AnimatedImageFrameSource`; ordinary images use compositor-managed
+`HTMLImageElement`s.
+
+**Decode / scrub policies:** Scrub pauses and coalesces `currentTime` seeks on the
+video element; playback calls `play()` and only hard-seeks on large drift (~0.35s) so
+frames stay smooth. Shared-asset overlaps fall back to WebCodecs. Exact/export still
+uses `VideoFrameSource`. Painted media is always adopted; last-good is only for empty
+cold paints.
 
 The Properties tab does not re-render on every playhead tick while playback is running;
-it refreshes when playback stops. The Effects tab subscribes to the live playhead so its
+it refreshes when playback stops. The Controls tab subscribes to the live playhead so its
 clip keyframe timeline and evaluated values stay in sync during playback.
 
 Transition rendering is currently disabled (`TRANSITIONS_ENABLED = false`). Playback and
@@ -632,14 +700,17 @@ future re-enable.
 Playback uses `requestAnimationFrame`, quantized to sequence frame rate, with loop and
 resolution in session state. If the playhead is moved while playback is running (ruler
 scrub, empty-track seek, or a marker click), the clock rebases to that time and
-continues playing from there instead of snapping back to the pre-drag position. The stage also selects, moves, resizes, rotates, and draws,
-committing via commands. This Canvas renderer drives interactive preview and exported
-frames; the core `RenderPlan` pipeline is not used. The Play button and Space shortcut
-share the same toggle: starting playback at the sequence end first returns the playhead
-to zero. The transport includes a marker button before its navigation controls and a
-loop toggle after them. Looping can also be toggled with `L`. The Playback menu exposes
-play/pause, go to start/end, previous/next frame, seek ±10s / ±5s, and loop — matching
-the transport and registered shortcuts (`Space`, `,` / `.`, arrows / Shift+arrows, `L`).
+continues playing from there instead of snapping back to the pre-drag position. The stage
+also selects, moves, resizes, rotates, and draws, committing via commands. Interactive
+preview and export both go through `SequenceCompositor`; the core `RenderPlan` pipeline
+is not used. Export calls `compositor.renderExact(time)` (headless, no React playhead /
+double-`rAF` bridge) so missing interactive frames cannot bake into the MP4. The Play
+button and Space shortcut share the same toggle: starting playback at the sequence end
+first returns the playhead to zero. The transport includes a marker button before its
+navigation controls and a loop toggle after them. Looping can also be toggled with `L`.
+The Playback menu exposes play/pause, go to start/end, previous/next frame, seek ±10s /
+±5s, and loop — matching the transport and registered shortcuts (`Space`, `,` / `.`,
+arrows / Shift+arrows, `L`).
 
 Canvas transform bounds, resize handles, hit testing, gesture origins, and snapping use
 the same playhead-evaluated transform as the compositor. Overlay box size and handle
@@ -707,7 +778,9 @@ modal surfaces. The export/FFmpeg progress overlay uses the themed `Progress` ba
 instead of PCUI's hardcoded orange stripes.
 
 1. stops playback and remembers the playhead;
-2. asks the registered player callback to draw every output frame;
+2. asks the registered player callback (`SequenceCompositor.renderExact`) to paint every
+   output frame at full resolution onto the display canvas (no session playhead mutation
+   or double-`rAF` wait);
 3. encodes Canvas frames as JPEG into FFmpeg's virtual filesystem;
 4. for MP4, writes every audible source file into FFmpeg and mixes timeline-aligned
    audio using clip source ranges, playback rates, volume/mute, and track mute;

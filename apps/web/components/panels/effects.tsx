@@ -4,7 +4,10 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   DiamondIcon,
+  EyeIcon,
+  EyeOffIcon,
   TimerIcon,
+  Trash2Icon,
 } from "lucide-react";
 import {
   disablePathAnimation,
@@ -15,6 +18,7 @@ import {
   secondsToTime,
   selectActiveSequence,
   selectFocusedItem,
+  stripEffectKeyframes,
   timeToSeconds,
   upsertKeyframeAtTime,
   type JsonValue,
@@ -34,6 +38,15 @@ import {
 import { PcColor, PcNumber } from "../pcui-fields";
 import { useMediaWorkflow } from "../media-workflow";
 import { isTransitionItem } from "@/lib/transitions";
+import {
+  createEffectInstance,
+  getEffectDefinition,
+  isEffectDrag,
+  parseEffectDrag,
+  patchEffectParameter,
+  removeEffectInstance,
+  setEffectEnabled,
+} from "@/lib/effects";
 
 const ROW_HEIGHT = 28;
 const TREE_WIDTH = 260;
@@ -73,13 +86,15 @@ type EffectProperty = {
   id: string;
   path: string;
   label: string;
-  control: "number" | "color";
+  control: "number" | "color" | "boolean";
   min?: number;
   max?: number;
   step?: number;
   /** Multiply stored value for display (e.g. opacity 0–1 → 0–100). */
   displayScale?: number;
   suffix?: string;
+  /** When false, hide the stopwatch. Defaults to true. */
+  animatable?: boolean;
 };
 
 type EffectGroup = {
@@ -87,9 +102,14 @@ type EffectGroup = {
   id: string;
   label: string;
   children: EffectNode[];
+  /** Applied video-effect instance that can be toggled / removed. */
+  appliedEffectId?: string;
+  appliedEffectEnabled?: boolean;
 };
 
 type EffectNode = EffectGroup | EffectProperty;
+
+const EFFECT_PARAM_PATH = /^effects:([^:]+):(.+)$/;
 
 const formatClipTime = (seconds: number) => {
   const clamped = Math.max(0, seconds);
@@ -105,6 +125,34 @@ const buildEffectTree = (
   options: { isAudioOnly: boolean },
 ): EffectNode[] => {
   const nodes: EffectNode[] = [];
+  const appliedEffects = item.effects ?? [];
+  for (const effect of appliedEffects) {
+    const definition = getEffectDefinition(effect.definitionId);
+    if (!definition) continue;
+    nodes.push({
+      kind: "group",
+      id: `applied-effect:${effect.id}`,
+      label: definition.name,
+      appliedEffectId: effect.id,
+      appliedEffectEnabled: effect.enabled,
+      children: definition.parameters.map((parameter) => ({
+        kind: "property" as const,
+        id: `effects:${effect.id}:${parameter.id}`,
+        path: `effects:${effect.id}:${parameter.id}`,
+        label: parameter.label,
+        control: (parameter.type === "color"
+          ? "color"
+          : parameter.type === "boolean"
+            ? "boolean"
+            : "number") as "color" | "number" | "boolean",
+        min: parameter.min,
+        max: parameter.max,
+        step: parameter.step,
+        displayScale: parameter.displayScale,
+        suffix: parameter.suffix,
+      })),
+    });
+  }
   if (!options.isAudioOnly && item.kind !== "transition") {
     const motion: EffectProperty[] = [
       {
@@ -347,6 +395,13 @@ const readDisplayedValue = (
   displayed: TimelineItem,
   property: EffectProperty,
 ): JsonValue | undefined => {
+  const effectMatch = property.path.match(EFFECT_PARAM_PATH);
+  if (effectMatch) {
+    const effect = (displayed.effects ?? []).find(
+      (entry) => entry.id === effectMatch[1],
+    );
+    return effect?.parameters[effectMatch[2]!] as JsonValue | undefined;
+  }
   if (property.path.startsWith("crop.")) {
     const crop = displayed.masks.find((mask) => mask.id === "crop")?.data as
       | Record<string, number>
@@ -370,6 +425,17 @@ const patchForPropertyValue = (
   path: string,
   value: JsonValue,
 ): Partial<Omit<TimelineItem, "id">> => {
+  const effectMatch = path.match(EFFECT_PARAM_PATH);
+  if (effectMatch) {
+    return {
+      effects: patchEffectParameter(
+        item.effects ?? [],
+        effectMatch[1]!,
+        effectMatch[2]!,
+        value,
+      ),
+    };
+  }
   if (path.startsWith("crop.")) {
     const side = path.slice(5);
     const crop = {
@@ -464,6 +530,10 @@ export const EffectsPanel = () => {
   const [expanded, setExpanded] = React.useState<Set<string>>(
     () => new Set(["motion", "crop", "audio", "text", "shape", "drawing"]),
   );
+  /** Applied effect groups are open by default; ids here are user-collapsed. */
+  const [collapsedEffects, setCollapsedEffects] = React.useState<Set<string>>(
+    () => new Set(),
+  );
   const [timelineWidth, setTimelineWidth] = React.useState(320);
   const timelineRef = React.useRef<HTMLDivElement>(null);
   const lanesRef = React.useRef<HTMLDivElement>(null);
@@ -472,6 +542,7 @@ export const EffectsPanel = () => {
     timeDelta: number;
   } | null>(null);
   const [marquee, setMarquee] = React.useState<KeyframeMarquee | null>(null);
+  const [effectDropActive, setEffectDropActive] = React.useState(false);
 
   React.useEffect(() => {
     const node = timelineRef.current;
@@ -483,10 +554,61 @@ export const EffectsPanel = () => {
     return () => observer.disconnect();
   }, [item?.id]);
 
+  const acceptEffectDrop = React.useCallback(
+    (event: React.DragEvent) => {
+      if (!isEffectDrag(event.dataTransfer.types)) return false;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      return true;
+    },
+    [],
+  );
+
+  const addDroppedEffect = React.useCallback(
+    (event: React.DragEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setEffectDropActive(false);
+      if (!item || !sequence || !track || isTransitionItem(item)) return;
+      const definitionId = parseEffectDrag(event.dataTransfer);
+      if (!definitionId) return;
+      const effect = createEffectInstance(definitionId);
+      if (!effect) return;
+      const definition = getEffectDefinition(definitionId);
+      store.dispatch(
+        {
+          type: "effect/add",
+          sequenceId: sequence.id,
+          trackId: track.id,
+          itemId: item.id,
+          effect,
+        },
+        { label: `Add ${definition?.name ?? "effect"}` },
+      );
+      setCollapsedEffects((current) => {
+        const next = new Set(current);
+        next.delete(`applied-effect:${effect.id}`);
+        return next;
+      });
+    },
+    [item, sequence, store, track],
+  );
+
+  const itemEffects = item?.effects;
+  const treeExpanded = React.useMemo(() => {
+    const next = new Set(expanded);
+    for (const effect of itemEffects ?? []) {
+      const id = `applied-effect:${effect.id}`;
+      if (!collapsedEffects.has(id)) next.add(id);
+    }
+    return next;
+  }, [collapsedEffects, expanded, itemEffects]);
+
   if (!item || !sequence || !track || isTransitionItem(item))
     return (
       <div className="flex flex-1 items-center justify-center p-4 text-center text-[11px] text-muted-foreground">
-        Select a clip to edit effect keyframes.
+        Select a clip to edit controls. Drop effects onto a timeline clip or
+        here when a clip is open.
       </div>
     );
 
@@ -505,7 +627,7 @@ export const EffectsPanel = () => {
   const localTime = Math.max(0, Math.min(duration, playhead - clipStart));
   const displayedItem = evaluateTimelineItem(item, clipStart + localTime);
   const tree = buildEffectTree(item, { isAudioOnly });
-  const rows = flattenVisible(tree, expanded);
+  const rows = flattenVisible(tree, treeExpanded);
   const pps = timelineWidth / duration;
   const playheadLocal = localTime;
   const playheadInClip = playhead >= clipStart && playhead <= clipStart + duration;
@@ -836,8 +958,50 @@ export const EffectsPanel = () => {
     return { time, left: (index / tickCount) * timelineWidth };
   });
 
+  const removeAppliedEffect = (effectId: string) => {
+    patch({
+      effects: removeEffectInstance(item.effects ?? [], effectId),
+      keyframes: stripEffectKeyframes(item.keyframes, effectId),
+    });
+  };
+
+  const toggleAppliedEffect = (effectId: string, enabled: boolean) => {
+    patch({ effects: setEffectEnabled(item.effects ?? [], effectId, enabled) });
+  };
+
+  const toggleGroup = (node: EffectGroup) => {
+    if (node.appliedEffectId) {
+      setCollapsedEffects((current) => {
+        const next = new Set(current);
+        if (next.has(node.id)) next.delete(node.id);
+        else next.add(node.id);
+        return next;
+      });
+      return;
+    }
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(node.id)) next.delete(node.id);
+      else next.add(node.id);
+      return next;
+    });
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      className={`flex h-full min-h-0 flex-col ${effectDropActive ? "ring-2 ring-inset ring-primary" : ""}`}
+      onDragEnter={(event) => {
+        if (acceptEffectDrop(event)) setEffectDropActive(true);
+      }}
+      onDragOver={(event) => {
+        acceptEffectDrop(event);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node))
+          setEffectDropActive(false);
+      }}
+      onDrop={addDroppedEffect}
+    >
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
         <div className="min-w-0">
           <p className="truncate text-xs font-semibold text-foreground">{item.name}</p>
@@ -878,32 +1042,79 @@ export const EffectsPanel = () => {
           <div style={{ height: RULER_HEIGHT }} className="border-b border-border" />
           {rows.map(({ node, depth }) => {
             if (node.kind === "group") {
-              const open = expanded.has(node.id);
+              const open = treeExpanded.has(node.id);
+              const effectEnabled = node.appliedEffectEnabled !== false;
               return (
-                <button
+                <div
                   key={node.id}
-                  type="button"
-                  className="flex w-full items-center gap-1 border-b border-border/60 px-1.5 text-left text-[11px] hover:bg-muted/40"
+                  className="flex items-center gap-0.5 border-b border-border/60"
                   style={{ height: ROW_HEIGHT, paddingLeft: 6 + depth * 10 }}
-                  onClick={() =>
-                    setExpanded((current) => {
-                      const next = new Set(current);
-                      if (next.has(node.id)) next.delete(node.id);
-                      else next.add(node.id);
-                      return next;
-                    })
-                  }
                 >
-                  {open ? (
-                    <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="font-medium text-foreground">{node.label}</span>
-                </button>
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-1 px-1.5 text-left text-[11px] hover:bg-muted/40"
+                    style={{ height: ROW_HEIGHT }}
+                    onClick={() => toggleGroup(node)}
+                  >
+                    {open ? (
+                      <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span
+                      className={`truncate font-medium ${
+                        node.appliedEffectId && !effectEnabled
+                          ? "text-muted-foreground line-through"
+                          : "text-foreground"
+                      }`}
+                    >
+                      {node.label}
+                    </span>
+                  </button>
+                  {node.appliedEffectId ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-5 shrink-0"
+                        aria-label={
+                          effectEnabled
+                            ? `Disable ${node.label}`
+                            : `Enable ${node.label}`
+                        }
+                        title={effectEnabled ? "Disable effect" : "Enable effect"}
+                        onClick={() =>
+                          toggleAppliedEffect(
+                            node.appliedEffectId!,
+                            !effectEnabled,
+                          )
+                        }
+                      >
+                        {effectEnabled ? (
+                          <EyeIcon className="size-3" />
+                        ) : (
+                          <EyeOffIcon className="size-3 text-muted-foreground" />
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        className="mr-1 size-5 shrink-0 text-muted-foreground hover:text-destructive"
+                        aria-label={`Delete ${node.label}`}
+                        title={`Delete ${node.label}`}
+                        onClick={() => removeAppliedEffect(node.appliedEffectId!)}
+                      >
+                        <Trash2Icon className="size-3" />
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
               );
             }
-            const animated = isPathAnimated(item, node.path);
+            const animatable = node.animatable !== false;
+            const animated = animatable && isPathAnimated(item, node.path);
             const raw = readDisplayedValue(displayedItem, node);
             const hasPoint = Boolean(
               item.keyframes?.[node.path]?.some(
@@ -920,27 +1131,31 @@ export const EffectsPanel = () => {
                 className="flex items-center gap-0.5 border-b border-border/60 px-1"
                 style={{ height: ROW_HEIGHT, paddingLeft: 6 + depth * 10 }}
               >
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  className="size-5 shrink-0"
-                  aria-label={
-                    animated
-                      ? `Disable ${node.label} animation`
-                      : `Enable ${node.label} animation`
-                  }
-                  title={
-                    animated
-                      ? "Stopwatch on — edits create keyframes"
-                      : "Stopwatch off — static value"
-                  }
-                  onClick={() => toggleAnimation(node.path)}
-                >
-                  <TimerIcon
-                    className={`size-3 ${animated ? "text-primary" : "text-muted-foreground"}`}
-                  />
-                </Button>
+                {animatable ? (
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    className="size-5 shrink-0"
+                    aria-label={
+                      animated
+                        ? `Disable ${node.label} animation`
+                        : `Enable ${node.label} animation`
+                    }
+                    title={
+                      animated
+                        ? "Stopwatch on — edits create keyframes"
+                        : "Stopwatch off — static value"
+                    }
+                    onClick={() => toggleAnimation(node.path)}
+                  >
+                    <TimerIcon
+                      className={`size-3 ${animated ? "text-primary" : "text-muted-foreground"}`}
+                    />
+                  </Button>
+                ) : (
+                  <span className="size-5 shrink-0" aria-hidden />
+                )}
                 <span className="min-w-0 flex-1 truncate text-[11px] text-foreground">
                   {node.label}
                 </span>
@@ -952,6 +1167,16 @@ export const EffectsPanel = () => {
                         onChange={(color) => setPropertyValue(node, color)}
                       />
                     </div>
+                  ) : node.control === "boolean" ? (
+                    <input
+                      type="checkbox"
+                      className="size-3.5 accent-primary"
+                      checked={Boolean(displayValue)}
+                      aria-label={node.label}
+                      onChange={(event) =>
+                        setPropertyValue(node, event.target.checked)
+                      }
+                    />
                   ) : typeof displayValue === "number" ? (
                     <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
                       <PcNumber

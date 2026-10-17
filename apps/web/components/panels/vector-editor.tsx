@@ -66,6 +66,9 @@ export const VectorEditor = () => {
   const focused = useEditorSelector(selectFocusedItem);
   const projectAssets = useEditorSelector((state) => state.project?.assets);
   const session = useEditorSelector((state) => state.session);
+  const sequenceBackground = useEditorSelector(
+    (state) => state.project?.settings.background ?? "#000000",
+  );
   const { vectorAssetId, getTimelineCanvas, patchDrawing } = useMediaWorkflow();
 
   const stage = React.useRef<HTMLDivElement>(null);
@@ -166,24 +169,35 @@ export const VectorEditor = () => {
   React.useEffect(() => {
     let frame = 0;
     const tick = () => {
-      const source = getTimelineCanvas();
       const target = background.current;
-      if (source && target && source.width > 0 && source.height > 0) {
-        if (target.width !== source.width || target.height !== source.height) {
-          target.width = source.width;
-          target.height = source.height;
-        }
-        const ctx = target.getContext("2d");
-        if (ctx) {
-          ctx.clearRect(0, 0, target.width, target.height);
-          ctx.drawImage(source, 0, 0);
+      if (!target || !sequence) {
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+      // Always size to the sequence so the stage shows a real frame even before
+      // the compositor snapshot is ready (Timeline panel is `hidden` here).
+      if (
+        target.width !== sequence.width ||
+        target.height !== sequence.height
+      ) {
+        target.width = sequence.width;
+        target.height = sequence.height;
+      }
+      const ctx = target.getContext("2d");
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = sequenceBackground;
+        ctx.fillRect(0, 0, target.width, target.height);
+        const source = getTimelineCanvas();
+        if (source && source.width > 0 && source.height > 0) {
+          ctx.drawImage(source, 0, 0, target.width, target.height);
         }
       }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [getTimelineCanvas]);
+  }, [getTimelineCanvas, sequence, sequenceBackground]);
 
   const stylePath = React.useCallback(
     (points: PenPoint[], closed = false): PenPath => ({

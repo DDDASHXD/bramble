@@ -8,6 +8,46 @@ export const keyframePointId = (
   time: MediaTime,
 ) => `${itemId}|${path}|${timeToSeconds(time).toFixed(6)}`;
 
+/** Applied effect parameter paths: `effects:<effectInstanceId>:<parameterId>`. */
+export const EFFECT_PARAM_PATH = /^effects:([^:]+):(.+)$/;
+
+export const parseEffectParamPath = (path: string) => {
+  const match = path.match(EFFECT_PARAM_PATH);
+  if (!match) return null;
+  return { effectId: match[1]!, parameterId: match[2]! };
+};
+
+export const effectParamPath = (effectId: string, parameterId: string) =>
+  `effects:${effectId}:${parameterId}`;
+
+/** Drop keyframe curves that belong to a removed effect instance. */
+export const stripEffectKeyframes = (
+  keyframes: Record<string, Keyframe[]> | undefined,
+  effectId: string,
+): Record<string, Keyframe[]> | undefined => {
+  if (!keyframes) return undefined;
+  const prefix = `effects:${effectId}:`;
+  const next = Object.fromEntries(
+    Object.entries(keyframes).filter(([path]) => !path.startsWith(prefix)),
+  );
+  return Object.keys(next).length ? next : undefined;
+};
+
+const patchEffectParameterOnItem = (
+  item: TimelineItem,
+  effectId: string,
+  parameterId: string,
+  value: JsonValue,
+): TimelineItem["effects"] =>
+  (item.effects ?? []).map((effect) =>
+    effect.id !== effectId
+      ? effect
+      : {
+          ...effect,
+          parameters: { ...effect.parameters, [parameterId]: value },
+        },
+  );
+
 export const KEYFRAME_LANE_PROPERTIES = [
   { path: "opacity", label: "Opacity", min: 0, max: 1 },
   { path: "audio.volume", label: "Volume", min: 0, max: 2 },
@@ -37,6 +77,13 @@ export const isPathAnimated = (item: TimelineItem, path: string) =>
   Boolean(item.keyframes?.[path]?.length);
 
 export const getItemPathValue = (item: TimelineItem, path: string): JsonValue | undefined => {
+  const effectPath = parseEffectParamPath(path);
+  if (effectPath) {
+    const effect = (item.effects ?? []).find(
+      (entry) => entry.id === effectPath.effectId,
+    );
+    return effect?.parameters[effectPath.parameterId];
+  }
   if (path.startsWith("crop.")) {
     const crop = item.masks.find((mask) => mask.id === "crop")?.data;
     if (!crop || typeof crop !== "object") return undefined;
@@ -169,6 +216,17 @@ export const itemPatchForPath = (
   path: string,
   value: JsonValue,
 ): Partial<Omit<TimelineItem, "id">> => {
+  const effectPath = parseEffectParamPath(path);
+  if (effectPath) {
+    return {
+      effects: patchEffectParameterOnItem(
+        item,
+        effectPath.effectId,
+        effectPath.parameterId,
+        value,
+      ),
+    };
+  }
   if (path.startsWith("crop.")) {
     const side = path.slice(5);
     const crop = {
@@ -201,7 +259,15 @@ export const evaluateTimelineItem = (item: TimelineItem, sequenceSeconds: number
   for (const [path, frames] of Object.entries(item.keyframes)) {
     const value = evaluateKeyframes(frames, localSeconds);
     if (value === undefined) continue;
-    if (path.startsWith("crop.")) {
+    const effectPath = parseEffectParamPath(path);
+    if (effectPath) {
+      result.effects = patchEffectParameterOnItem(
+        result,
+        effectPath.effectId,
+        effectPath.parameterId,
+        value,
+      );
+    } else if (path.startsWith("crop.")) {
       const side = path.slice(5);
       result.masks = result.masks.map((mask) =>
         mask.id === "crop"

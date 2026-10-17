@@ -1,0 +1,51 @@
+import type { EffectDefinition } from "./types";
+
+export const twirlEffect: EffectDefinition = {
+  id: "twirl",
+  name: "Twirl",
+  category: "Distort",
+  version: "1",
+  description: "Twists the image around a point within a radius.",
+  parameters: [
+    {
+      id: "amount",
+      label: "Amount",
+      type: "number",
+      default: 90,
+      min: -360,
+      max: 360,
+      step: 1,
+      suffix: "°",
+    },
+    {
+      id: "radius",
+      label: "Radius",
+      type: "number",
+      default: 40,
+      min: 0,
+      max: 100,
+      step: 1,
+      suffix: "%",
+    },
+    {
+      id: "centerX",
+      label: "Center X",
+      type: "number",
+      default: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+      suffix: "%",
+    },
+    {
+      id: "centerY",
+      label: "Center Y",
+      type: "number",
+      default: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+      suffix: "%",
+    },
+  ],
+};

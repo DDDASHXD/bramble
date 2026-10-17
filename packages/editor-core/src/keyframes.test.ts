@@ -100,4 +100,49 @@ describe("timeline keyframes", () => {
     expect(disabled.opacity).toBeCloseTo(0.5);
     expect(disabled.keyframes).toBeUndefined();
   });
+
+  it("evaluates and toggles animation for applied effect parameters", () => {
+    const withEffect: TimelineItem = {
+      ...item,
+      effects: [
+        {
+          id: "fx_blur",
+          definitionId: "gaussian-blur",
+          definitionVersion: 1,
+          enabled: true,
+          parameters: { radius: 0 },
+        },
+      ],
+      keyframes: {
+        "effects:fx_blur:radius": [
+          { time: mediaTime(0), value: 0, easing: "linear" },
+          { time: mediaTime(2_000_000), value: 20, easing: "linear" },
+        ],
+      },
+    };
+    expect(evaluateTimelineItem(withEffect, 6).effects[0]?.parameters.radius).toBeCloseTo(
+      10,
+    );
+    const enabled = enablePathAnimation(
+      {
+        ...withEffect,
+        keyframes: undefined,
+        effects: [
+          {
+            id: "fx_blur",
+            definitionId: "gaussian-blur",
+            definitionVersion: 1,
+            enabled: true,
+            parameters: { radius: 4 },
+          },
+        ],
+      },
+      "effects:fx_blur:radius",
+      0.5,
+    );
+    expect(enabled.keyframes?.["effects:fx_blur:radius"]?.[0]?.value).toBe(4);
+    const baked = disablePathAnimation(withEffect, "effects:fx_blur:radius", 1);
+    expect(baked.effects?.[0]?.parameters.radius).toBeCloseTo(10);
+    expect(baked.keyframes).toBeUndefined();
+  });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import Browser from "./panels/browser";
+import BrowserPane from "./panels/browser-pane";
 import Player from "./panels/player";
 import Properties from "./panels/properties";
 import Timeline from "./panels/timeline";
@@ -207,7 +207,7 @@ const AppLayoutWorkspace = () => {
           style={{ flexBasis: `${layout.upper * 100}%` }}
         >
           <div className="min-w-0" style={{ flexBasis: `${layout.browser * 100}%` }}>
-            <Browser />
+            <BrowserPane />
           </div>
           <ResizeHandle
             direction="horizontal"

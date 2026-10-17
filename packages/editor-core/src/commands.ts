@@ -646,7 +646,10 @@ export const executeCommand = (
         command.sequenceId,
         command.trackId,
         command.itemId,
-        (item) => ({ ...item, effects: [...item.effects, command.effect] }),
+        (item) => ({
+          ...item,
+          effects: [...(item.effects ?? []), command.effect],
+        }),
       );
       if (!result.ok) return result;
       project = result.value;
@@ -659,10 +662,26 @@ export const executeCommand = (
         command.sequenceId,
         command.trackId,
         command.itemId,
-        (item) => ({
-          ...item,
-          effects: item.effects.filter((e) => e.id !== command.effectId),
-        }),
+        (item) => {
+          const prefix = `effects:${command.effectId}:`;
+          const nextKeyframes = item.keyframes
+            ? Object.fromEntries(
+                Object.entries(item.keyframes).filter(
+                  ([path]) => !path.startsWith(prefix),
+                ),
+              )
+            : undefined;
+          return {
+            ...item,
+            effects: (item.effects ?? []).filter(
+              (e) => e.id !== command.effectId,
+            ),
+            keyframes:
+              nextKeyframes && Object.keys(nextKeyframes).length
+                ? nextKeyframes
+                : undefined,
+          };
+        },
       );
       if (!result.ok) return result;
       project = result.value;

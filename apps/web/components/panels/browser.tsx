@@ -1403,7 +1403,7 @@ export default function Browser() {
   return (
     <AppPane
       data-editor-pane="browser"
-      className={`relative h-full w-full gap-0 overflow-hidden border bg-background p-0 ${
+      className={`relative h-full w-full gap-0 overflow-hidden rounded-tl-none border bg-card p-0 ${
         draggingFiles ? "border-primary" : "border-transparent"
       }`}
     >

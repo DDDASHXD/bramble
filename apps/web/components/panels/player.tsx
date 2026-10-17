@@ -53,7 +53,7 @@ import {
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
 import { defaultShapeSize, useMediaWorkflow } from "../media-workflow";
-import { transitionDrawState, transitionProgress } from "@/lib/transitions";
+import { transitionProgress } from "@/lib/transitions";
 import {
   boundsFromCenterSize,
   collectFrameGuides,
@@ -65,11 +65,16 @@ import {
   type ActiveSnapLines,
 } from "@/lib/canvas-snapping";
 import { ensureTextFontsLoaded } from "@/lib/google-fonts";
-import { drawTextContent, textItemSize } from "@/lib/text-layout";
+import { textItemSize } from "@/lib/text-layout";
 import { CanvasRulers, RULER_SIZE } from "./canvas-rulers";
 import { VectorEditor } from "./vector-editor";
 import type { PlayerTab } from "../media-workflow";
-import { drawingSize, strokePenPath } from "@/lib/drawing-path";
+import { drawingSize } from "@/lib/drawing-path";
+import {
+  SequenceCompositor,
+  type CompositorAsset,
+} from "@/lib/compositor";
+import { VideoElementPreview } from "@/lib/video-element-preview";
 
 const format = (seconds: number, fps = 25) => {
   const safe = Math.max(0, seconds);
@@ -164,6 +169,7 @@ export default function Player() {
     setPlayerTab,
     openVectorEditor,
     registerCanvas,
+    registerCompositeSnapshot,
     registerFrameRenderer,
     exporting,
     shapeToolPreset,
@@ -205,12 +211,8 @@ export default function Player() {
     },
     [assets, projectAssets, sequence],
   );
-  const media = React.useRef(new Map<string, HTMLImageElement>());
   const audio = React.useRef(new Map<string, HTMLAudioElement>());
-  const [frameVersion, invalidateFrame] = React.useReducer(
-    (value: number) => value + 1,
-    0,
-  );
+  const compositor = React.useRef<SequenceCompositor | null>(null);
   const raf = React.useRef(0);
   const previewAsset = previewAssetId ? assets.get(previewAssetId) : undefined;
   const duration = Math.max(
@@ -545,36 +547,30 @@ export default function Player() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [duration, sequence, store, togglePlayback]);
-  const prepareFrame = React.useCallback(
-    async (time: number) => {
-      if (!sequence) return;
-      const requests = sequence.tracks.flatMap((track) =>
-        track.items.flatMap((item) => {
-          if (!item.enabled || !activeAt(item, time) || !item.assetId) return [];
-          const source = assets.get(item.assetId)?.frameSource;
-          if (!source) return [];
-          const sourceTime =
-            timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
-            (time - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
-          return [source.requestFrame(sourceTime, 1)];
-        }),
-      );
-      await Promise.all(requests);
-      store.updateSession({ playhead: secondsToTime(time), playing: false });
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
-    },
-    [assets, sequence, store],
-  );
+  const prepareFrame = React.useCallback(async (time: number) => {
+    await compositor.current?.renderExact(time);
+  }, []);
   React.useEffect(() => {
+    const engine = new SequenceCompositor();
+    compositor.current = engine;
+    engine.attach(canvas.current);
     registerCanvas(canvas.current);
+    registerCompositeSnapshot(() => engine.getSnapshotCanvas());
     registerFrameRenderer(prepareFrame);
     return () => {
+      engine.attach(null);
+      engine.dispose();
+      if (compositor.current === engine) compositor.current = null;
       registerCanvas(null);
+      registerCompositeSnapshot(null);
       registerFrameRenderer(null);
     };
-  }, [prepareFrame, registerCanvas, registerFrameRenderer]);
+  }, [
+    prepareFrame,
+    registerCanvas,
+    registerCompositeSnapshot,
+    registerFrameRenderer,
+  ]);
   const itemSize = React.useCallback(
     (item: TimelineItem) => {
       const asset = item.assetId ? assets.get(item.assetId) : undefined;
@@ -603,246 +599,76 @@ export default function Player() {
     },
     [assets],
   );
-  const ensureMedia = React.useCallback(
-    (assetId: string) => {
-      const runtime = assets.get(assetId);
-      if (!runtime) return;
-      let element = media.current.get(assetId);
-      if (!element) {
-        if (runtime.file.type.startsWith("image/")) {
-          const image = new Image();
-          image.src = runtime.url;
-          element = image;
-        }
-        if (element) media.current.set(assetId, element);
-      }
-      return element;
-    },
-    [assets],
+  const videoPreviewFallback = React.useRef(
+    new Map<string, VideoElementPreview>(),
   );
-  const draw = React.useCallback(() => {
-    const target = canvas.current;
-    if (!target || !sequence) return;
-    const ctx = target.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(playbackResolution, 0, 0, playbackResolution, 0, 0);
-    ctx.imageSmoothingEnabled = playbackResolution < 1;
-    ctx.imageSmoothingQuality = playbackResolution <= 0.25 ? "low" : "medium";
-    ctx.fillStyle = background;
-    ctx.fillRect(0, 0, sequenceWidth, sequenceHeight);
-    const tracks = [...sequence.tracks]
-      .sort((a, b) => b.order - a.order)
-      .filter((t) => t.visible && t.kind !== "audio");
-    for (const track of tracks)
-      for (const sourceItem of [...track.items].sort((a, b) => {
-        const delta = timeToSeconds(a.range.start) - timeToSeconds(b.range.start);
-        return delta === 0 ? a.id.localeCompare(b.id) : delta;
-      })) {
-        const item = evaluateTimelineItem(sourceItem, playhead);
-        if (!item.enabled || !activeAt(item, playhead) || item.kind === "transition")
-          continue;
-        // Hide the drawing under edit so the vector overlay is the sole stroke.
-        if (
-          playerTab === "vector" &&
-          vectorAssetId &&
-          item.kind === "drawing" &&
-          item.assetId === vectorAssetId
-        )
-          continue;
-        ctx.save();
-        const visual = transitionDrawState(
-          item,
-          playhead,
-          sequenceWidth,
-          track,
-        );
-        visual.clip?.(ctx, sequenceWidth, sequenceHeight);
-        ctx.globalAlpha = item.opacity * visual.opacity;
-        ctx.globalCompositeOperation = (visual.composite ??
-          item.blendMode) as GlobalCompositeOperation;
-        if (visual.filter) ctx.filter = visual.filter;
-        const { x, y } = itemCenter(item, sequenceWidth, sequenceHeight);
-        ctx.translate(x + visual.translateX, y + visual.translateY);
-        ctx.rotate((item.transform.rotation * Math.PI) / 180);
-        ctx.scale(
-          item.transform.scale.x * visual.scale,
-          item.transform.scale.y * visual.scale,
-        );
-        if (item.kind === "text" && item.text) {
-          drawTextContent(ctx, item.text);
-        } else if (item.kind === "shape" && item.shape) {
-          const data = item.shape.data as {
-            width?: number;
-            height?: number;
-            fill?: string;
-            stroke?: string;
-            strokeWidth?: number;
-            sides?: number;
-            arrowEnd?: boolean;
-          };
-          const width = data.width ?? 340,
-            height = data.height ?? 340;
-          ctx.beginPath();
-          if (item.shape.kind === "ellipse")
-            ctx.ellipse(0, 0, width / 2, height / 2, 0, 0, Math.PI * 2);
-          else if (item.shape.kind === "polygon") {
-            const sides = Math.max(3, Math.round(data.sides ?? 5));
-            for (let index = 0; index < sides; index += 1) {
-              const angle = -Math.PI / 2 + (index * Math.PI * 2) / sides;
-              const point = {
-                x: (Math.cos(angle) * width) / 2,
-                y: (Math.sin(angle) * height) / 2,
-              };
-              if (index === 0) ctx.moveTo(point.x, point.y);
-              else ctx.lineTo(point.x, point.y);
-            }
-            ctx.closePath();
-          } else if (item.shape.kind === "line") {
-            const startX = -width / 2,
-              endX = width / 2;
-            ctx.moveTo(startX, 0);
-            ctx.lineTo(endX, 0);
-            if (data.arrowEnd) {
-              const headLength = Math.min(width * 0.25, Math.max(24, height * 0.35));
-              const headHeight = Math.min(height / 2, headLength * 0.65);
-              ctx.moveTo(endX - headLength, -headHeight);
-              ctx.lineTo(endX, 0);
-              ctx.lineTo(endX - headLength, headHeight);
-            }
-          } else ctx.rect(-width / 2, -height / 2, width, height);
-          if (item.shape.kind !== "line") {
-            ctx.fillStyle = data.fill ?? "#ffffff";
-            ctx.fill();
-          }
-          if (item.shape.kind === "line" || (data.strokeWidth ?? 0) > 0) {
-            ctx.strokeStyle = data.stroke ?? "#000000";
-            ctx.lineWidth = data.strokeWidth ?? 0;
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            ctx.stroke();
-          }
-        } else if (item.kind === "drawing" && item.drawing?.points.length) {
-          strokePenPath(ctx, item.drawing);
-        } else if (item.assetId) {
-          const runtime = assets.get(item.assetId);
-          const sourceTime =
-            timeToSeconds(item.sourceRange?.start ?? secondsToTime(0)) +
-            (playhead - timeToSeconds(item.range.start)) * (item.playbackRate ?? 1);
-          if (runtime?.frameSource) {
-            const source = runtime.frameSource.frameAt(
-              sourceTime,
-              playbackResolution,
-              true,
-            );
-            if (!runtime.frameSource.isFrameReady(sourceTime, playbackResolution)) {
-              const playing = session.playing;
-              const sharingAsset = sequence.tracks.some((candidateTrack) =>
-                candidateTrack.items.some(
-                  (candidate) =>
-                    candidate.id !== item.id &&
-                    candidate.assetId === item.assetId &&
-                    candidate.enabled &&
-                    activeAt(candidate, playhead),
-                ),
-              );
-              const request =
-                !playing || sharingAsset
-                  ? runtime.frameSource.requestFrame(
-                      sourceTime,
-                      playbackResolution,
-                    )
-                  : runtime.frameSource.requestPreview(
-                      sourceTime,
-                      playbackResolution,
-                    );
-              void request
-                .then((frame) => {
-                  if (frame) invalidateFrame();
-                  if (playing)
-                    runtime.frameSource?.prefetch(sourceTime, playbackResolution);
-                })
-                .catch(() => undefined);
-            }
-            if (source) {
-              const crop = item.masks.find((mask) => mask.id === "crop")?.data as
-                | { left?: number; top?: number; right?: number; bottom?: number }
-                | undefined;
-              const sx = (source.width * (crop?.left ?? 0)) / 100,
-                sy = (source.height * (crop?.top ?? 0)) / 100,
-                sw =
-                  source.width * (1 - ((crop?.left ?? 0) + (crop?.right ?? 0)) / 100),
-                sh =
-                  source.height * (1 - ((crop?.top ?? 0) + (crop?.bottom ?? 0)) / 100),
-                destinationWidth =
-                  runtime.width * (1 - ((crop?.left ?? 0) + (crop?.right ?? 0)) / 100),
-                destinationHeight =
-                  runtime.height * (1 - ((crop?.top ?? 0) + (crop?.bottom ?? 0)) / 100);
-              ctx.drawImage(
-                source,
-                sx,
-                sy,
-                Math.max(1, sw),
-                Math.max(1, sh),
-                -destinationWidth / 2,
-                -destinationHeight / 2,
-                Math.max(1, destinationWidth),
-                Math.max(1, destinationHeight),
-              );
-            }
-          } else {
-            const source = ensureMedia(item.assetId);
-            if (source?.complete) {
-              const crop = item.masks.find((mask) => mask.id === "crop")?.data as
-                | { left?: number; top?: number; right?: number; bottom?: number }
-                | undefined;
-              const sx = (source.naturalWidth * (crop?.left ?? 0)) / 100,
-                sy = (source.naturalHeight * (crop?.top ?? 0)) / 100,
-                sw =
-                  source.naturalWidth *
-                  (1 - ((crop?.left ?? 0) + (crop?.right ?? 0)) / 100),
-                sh =
-                  source.naturalHeight *
-                  (1 - ((crop?.top ?? 0) + (crop?.bottom ?? 0)) / 100);
-              ctx.drawImage(
-                source,
-                sx,
-                sy,
-                Math.max(1, sw),
-                Math.max(1, sh),
-                -sw / 2,
-                -sh / 2,
-                Math.max(1, sw),
-                Math.max(1, sh),
-              );
-            }
-          }
-        }
-        ctx.restore();
-        if (visual.flash && visual.flash.alpha > 0.01) {
-          ctx.save();
-          ctx.globalAlpha = visual.flash.alpha;
-          ctx.fillStyle = visual.flash.color;
-          ctx.fillRect(0, 0, sequenceWidth, sequenceHeight);
-          ctx.restore();
+  React.useEffect(
+    () => () => {
+      videoPreviewFallback.current.forEach((preview) => preview.dispose());
+      videoPreviewFallback.current.clear();
+    },
+    [],
+  );
+  const compositorAssets = React.useMemo(() => {
+    const map = new Map<string, CompositorAsset>();
+    const living = new Set<string>();
+    for (const [id, runtime] of assets) {
+      living.add(id);
+      let videoPreview = runtime.videoPreview;
+      if (!videoPreview && runtime.file.type.startsWith("video/")) {
+        videoPreview = videoPreviewFallback.current.get(id);
+        if (!videoPreview) {
+          videoPreview = VideoElementPreview.create(runtime.url);
+          videoPreviewFallback.current.set(id, videoPreview);
         }
       }
+      map.set(id, {
+        id,
+        width: runtime.width,
+        height: runtime.height,
+        url: runtime.url,
+        fileType: runtime.file.type,
+        frameSource: runtime.frameSource,
+        videoPreview,
+      });
+    }
+    for (const [id, preview] of videoPreviewFallback.current) {
+      if (!living.has(id)) {
+        preview.dispose();
+        videoPreviewFallback.current.delete(id);
+      }
+    }
+    return map;
+  }, [assets]);
+  React.useEffect(() => {
+    compositor.current?.setConfig({
+      sequence: sequence
+        ? {
+            width: sequence.width,
+            height: sequence.height,
+            tracks: sequence.tracks,
+          }
+        : null,
+      assets: compositorAssets,
+      background,
+      resolution: playbackResolution,
+      hideDrawingAssetId:
+        playerTab === "vector" && vectorAssetId ? vectorAssetId : null,
+    });
   }, [
-    assets,
     background,
-    ensureMedia,
+    compositorAssets,
     playbackResolution,
-    playhead,
     playerTab,
-    sequenceWidth,
-    sequenceHeight,
     sequence,
-    session.playing,
-    frameVersion,
     vectorAssetId,
   ]);
   React.useEffect(() => {
-    draw();
-  }, [draw]);
+    compositor.current?.setPlayhead(
+      playhead,
+      session.playing ? "play" : "scrub",
+    );
+  }, [playhead, session.playing]);
   React.useEffect(() => {
     if (!sequence) return;
     const families = sequence.tracks.flatMap((track) =>
@@ -860,12 +686,16 @@ export default function Player() {
     if (!families.length) return;
     let cancelled = false;
     void ensureTextFontsLoaded(families).then(() => {
-      if (!cancelled) invalidateFrame();
+      if (!cancelled)
+        compositor.current?.setPlayhead(
+          playhead,
+          session.playing ? "play" : "scrub",
+        );
     });
     return () => {
       cancelled = true;
     };
-  }, [invalidateFrame, sequence]);
+  }, [playhead, sequence, session.playing]);
   React.useEffect(() => {
     if (!session.playing) {
       cancelAnimationFrame(raf.current);

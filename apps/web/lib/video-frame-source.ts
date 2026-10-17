@@ -6,9 +6,14 @@ import {
   type VideoSample,
 } from "mediabunny";
 
-const CACHE_SIZE = 36;
+/** Larger cache for scrubbing without black flashes. */
+const CACHE_SIZE = 128;
+const RECENT_PROTECT = 32;
 const MAX_DECODE_STREAMS = 2;
 const STREAM_AHEAD_SLACK = 0.75;
+const PREFETCH_AHEAD = 4;
+const PREFETCH_BEHIND = 1;
+const MAX_QUEUE = 16;
 
 type DecodeStream = {
   iterator: AsyncGenerator<VideoSample, void, unknown>;
@@ -32,7 +37,7 @@ export class VideoFrameSource {
   private recentKeys: string[] = [];
   private busy = false;
   private generation = 0;
-  private previewWanted: { time: number; resolution: number; key: string } | null =
+  private previewWanted: { time: number; resolution: number; key: string; generation: number } | null =
     null;
   private previewWaiters: Array<(frame: ImageBitmap | null) => void> = [];
   private exactJobs: Array<{
@@ -40,6 +45,7 @@ export class VideoFrameSource {
     resolution: number;
     key: string;
     interactive: boolean;
+    generation: number;
     resolve: (frame: ImageBitmap | null) => void;
     reject: (error: unknown) => void;
   }> = [];
@@ -114,7 +120,7 @@ export class VideoFrameSource {
   private touch(key: string) {
     this.recentKeys = this.recentKeys.filter((entry) => entry !== key);
     this.recentKeys.push(key);
-    if (this.recentKeys.length > 16) this.recentKeys.shift();
+    if (this.recentKeys.length > RECENT_PROTECT) this.recentKeys.shift();
   }
 
   private adopt(key: string, frame: number, bitmap: ImageBitmap) {
@@ -123,18 +129,29 @@ export class VideoFrameSource {
     this.currentFrame = frame;
   }
 
+  /** Hold any nearest prior frame at this resolution (unlimited lookback). */
   private nearbyFrame(time: number, resolution: number) {
     const frame = this.frameFor(time);
-    for (let offset = 1; offset <= 12; offset += 1) {
-      const previous = this.cache.get(`${frame - offset}:${resolution}`);
-      if (previous) return previous;
+    let best: ImageBitmap | null = null;
+    let bestKey = "";
+    let bestFrame = -1;
+    const resSuffix = `:${resolution}`;
+    for (const [key, bitmap] of this.cache) {
+      if (!key.endsWith(resSuffix)) continue;
+      const frameIndex = Number.parseInt(key, 10);
+      if (!Number.isFinite(frameIndex) || frameIndex > frame) continue;
+      if (frameIndex > bestFrame) {
+        bestFrame = frameIndex;
+        best = bitmap;
+        bestKey = key;
+      }
     }
-    if (
-      this.current &&
-      this.currentFrame >= 0 &&
-      this.currentFrame <= frame &&
-      frame - this.currentFrame <= 12
-    )
+    if (best && bestKey) {
+      // Keep the on-screen hold frame from being closed by LRU eviction.
+      this.touch(bestKey);
+      return best;
+    }
+    if (this.current && this.currentFrame >= 0 && this.currentFrame <= frame)
       return this.current;
     return null;
   }
@@ -157,21 +174,39 @@ export class VideoFrameSource {
 
   requestFrame(time: number, resolution: number) {
     const key = this.keyFor(time, resolution);
+    const wanted = this.frameFor(time);
     this.touch(key);
     this.requestedKey = key;
     const cached = this.cache.get(key);
     if (cached) {
-      this.adopt(key, this.frameFor(time), cached);
+      this.adopt(key, wanted, cached);
       return Promise.resolve(cached);
     }
     if (this.previewWanted?.key === key) this.previewWanted = null;
-    this.exactJobs = this.exactJobs.filter(
-      (job) => job.interactive || job.key === key,
-    );
+    // Drop prefetch and interactive jobs that fell behind the playhead so a seek
+    // back to the start cannot leave hundreds of stale exact decodes queued.
+    const kept: typeof this.exactJobs = [];
+    for (const job of this.exactJobs) {
+      if (job.key === key) {
+        kept.push(job);
+        continue;
+      }
+      const frame = Number.parseInt(job.key, 10);
+      const retain = Number.isFinite(frame)
+        ? job.interactive
+          ? frame >= wanted - 1 && frame <= wanted + PREFETCH_AHEAD
+          : frame >= wanted - PREFETCH_BEHIND
+        : false;
+      if (retain) kept.push(job);
+      else job.resolve(null);
+    }
+    this.exactJobs = kept;
+    const generation = this.generation;
     return new Promise<ImageBitmap | null>((resolve, reject) => {
       const existing = this.exactJobs.find((job) => job.key === key);
       if (existing) {
         existing.interactive = true;
+        existing.generation = generation;
         const previousResolve = existing.resolve;
         const previousReject = existing.reject;
         existing.resolve = (frame) => {
@@ -195,6 +230,7 @@ export class VideoFrameSource {
         resolution,
         key,
         interactive: true,
+        generation,
         resolve,
         reject,
       });
@@ -218,28 +254,16 @@ export class VideoFrameSource {
       this.adopt(key, this.frameFor(time), cached);
       return Promise.resolve(cached);
     }
-    if (this.previewWanted && this.previewWanted.key !== key) {
-      const previous = this.previewWanted;
-      if (this.recentKeys.includes(previous.key)) {
-        this.exactJobs.push({
-          time: previous.time,
-          resolution: previous.resolution,
-          key: previous.key,
-          interactive: true,
-          resolve: () => undefined,
-          reject: () => undefined,
-        });
-      } else {
-        const previousFrame = Number.parseInt(previous.key, 10);
-        if (
-          Number.isFinite(previousFrame) &&
-          Math.abs(this.frameFor(time) - previousFrame) > 2
-        )
-          this.generation += 1;
-      }
-    }
+    // Coalesce to the latest scrub target only. Do not bump generation here —
+    // that used to invalidate in-flight decodes before they could enter the cache,
+    // which froze the canvas until the playhead hit a previously buffered region.
     this.requestedKey = key;
-    this.previewWanted = { time, resolution, key };
+    this.previewWanted = {
+      time,
+      resolution,
+      key,
+      generation: this.generation,
+    };
     const wait = new Promise<ImageBitmap | null>((resolve) => {
       this.previewWaiters.push(resolve);
     });
@@ -249,17 +273,20 @@ export class VideoFrameSource {
 
   prefetch(time: number, resolution: number) {
     const current = this.frameFor(time);
-    for (let index = 1; index <= 2; index += 1) {
+    for (let index = -PREFETCH_BEHIND; index <= PREFETCH_AHEAD; index += 1) {
+      if (index === 0) continue;
       const frame = current + index;
+      if (frame < 0) continue;
       const key = `${frame}:${resolution}`;
       if (this.cache.has(key)) continue;
       if (this.exactJobs.some((job) => job.key === key)) continue;
-      if (this.exactJobs.length >= 8) break;
+      if (this.exactJobs.length >= MAX_QUEUE) break;
       this.exactJobs.push({
         time: this.timeForFrame(frame),
         resolution,
         key,
         interactive: false,
+        generation: this.generation,
         resolve: () => undefined,
         reject: () => undefined,
       });
@@ -295,6 +322,8 @@ export class VideoFrameSource {
               this.timeForFrame(this.frameFor(exact.time)),
               exact.resolution,
               exact.key,
+              exact.generation,
+              exact.interactive,
             );
             if (exact.interactive && frame)
               this.adopt(exact.key, this.frameFor(exact.time), frame);
@@ -313,6 +342,8 @@ export class VideoFrameSource {
             this.timeForFrame(this.frameFor(preview.time)),
             preview.resolution,
             preview.key,
+            preview.generation,
+            false,
           );
         } else {
           const cached = this.cache.get(preview.key);
@@ -336,7 +367,11 @@ export class VideoFrameSource {
     this.exactJobs = this.exactJobs.filter((job) => {
       if (job.interactive) return true;
       const frame = Number.parseInt(job.key, 10);
-      return Number.isFinite(frame) && frame >= wanted;
+      return (
+        Number.isFinite(frame) &&
+        frame >= wanted - PREFETCH_BEHIND &&
+        job.generation === this.generation
+      );
     });
   }
 
@@ -348,7 +383,7 @@ export class VideoFrameSource {
   private closeStream(stream: DecodeStream) {
     stream.pending?.close();
     stream.pending = null;
-    void stream.iterator.return();
+    void stream.iterator.return?.();
   }
 
   private resetStreams() {
@@ -357,17 +392,29 @@ export class VideoFrameSource {
   }
 
   private takeStream(mediaTime: number) {
-    const existing = this.streams.find((stream) => this.streamFits(stream, mediaTime));
+    const existing = this.streams.find((stream) =>
+      this.streamFits(stream, mediaTime),
+    );
     if (existing) return existing;
-    if (this.streams.length >= MAX_DECODE_STREAMS) {
-      const victim = this.streams.reduce((farthest, stream) =>
-        Math.abs(stream.lastTimestamp - mediaTime) >
-        Math.abs(farthest.lastTimestamp - mediaTime)
-          ? stream
-          : farthest,
+    // Reverse or far-forward seeks: drop every open decoder so WebCodecs does not
+    // accumulate hung hardware sessions after long scrub/play sessions.
+    const needsReset =
+      this.streams.length > 0 &&
+      this.streams.every(
+        (stream) => mediaTime + 1e-4 < stream.lastTimestamp,
       );
-      this.streams = this.streams.filter((stream) => stream !== victim);
-      this.closeStream(victim);
+    if (needsReset || this.streams.length >= MAX_DECODE_STREAMS) {
+      if (needsReset) this.resetStreams();
+      else {
+        const victim = this.streams.reduce((farthest, stream) =>
+          Math.abs(stream.lastTimestamp - mediaTime) >
+          Math.abs(farthest.lastTimestamp - mediaTime)
+            ? stream
+            : farthest,
+        );
+        this.streams = this.streams.filter((stream) => stream !== victim);
+        this.closeStream(victim);
+      }
     }
     const stream: DecodeStream = {
       iterator: this.sink.samples(mediaTime),
@@ -378,7 +425,10 @@ export class VideoFrameSource {
     return stream;
   }
 
-  private async readSample(stream: DecodeStream, mediaTime: number) {
+  private async readSample(
+    stream: DecodeStream,
+    mediaTime: number,
+  ): Promise<VideoSample | null> {
     let chosen: VideoSample | null = null;
     const consider = (sample: VideoSample) => {
       if (sample.timestamp <= mediaTime + 1e-4) {
@@ -398,19 +448,59 @@ export class VideoFrameSource {
     if (stream.pending) {
       const pending = stream.pending;
       stream.pending = null;
-      if (consider(pending) === "done") return chosen;
+      if (consider(pending) === "done") return chosen as VideoSample | null;
     }
     while (true) {
       const next = await stream.iterator.next();
-      if (next.done) return chosen;
-      if (consider(next.value) === "done") return chosen;
+      if (next.done) return chosen as VideoSample | null;
+      if (consider(next.value) === "done") return chosen as VideoSample | null;
     }
   }
 
-  private async decode(time: number, resolution: number, key: string) {
+  private readSampleWithTimeout(mediaTime: number, ms = 2500) {
+    return new Promise<VideoSample | null>((resolve) => {
+      let settled = false;
+      const finish = (sample: VideoSample | null) => {
+        if (settled) {
+          sample?.close();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(sample);
+      };
+      const timer = setTimeout(() => {
+        // Hung WebCodecs session — drop iterators so the pump can recover.
+        this.resetStreams();
+        finish(null);
+      }, ms);
+      void this.readSample(this.takeStream(mediaTime), mediaTime).then(
+        (sample) => finish(sample),
+        () => {
+          this.resetStreams();
+          finish(null);
+        },
+      );
+    });
+  }
+
+  private async decode(
+    time: number,
+    resolution: number,
+    key: string,
+    _generation: number,
+    _interactive: boolean,
+  ) {
     const mediaTime = this.firstTimestamp + time;
-    const sample = await this.readSample(this.takeStream(mediaTime), mediaTime);
+    let sample = await this.readSampleWithTimeout(mediaTime);
+    if (!sample) {
+      // One retry on a fresh stream after timeout/failure.
+      sample = await this.readSampleWithTimeout(mediaTime);
+    }
     if (!sample) return null;
+    // Always cache — even if the playhead moved while this decode was in flight.
+    // Throwing away samples on generation mismatch left the cache empty during
+    // fast scrub, so the canvas stayed on last-good until an old LRU hit.
     return this.cacheSample(sample, resolution, key);
   }
 

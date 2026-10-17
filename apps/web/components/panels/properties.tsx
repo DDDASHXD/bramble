@@ -1,8 +1,10 @@
 "use client";
 import React from "react";
 import {
+  effectParamPath,
   evaluateTimelineItem,
   isPathAnimated,
+  itemPatchForPath,
   selectActiveSequence,
   selectFocusedItem,
   timeToSeconds,
@@ -55,7 +57,14 @@ import { FontPicker } from "../font-picker";
 import { useShortcutLabel } from "../shortcut-label";
 import { TransitionGrid } from "./transition-grid";
 import { EffectsPanel } from "./effects";
+import { AppliedEffectsSection } from "./applied-effects-section";
 import { useMediaWorkflow } from "../media-workflow";
+import {
+  createEffectInstance,
+  getEffectDefinition,
+  isEffectDrag,
+  parseEffectDrag,
+} from "@/lib/effects";
 
 const TEXT_WEIGHTS = [
   { value: 100, label: "Thin" },
@@ -90,7 +99,7 @@ export default function Properties() {
   const selectedKeyframeIds = useEditorSelector(
     (state) => state.session.selectedKeyframeIds,
   );
-  const [panelTab, setPanelTab] = React.useState<"properties" | "effects">(
+  const [panelTab, setPanelTab] = React.useState<"properties" | "controls">(
     "properties",
   );
   const patch = (next: Partial<Omit<TimelineItem, "id">>) => {
@@ -101,18 +110,48 @@ export default function Properties() {
   };
   const flipHorizontalShortcut = useShortcutLabel("clip.flipHorizontal");
   const flipVerticalShortcut = useShortcutLabel("clip.flipVertical");
+
+  const acceptEffectDrop = (event: React.DragEvent) => {
+    if (!item || !sequence || !track || isTransitionItem(item)) return false;
+    if (!isEffectDrag(event.dataTransfer.types)) return false;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    return true;
+  };
+
+  const dropEffectOnFocusedItem = (event: React.DragEvent) => {
+    event.preventDefault();
+    if (!item || !sequence || !track || isTransitionItem(item)) return;
+    const definitionId = parseEffectDrag(event.dataTransfer);
+    if (!definitionId) return;
+    const effect = createEffectInstance(definitionId);
+    if (!effect) return;
+    const definition = getEffectDefinition(definitionId);
+    store.dispatch(
+      {
+        type: "effect/add",
+        sequenceId: sequence.id,
+        trackId: track.id,
+        itemId: item.id,
+        effect,
+      },
+      { label: `Add ${definition?.name ?? "effect"}` },
+    );
+    setPanelTab("controls");
+  };
+
   if (!item)
     return (
       <Tabs
         value={panelTab}
         onValueChange={(value) =>
-          setPanelTab(value === "effects" ? "effects" : "properties")
+          setPanelTab(value === "controls" ? "controls" : "properties")
         }
         className="h-full w-full"
       >
         <TabsList className="shrink-0">
           <TabsTrigger value="properties">Properties</TabsTrigger>
-          <TabsTrigger value="effects">Effects</TabsTrigger>
+          <TabsTrigger value="controls">Controls</TabsTrigger>
         </TabsList>
         <TabsContent
           value="properties"
@@ -125,7 +164,7 @@ export default function Properties() {
           </AppPane>
         </TabsContent>
         <TabsContent
-          value="effects"
+          value="controls"
           className="min-h-0 rounded-sm rounded-tl-none"
         >
           <AppPane className="h-full overflow-hidden rounded-tl-none p-0 focus:after:ring-0">
@@ -289,13 +328,17 @@ export default function Properties() {
     <Tabs
       value={panelTab}
       onValueChange={(value) =>
-        setPanelTab(value === "effects" ? "effects" : "properties")
+        setPanelTab(value === "controls" ? "controls" : "properties")
       }
       className="h-full w-full"
+      onDragOver={(event) => {
+        acceptEffectDrop(event);
+      }}
+      onDrop={dropEffectOnFocusedItem}
     >
       <TabsList className="shrink-0">
         <TabsTrigger value="properties">Properties</TabsTrigger>
-        <TabsTrigger value="effects">Effects</TabsTrigger>
+        <TabsTrigger value="controls">Controls</TabsTrigger>
       </TabsList>
       <TabsContent
         value="properties"
@@ -925,10 +968,21 @@ export default function Properties() {
             ))}
           </CollapsiblePanel>
         )}
+        {!isAudioOnly && item.kind !== "transition" && (
+          <AppliedEffectsSection
+            item={displayedItem}
+            sourceItem={item}
+            onChange={(next) => patch(next)}
+            onParameterChange={(effectId, parameterId, value) => {
+              const path = effectParamPath(effectId, parameterId);
+              keyframedPatch(path, value, itemPatchForPath(item, path, value));
+            }}
+          />
+        )}
       </AppPane>
       </TabsContent>
       <TabsContent
-        value="effects"
+        value="controls"
         className="min-h-0 overflow-hidden rounded-sm rounded-tl-none"
       >
         <AppPane className="h-full overflow-hidden rounded-tl-none p-0 focus:after:ring-0">

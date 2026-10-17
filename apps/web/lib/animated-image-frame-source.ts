@@ -1,4 +1,4 @@
-const CACHE_SIZE = 24;
+const CACHE_SIZE = 64;
 
 export class AnimatedImageFrameSource {
   readonly width: number;
@@ -13,6 +13,7 @@ export class AnimatedImageFrameSource {
   private currentKey = "";
   private currentFrame = -1;
   private requestedKey = "";
+  private generation = 0;
 
   private constructor(
     decoder: ImageDecoder,
@@ -82,18 +83,23 @@ export class AnimatedImageFrameSource {
     this.currentFrame = frame;
   }
 
+  /** Hold any nearest prior frame at this resolution. */
   private nearbyFrame(time: number, resolution: number) {
     const frame = this.frameIndex(time);
-    for (let offset = 1; offset <= 12; offset += 1) {
-      const previous = this.cache.get(`${frame - offset}:${resolution}`);
-      if (previous) return previous;
+    let best: ImageBitmap | null = null;
+    let bestFrame = -1;
+    const resSuffix = `:${resolution}`;
+    for (const [key, bitmap] of this.cache) {
+      if (!key.endsWith(resSuffix)) continue;
+      const frameIndex = Number.parseInt(key, 10);
+      if (!Number.isFinite(frameIndex) || frameIndex > frame) continue;
+      if (frameIndex > bestFrame) {
+        bestFrame = frameIndex;
+        best = bitmap;
+      }
     }
-    if (
-      this.current &&
-      this.currentFrame >= 0 &&
-      this.currentFrame <= frame &&
-      frame - this.currentFrame <= 12
-    )
+    if (best) return best;
+    if (this.current && this.currentFrame >= 0 && this.currentFrame <= frame)
       return this.current;
     return null;
   }
@@ -124,7 +130,8 @@ export class AnimatedImageFrameSource {
     }
     const existing = this.pending.get(key);
     if (existing) return existing;
-    const request = this.decode(frameIndex, resolution, key).finally(() =>
+    const generation = this.generation;
+    const request = this.decode(frameIndex, resolution, key, generation).finally(() =>
       this.pending.delete(key),
     );
     this.pending.set(key, request);
@@ -132,22 +139,41 @@ export class AnimatedImageFrameSource {
   }
 
   requestPreview(time: number, resolution: number) {
+    const previousFrame = Number.parseInt(this.requestedKey, 10);
+    const nextFrame = this.frameIndex(time);
+    if (
+      Number.isFinite(previousFrame) &&
+      Math.abs(nextFrame - previousFrame) > 2
+    )
+      this.generation += 1;
     return this.requestFrame(time, resolution);
   }
 
   prefetch(time: number, resolution: number, onFrame?: () => void) {
     void this.requestFrame(time, resolution)
-      .then(() => onFrame?.())
+      .then((frame) => {
+        if (frame) onFrame?.();
+      })
       .catch(() => undefined);
     void this.requestFrame(time + 1 / Math.max(1, this.frameRate), resolution)
-      .then(() => onFrame?.())
+      .then((frame) => {
+        if (frame) onFrame?.();
+      })
       .catch(() => undefined);
   }
 
-  private async decode(frameIndex: number, resolution: number, key: string) {
+  private async decode(
+    frameIndex: number,
+    resolution: number,
+    key: string,
+    generation: number,
+  ) {
     const result = await this.decoder.decode({ frameIndex, completeFramesOnly: true });
     const frame = result.image;
     try {
+      if (generation !== this.generation && key !== this.requestedKey) {
+        return this.cache.get(this.requestedKey) ?? this.current;
+      }
       const bitmap = resolution === 1
         ? await createImageBitmap(frame)
         : await createImageBitmap(frame, {
@@ -176,6 +202,7 @@ export class AnimatedImageFrameSource {
   }
 
   dispose() {
+    this.generation += 1;
     this.cache.forEach((frame) => frame.close());
     this.cache.clear();
     this.current = null;

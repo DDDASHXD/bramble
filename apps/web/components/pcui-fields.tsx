@@ -4,7 +4,7 @@ import React from "react";
 import { Button } from "@playcanvas/pcui/react";
 import { Input } from "@workspace/ui/components/input";
 import { Textarea } from "@workspace/ui/components/textarea";
-import { MoveHorizontalIcon } from "lucide-react";
+import { MoveHorizontalIcon, PipetteIcon } from "lucide-react";
 
 export const PcField = ({
   label,
@@ -303,6 +303,67 @@ const hsvToRgb = ({ h, s, v }: Hsv): Rgb => {
   return { r: (red + match) * 255, g: (green + match) * 255, b: (blue + match) * 255 };
 };
 
+type EyeDropperConstructor = new () => {
+  open(): Promise<{ sRGBHex: string }>;
+};
+
+const sampleCanvasAt = (canvas: HTMLCanvasElement, clientX: number, clientY: number) => {
+  const bounds = canvas.getBoundingClientRect();
+  if (
+    clientX < bounds.left ||
+    clientX >= bounds.right ||
+    clientY < bounds.top ||
+    clientY >= bounds.bottom
+  )
+    return null;
+  const scaleX = canvas.width / Math.max(1, bounds.width);
+  const scaleY = canvas.height / Math.max(1, bounds.height);
+  const x = Math.min(
+    canvas.width - 1,
+    Math.max(0, Math.floor((clientX - bounds.left) * scaleX)),
+  );
+  const y = Math.min(
+    canvas.height - 1,
+    Math.max(0, Math.floor((clientY - bounds.top) * scaleY)),
+  );
+  try {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    const [r, g, b] = context.getImageData(x, y, 1, 1).data;
+    return rgbToHex({ r: r ?? 0, g: g ?? 0, b: b ?? 0 });
+  } catch {
+    return null;
+  }
+};
+
+const samplePageColor = (clientX: number, clientY: number) => {
+  const stack = document.elementsFromPoint(clientX, clientY);
+  for (const node of stack) {
+    if (node instanceof HTMLCanvasElement) {
+      const sampled = sampleCanvasAt(node, clientX, clientY);
+      if (sampled) return sampled;
+    }
+  }
+  for (const node of stack) {
+    if (!(node instanceof Element)) continue;
+    const style = getComputedStyle(node);
+    const fill =
+      style.backgroundColor && style.backgroundColor !== "rgba(0, 0, 0, 0)"
+        ? style.backgroundColor
+        : style.color;
+    const match = fill.match(
+      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i,
+    );
+    if (match)
+      return rgbToHex({
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+      });
+  }
+  return null;
+};
+
 export const PcColor = ({
   value,
   onChange,
@@ -311,24 +372,71 @@ export const PcColor = ({
   onChange(value: string): void;
 }) => {
   const [open, setOpen] = React.useState(false);
+  const [picking, setPicking] = React.useState(false);
   const [hexDraft, setHexDraft] = React.useState(value.replace(/^#/, "").toUpperCase());
   const root = React.useRef<HTMLDivElement>(null);
   const rgb = hexToRgb(value);
   const hsv = rgbToHsv(rgb);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || picking) return;
     const close = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
-  }, [open]);
+  }, [open, picking]);
+
+  React.useEffect(() => {
+    if (!picking) return;
+    const previousCursor = document.body.style.cursor;
+    document.body.style.cursor = "crosshair";
+    const onPointerDown = (event: PointerEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const sampled = samplePageColor(event.clientX, event.clientY);
+      if (sampled) {
+        setHexDraft(sampled.slice(1).toUpperCase());
+        onChange(sampled);
+      }
+      setPicking(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPicking(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.cursor = previousCursor;
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onChange, picking]);
 
   const emitRgb = (next: Rgb) => {
     const hex = rgbToHex(next);
     setHexDraft(hex.slice(1).toUpperCase());
     onChange(hex);
+  };
+
+  const pickWithEyeDropper = async () => {
+    const EyeDropperApi = (
+      window as Window & { EyeDropper?: EyeDropperConstructor }
+    ).EyeDropper;
+    if (EyeDropperApi) {
+      try {
+        const result = await new EyeDropperApi().open();
+        const hex = normalizeHex(result.sRGBHex);
+        if (hex) {
+          setHexDraft(hex.slice(1).toUpperCase());
+          onChange(hex);
+        }
+      } catch {
+        // User cancelled the system eyedropper.
+      }
+      return;
+    }
+    setPicking(true);
   };
   const updateSv = (event: React.PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -443,6 +551,25 @@ export const PcColor = ({
               />
               <span className="text-[10px] text-muted-foreground">#</span>
             </label>
+            <button
+              type="button"
+              aria-label="Pick color from page"
+              title={
+                picking
+                  ? "Click anywhere to sample — Esc to cancel"
+                  : "Pick color from page or canvas"
+              }
+              aria-pressed={picking}
+              onClick={() => void pickWithEyeDropper()}
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-sm border text-xs transition-colors ${
+                picking
+                  ? "border-primary bg-primary/15 text-foreground"
+                  : "border-input bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <PipetteIcon className="size-3.5" />
+              Sample
+            </button>
           </div>
         </div>
       )}

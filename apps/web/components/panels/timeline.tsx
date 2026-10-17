@@ -123,6 +123,12 @@ import {
   commandsForRemovingItems,
   stripAllTransitionCommands,
 } from "@/lib/transitions";
+import {
+  createEffectInstance,
+  getEffectDefinition,
+  isEffectDrag,
+  parseEffectDrag,
+} from "@/lib/effects";
 import { TransitionLines } from "./transition-lines";
 
 const HEADER = 144;
@@ -472,6 +478,9 @@ export default function Timeline() {
     duration: number;
     files?: File[];
   } | null>(null);
+  /** Clip highlighted while dragging a video effect onto the timeline. */
+  const [effectDropTargetId, setEffectDropTargetId] =
+    React.useState<ItemId | null>(null);
   const [newTrackIndex, setNewTrackIndex] = React.useState<number | null>(null);
   const [renameTrack, setRenameTrack] = React.useState<{
     id: TrackId;
@@ -1645,6 +1654,7 @@ export default function Timeline() {
             className={`flex shrink-0 overflow-hidden border-b transition-all ${newTrackIndex === 0 ? "h-6 border-primary bg-primary/50" : "h-1 border-transparent"}`}
             onDragEnter={(e) => {
               e.preventDefault();
+              if (isEffectDrag(e.dataTransfer.types)) return;
               if (!e.dataTransfer.types.includes("application/x-skx-track"))
                 setNewTrackIndex(0);
             }}
@@ -1655,6 +1665,7 @@ export default function Timeline() {
             }}
             onDrop={async (e) => {
               e.preventDefault();
+              if (isEffectDrag(e.dataTransfer.types)) return;
               const bounds = e.currentTarget.getBoundingClientRect();
               const sourceId = e.dataTransfer.getData(
                 "application/x-skx-track",
@@ -1855,6 +1866,14 @@ export default function Timeline() {
                           style={{ width }}
                           onDragOver={(e) => {
                             e.preventDefault();
+                            // Effects target clips, not empty track time — no place ghost.
+                            if (isEffectDrag(e.dataTransfer.types)) {
+                              setAssetPreview(null);
+                              setTransitionPreview(null);
+                              setActiveSnapGuide(null);
+                              e.dataTransfer.dropEffect = "copy";
+                              return;
+                            }
                             const bounds = e.currentTarget.getBoundingClientRect();
                             if (
                               TRANSITIONS_ENABLED &&
@@ -1864,10 +1883,12 @@ export default function Timeline() {
                               )
                             ) {
                               setAssetPreview(null);
+                              setEffectDropTargetId(null);
                               previewTransitionAt(e, track, bounds.left);
                               return;
                             }
                             setTransitionPreview(null);
+                            setEffectDropTargetId(null);
                             const id = e.dataTransfer.getData(
                               "application/x-skx-asset",
                             ) as AssetId;
@@ -1909,6 +1930,7 @@ export default function Timeline() {
                             if (!e.currentTarget.contains(e.relatedTarget as Node)) {
                               setAssetPreview(null);
                               setTransitionPreview(null);
+                              setEffectDropTargetId(null);
                               setActiveSnapGuide(null);
                             }
                           }}
@@ -1918,7 +1940,9 @@ export default function Timeline() {
                             const preview = assetPreview;
                             setAssetPreview(null);
                             setTransitionPreview(null);
+                            setEffectDropTargetId(null);
                             setActiveSnapGuide(null);
+                            if (isEffectDrag(e.dataTransfer.types)) return;
                             if (dropTransitionAt(e, track, bounds.left)) return;
                             const id = e.dataTransfer.getData(
                               "application/x-skx-asset",
@@ -2007,7 +2031,13 @@ export default function Timeline() {
                                 <ContextMenuTrigger
                                   render={<div />}
                                   data-timeline-item={item.id}
-                                  className={`absolute overflow-hidden rounded border ${transitionClip ? "top-1/2 z-20 h-1/2 -translate-y-1/2" : "bottom-1 top-1"} ${selected ? "ring-1 ring-primary" : ""}`}
+                                  className={`absolute overflow-hidden rounded border ${transitionClip ? "top-1/2 z-20 h-1/2 -translate-y-1/2" : "bottom-1 top-1"} ${
+                                    effectDropTargetId === item.id
+                                      ? "ring-2 ring-primary ring-offset-1 ring-offset-background"
+                                      : selected
+                                        ? "ring-1 ring-primary"
+                                        : ""
+                                  }`}
                                   style={{
                                     left,
                                     width: w,
@@ -2105,6 +2135,62 @@ export default function Timeline() {
                                       focusedItemId: item.id,
                                     })
                                   }
+                                  onDragOver={(event) => {
+                                    if (track.locked || transitionClip) return;
+                                    if (!isEffectDrag(event.dataTransfer.types))
+                                      return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    event.dataTransfer.dropEffect = "copy";
+                                    setAssetPreview(null);
+                                    setTransitionPreview(null);
+                                    setActiveSnapGuide(null);
+                                    setEffectDropTargetId(item.id);
+                                  }}
+                                  onDragLeave={(event) => {
+                                    if (
+                                      !event.currentTarget.contains(
+                                        event.relatedTarget as Node,
+                                      )
+                                    )
+                                      setEffectDropTargetId((current) =>
+                                        current === item.id ? null : current,
+                                      );
+                                  }}
+                                  onDrop={(event) => {
+                                    if (track.locked || transitionClip) return;
+                                    const definitionId = parseEffectDrag(
+                                      event.dataTransfer,
+                                    );
+                                    if (!definitionId) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    const effect =
+                                      createEffectInstance(definitionId);
+                                    if (!effect) return;
+                                    const definition =
+                                      getEffectDefinition(definitionId);
+                                    store.dispatch(
+                                      {
+                                        type: "effect/add",
+                                        sequenceId: sequence.id,
+                                        trackId: track.id,
+                                        itemId: item.id,
+                                        effect,
+                                      },
+                                      {
+                                        label: `Add ${definition?.name ?? "effect"}`,
+                                      },
+                                    );
+                                    store.updateSession({
+                                      selectedItemIds: [item.id],
+                                      focusedItemId: item.id,
+                                    });
+                                    setAssetPreview(null);
+                                    setTransitionPreview(null);
+                                    setEffectDropTargetId(null);
+                                    setActiveSnapGuide(null);
+                                  }}
                                 >
                                   <button
                                     data-trim="left"
@@ -2467,6 +2553,7 @@ export default function Timeline() {
                       className={`flex shrink-0 overflow-hidden border-b transition-all ${newTrackIndex === index + 1 ? "h-[22px] border-primary bg-primary/50" : "h-1 border-transparent"}`}
                       onDragEnter={(e) => {
                         e.preventDefault();
+                        if (isEffectDrag(e.dataTransfer.types)) return;
                         if (e.dataTransfer.types.includes("application/x-skx-track"))
                           return;
                         if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
@@ -2482,6 +2569,7 @@ export default function Timeline() {
                       }}
                       onDrop={async (e) => {
                         e.preventDefault();
+                        if (isEffectDrag(e.dataTransfer.types)) return;
                         const bounds = e.currentTarget.getBoundingClientRect();
                         if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
                         if (newTrackIndex !== index + 1) return;
@@ -2508,12 +2596,14 @@ export default function Timeline() {
             }`}
             onDragEnter={(e) => {
               e.preventDefault();
+              if (isEffectDrag(e.dataTransfer.types)) return;
               if (e.dataTransfer.types.includes("application/x-skx-track")) return;
               if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
               setNewTrackIndex(orderedTracks.length);
             }}
             onDragOver={(e) => {
               e.preventDefault();
+              if (isEffectDrag(e.dataTransfer.types)) return;
               if (e.dataTransfer.types.includes("application/x-skx-track")) return;
               e.dataTransfer.dropEffect = "copy";
               setNewTrackIndex(orderedTracks.length);
@@ -2524,6 +2614,7 @@ export default function Timeline() {
             }}
             onDrop={async (e) => {
               e.preventDefault();
+              if (isEffectDrag(e.dataTransfer.types)) return;
               if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
               const sourceId = e.dataTransfer.getData("application/x-skx-track");
               if (sourceId) return;
