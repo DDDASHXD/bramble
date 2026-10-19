@@ -475,27 +475,47 @@ describe("nested sequences", () => {
     expect(sequencesReferencing(project, nestedId)).toEqual([sequenceId]);
   });
 
-  it("navigates the sequence stack and restores playheads", () => {
+  it("opens sequence tabs, reorders them, and restores playheads", () => {
     const store = createEditorStore();
+    const otherId = "seq_other" as SequenceId;
+    const other: Sequence = {
+      ...nested,
+      id: otherId,
+      name: "Other",
+    };
     store.loadProject({
       ...createEmptyProject(projectId, "Test", "2026-01-01T00:00:00.000Z"),
-      sequences: [sequence, nested],
+      sequences: [sequence, nested, other],
     });
-    expect(store.getState().session.sequenceNavStack).toEqual([sequenceId]);
+    expect(store.getState().session.sequenceOpenTabs).toEqual([]);
     store.updateSession({ playhead: mediaTime(2_000_000) });
     store.openSequence(nestedId);
     expect(store.getState().session.activeSequenceId).toBe(nestedId);
-    expect(store.getState().session.sequenceNavStack).toEqual([
-      sequenceId,
+    expect(store.getState().session.sequenceOpenTabs).toEqual([nestedId]);
+    expect(store.getState().session.playhead.ticks).toBe(0);
+    store.openSequence(otherId);
+    expect(store.getState().session.sequenceOpenTabs).toEqual([
+      nestedId,
+      otherId,
+    ]);
+    store.reorderSequenceTabs([otherId, nestedId]);
+    expect(store.getState().session.sequenceOpenTabs).toEqual([
+      otherId,
       nestedId,
     ]);
-    expect(store.getState().session.playhead.ticks).toBe(0);
     store.updateSession({ playhead: mediaTime(3_000_000) });
     store.popSequence();
-    expect(store.getState().session.activeSequenceId).toBe(sequenceId);
-    expect(store.getState().session.playhead.ticks).toBe(2_000_000);
-    expect(store.getState().session.playheadBySequenceId[nestedId]?.ticks).toBe(
+    expect(store.getState().session.activeSequenceId).toBe(nestedId);
+    expect(store.getState().session.sequenceOpenTabs).toEqual([nestedId]);
+    expect(store.getState().session.playhead.ticks).toBe(0);
+    expect(store.getState().session.playheadBySequenceId[otherId]?.ticks).toBe(
       3_000_000,
     );
+    store.closeSequenceTab(nestedId);
+    expect(store.getState().session.activeSequenceId).toBe(sequenceId);
+    expect(store.getState().session.sequenceOpenTabs).toEqual([]);
+    expect(store.getState().session.playhead.ticks).toBe(2_000_000);
+    store.closeSequenceTab(sequenceId);
+    expect(store.getState().session.sequenceOpenTabs).toEqual([]);
   });
 });

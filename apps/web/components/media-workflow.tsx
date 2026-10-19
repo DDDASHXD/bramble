@@ -811,8 +811,14 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         else
           store.updateSession({
             activeSequenceId: null,
-            sequenceNavStack: [],
+            sequenceOpenTabs: [],
           });
+      } else if (removedSequenceIds.size > 0) {
+        store.updateSession({
+          sequenceOpenTabs: session.sequenceOpenTabs.filter(
+            (id) => !removedSequenceIds.has(id),
+          ),
+        });
       }
       if (previewAssetId && removedIds.has(previewAssetId)) {
         setPreviewAssetId(null);

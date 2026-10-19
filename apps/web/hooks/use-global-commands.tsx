@@ -48,8 +48,8 @@ export const useGlobalCommands = ({
   const selectedItemIds = useEditorSelector(
     (snapshot) => snapshot.session.selectedItemIds,
   );
-  const sequenceNavStack = useEditorSelector(
-    (snapshot) => snapshot.session.sequenceNavStack,
+  const rootSequenceId = useEditorSelector(
+    (snapshot) => snapshot.project?.sequences[0]?.id ?? null,
   );
   const snapping = useEditorSelector((snapshot) => snapshot.session.snapping);
   const showRulers = useEditorSelector((snapshot) => snapshot.session.showRulers);
@@ -261,7 +261,9 @@ export const useGlobalCommands = ({
       return;
     }
     if (
-      state.session.sequenceNavStack.length > 1 &&
+      state.session.activeSequenceId &&
+      state.session.activeSequenceId !==
+        state.project?.sequences[0]?.id &&
       mediaPasteFocusForAction().pane === "timeline"
     ) {
       store.popSequence();
@@ -536,7 +538,8 @@ export const useGlobalCommands = ({
         shortcutId: "edit.clearSelection",
         enabled:
           selectedItemIds.length > 0 ||
-          (sequenceNavStack.length > 1 &&
+          (Boolean(activeSequenceId) &&
+            activeSequenceId !== rootSequenceId &&
             mediaPasteFocusForAction().pane === "timeline"),
         run: clearSelection,
       },
@@ -877,7 +880,8 @@ export const useGlobalCommands = ({
     selected.length,
     selectedItemIds.length,
     sequence,
-    sequenceNavStack.length,
+    activeSequenceId,
+    rootSequenceId,
     sequenceDuration,
     sequenceFps,
     seekPlayheadBy,

@@ -44,6 +44,7 @@ apps/web/components/
   panels/vector-editor.tsx     Drawing path editor (Vector player tab)
   panels/canvas-rulers.tsx     Optional player rulers and canvas guide lines
   panels/timeline.tsx          Tracks, clips, snapping and timeline gestures
+  panels/sequence-tabs.tsx     Main + open subsequence tabs (close / reorder)
   panels/audio-meter.tsx       Stereo peak meter to the right of the timeline
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
@@ -223,13 +224,18 @@ places a composition item; placing a sequence inside itself (directly or via nes
 rejected by `wouldCreateSequenceCycle`. Deleting a `SequenceAsset` removes the linked
 sequence and every composition item that referenced it.
 
-Session navigation uses `sequenceNavStack` (Main → current) plus `playheadBySequenceId`.
-`selectRootSequence` is always `project.sequences[0]` (Main), independent of the stack.
-`openSequence` / `popSequence` / `navigateSequenceStack` switch the editable sequence;
-opening a nest with an empty stack seeds Main as the breadcrumb root.
-Double-clicking a sequence in the browser or a composition clip on the timeline opens it.
-A breadcrumb in the timeline header jumps to ancestors; Escape (while the timeline pane
-is focused) pops one level. The compositor recursively paints nested sequences into
+Session navigation uses `sequenceOpenTabs` (ordered open subsequence tabs) plus
+`playheadBySequenceId`. `selectRootSequence` is always `project.sequences[0]` (Main).
+By default no subsequence tabs are open; editing Main shows only the sequence name in
+the timeline header. `openSequence` activates a sequence and, for any non-Main sequence,
+appends a tab if it is not already open. `closeSequenceTab` closes a subsequence tab
+(Main cannot be closed). `reorderSequenceTabs` rearranges open subsequence tabs; Main
+stays fixed as the first tab in the UI. `popSequence` closes the active subsequence tab.
+Double-clicking a sequence in the browser or a composition clip on the timeline opens it
+as a tab beside Main. The timeline tab strip (same pane-tab styling as Media / Effects)
+appears only while at least one subsequence tab is open; tabs are closable and
+draggable except Main. Escape (while the timeline pane is focused and a subsequence is
+active) closes that tab. The compositor recursively paints nested sequences into
 offscreen layers (depth-capped, cycle-guarded) so parent effects apply to the nested
 result. While scrubbing, incomplete nested frames (layers still decoding) keep the
 last-good composite instead of adopting partial nests, which avoids layer flicker;
@@ -247,8 +253,8 @@ numeric invariants. Archive input is therefore only partially validated.
 
 `EditorState` contains the project plus:
 
-- `session`: active sequence, `sequenceNavStack` / `playheadBySequenceId` for nested-sequence
-  navigation, selection/focus (including `focusedTrackId`), tool, playhead, timeline zoom/scroll,
+- `session`: active sequence, `sequenceOpenTabs` / `playheadBySequenceId` for nested-sequence
+  tab navigation, selection/focus (including `focusedTrackId`), tool, playhead, timeline zoom/scroll,
   snapping, optional canvas rulers (`showRulers`, mirrored from `project.settings.showRulers`), canvas
   guide lines (`canvasGuides`), canvas view (`canvasZoom` / `canvasFit` / `canvasPan`), gesture preview,
   selected keyframe IDs, playback state and resolution;
@@ -515,11 +521,13 @@ Deleting a track that still has clips opens an application alert-dialog confirma
 from either the header trash button or the context-menu item. Right-clicking a track
 header opens a context menu for renaming in an editable application dialog, choosing a
 persisted track color, moving it up or down, or deleting it (same confirmation rules).
-The optional `Track.color` value tints the track's clips. Track rows keep
-their persisted `Track.height` (default 72px, clamped between 40px and 160px)
-instead of shrinking to fill the pane. When the rows exceed the timeline viewport, the
-pane scrolls vertically; the time ruler stays sticky at the top. Track headers use a
-sticky left `w-36` column. The playhead line is positioned against the full-height track
+The optional `Track.color` value tints the track's clips and appears as a short
+rounded vertical accent bar on the left of the track header (content-height only,
+not a left border), beside a slightly larger track title and the hide / mute / lock /
+delete controls. Track rows keep their persisted `Track.height` (default 72px,
+clamped between 40px and 160px) instead of shrinking to fill the pane. When the rows
+exceed the timeline viewport, the pane scrolls vertically; the time ruler stays sticky
+at the top. Track headers use a sticky left `w-36` column. The playhead line is positioned against the full-height track
 stack (`HEADER` + time × pps) so it continues through every track while scrolled, with
 the triangle sticky on the ruler. Both use the theme `primary` color (same token as the
 Controls playhead). A Premiere-style zoom scrollbar (`zoom-scrollbar.tsx`) sits under the

@@ -32,7 +32,6 @@ import {
   AudioLinesIcon,
   BlendIcon,
   ClapperboardIcon,
-  ChevronRightIcon,
   LockIcon,
   UnlockIcon,
 } from "lucide-react";
@@ -115,6 +114,7 @@ import AppPane from "../app-pane";
 import { rememberMediaPasteFocus } from "@/lib/clipboard-media";
 import { useMediaWorkflow } from "../media-workflow";
 import AudioMeter from "./audio-meter";
+import SequenceTabs from "./sequence-tabs";
 import {
   TRANSITION_DRAG_TYPE,
   TRANSITIONS_ENABLED,
@@ -147,7 +147,7 @@ const TIMELINE_ZOOM_MIN = 0.5;
 const TIMELINE_ZOOM_MAX = 4;
 const sessionEqualsIgnoringPlayhead = (a: SessionState, b: SessionState) =>
   a.activeSequenceId === b.activeSequenceId &&
-  a.sequenceNavStack === b.sequenceNavStack &&
+  a.sequenceOpenTabs === b.sequenceOpenTabs &&
   a.selectedItemIds === b.selectedItemIds &&
   a.selectedKeyframeIds === b.selectedKeyframeIds &&
   a.focusedItemId === b.focusedItemId &&
@@ -499,7 +499,6 @@ const NewTrackClipGhosts = ({
 export default function Timeline() {
   const store = useEditorStore();
   const sequence = useEditorSelector(selectActiveSequence);
-  const project = useEditorSelector((s) => s.project);
   const session = useEditorSelector((s) => s.session, sessionEqualsIgnoringPlayhead);
   const autoTransition = useEditorSelector((s) => s.preferences.autoTransition);
   const {
@@ -517,15 +516,7 @@ export default function Timeline() {
     separateAudio,
     nestSelectionIntoNewSequence,
   } = useMediaWorkflow();
-  const sequenceBreadcrumb = React.useMemo(() => {
-    const stack = session.sequenceNavStack;
-    if (stack.length <= 1 || !project) return null;
-    return stack
-      .map((id) => project.sequences.find((candidate) => candidate.id === id))
-      .filter((candidate): candidate is NonNullable<typeof candidate> =>
-        Boolean(candidate),
-      );
-  }, [project, session.sequenceNavStack]);
+  const hasSequenceTabs = session.sequenceOpenTabs.length > 0;
   const [shapeMenu, setShapeMenu] = React.useState(false);
   const [drag, setDrag] = React.useState<{
     anchorItemId: ItemId;
@@ -1747,10 +1738,13 @@ export default function Timeline() {
         </AppPane>
       </TooltipProvider>
       <div className="flex h-full min-w-0 flex-1 flex-col">
+      <SequenceTabs />
       <AppPane
         ref={timelinePane}
         data-editor-pane="timeline"
-        className="skx-zoom-scroll z-10 block min-h-0 min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:after:ring-0"
+        className={`skx-zoom-scroll z-10 block min-h-0 min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:after:ring-0 ${
+          hasSequenceTabs ? "rounded-tl-none" : ""
+        }`}
         onScroll={(event) => {
           setTimelineScrollLeft(event.currentTarget.scrollLeft);
         }}
@@ -1770,30 +1764,7 @@ export default function Timeline() {
         <div className="relative flex min-h-full min-w-max shrink-0 flex-col">
         <div className="sticky top-0 z-30 flex h-9 min-w-max border-b border-border bg-card">
           <div className="sticky left-0 z-40 flex w-36 items-center gap-0.5 overflow-hidden border-r border-border bg-card px-2 text-[10px] font-semibold">
-            {sequenceBreadcrumb ? (
-              sequenceBreadcrumb.map((crumb, crumbIndex) => (
-                <React.Fragment key={crumb.id}>
-                  {crumbIndex > 0 ? (
-                    <ChevronRightIcon
-                      size={10}
-                      className="shrink-0 text-muted-foreground"
-                    />
-                  ) : null}
-                  <button
-                    type="button"
-                    className={`min-w-0 truncate ${
-                      crumbIndex === sequenceBreadcrumb.length - 1
-                        ? "text-foreground"
-                        : "font-medium text-muted-foreground hover:text-foreground"
-                    }`}
-                    disabled={crumbIndex === sequenceBreadcrumb.length - 1}
-                    onClick={() => store.navigateSequenceStack(crumbIndex)}
-                  >
-                    {crumb.name}
-                  </button>
-                </React.Fragment>
-              ))
-            ) : (
+            {hasSequenceTabs ? null : (
               <span className="truncate px-1">{sequence.name}</span>
             )}
           </div>
@@ -2010,116 +1981,131 @@ export default function Timeline() {
                               />
                             }
                           >
-                            <span
-                              className="size-2.5 shrink-0 rounded-full"
-                              style={{
-                                backgroundColor:
-                                  track.color ??
-                                  TRACK_COLORS[index % TRACK_COLORS.length],
-                              }}
-                            />
-                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                              <p className="min-w-0 truncate text-[11px]">
-                                {track.name}
-                              </p>
-                              <div className="flex items-center gap-0.5">
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={
-                                    track.visible ? "Hide track" : "Show track"
-                                  }
-                                  aria-pressed={!track.visible}
-                                  className={
-                                    track.visible
-                                      ? "text-muted-foreground"
-                                      : "text-primary"
-                                  }
-                                  onPointerDown={(event) => event.stopPropagation()}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    store.dispatch({
-                                      type: "track/update",
-                                      sequenceId: sequence.id,
-                                      trackId: track.id,
-                                      patch: { visible: !track.visible },
-                                    });
-                                  }}
-                                >
-                                  {track.visible ? (
-                                    <EyeIcon />
-                                  ) : (
-                                    <EyeOffIcon />
-                                  )}
-                                </Button>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={
-                                    track.muted ? "Unmute track" : "Mute track"
-                                  }
-                                  aria-pressed={track.muted}
-                                  className={
-                                    track.muted
-                                      ? "text-primary"
-                                      : "text-muted-foreground"
-                                  }
-                                  onPointerDown={(event) => event.stopPropagation()}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    store.dispatch({
-                                      type: "track/update",
-                                      sequenceId: sequence.id,
-                                      trackId: track.id,
-                                      patch: { muted: !track.muted },
-                                    });
-                                  }}
-                                >
-                                  {track.muted ? (
-                                    <VolumeXIcon />
-                                  ) : (
-                                    <Volume2Icon />
-                                  )}
-                                </Button>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={
-                                    track.locked ? "Unlock track" : "Lock track"
-                                  }
-                                  aria-pressed={track.locked}
-                                  className={
-                                    track.locked
-                                      ? "text-primary"
-                                      : "text-muted-foreground"
-                                  }
-                                  onPointerDown={(event) => event.stopPropagation()}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    store.dispatch({
-                                      type: "track/update",
-                                      sequenceId: sequence.id,
-                                      trackId: track.id,
-                                      patch: { locked: !track.locked },
-                                    });
-                                  }}
-                                >
-                                  {track.locked ? <LockIcon /> : <UnlockIcon />}
-                                </Button>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label="Delete track"
-                                  disabled={orderedTracks.length === 1}
-                                  className="ml-auto text-muted-foreground"
-                                  onPointerDown={(event) => event.stopPropagation()}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    requestDeleteTrack(track, event.shiftKey);
-                                  }}
-                                >
-                                  <Trash2Icon />
-                                </Button>
+                            <div className="flex min-h-0 min-w-0 flex-1 items-stretch gap-2.5">
+                              <span
+                                aria-hidden
+                                className="w-0.5 shrink-0 self-stretch rounded-full"
+                                style={{
+                                  backgroundColor:
+                                    track.color ??
+                                    TRACK_COLORS[index % TRACK_COLORS.length],
+                                }}
+                              />
+                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <p className="min-w-0 truncate text-xs font-medium leading-tight">
+                                  {track.name}
+                                </p>
+                                <div className="flex items-center gap-0.5">
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={
+                                      track.visible ? "Hide track" : "Show track"
+                                    }
+                                    aria-pressed={!track.visible}
+                                    className={
+                                      track.visible
+                                        ? "text-muted-foreground"
+                                        : "text-primary"
+                                    }
+                                    onPointerDown={(event) =>
+                                      event.stopPropagation()
+                                    }
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      store.dispatch({
+                                        type: "track/update",
+                                        sequenceId: sequence.id,
+                                        trackId: track.id,
+                                        patch: { visible: !track.visible },
+                                      });
+                                    }}
+                                  >
+                                    {track.visible ? (
+                                      <EyeIcon />
+                                    ) : (
+                                      <EyeOffIcon />
+                                    )}
+                                  </Button>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={
+                                      track.muted ? "Unmute track" : "Mute track"
+                                    }
+                                    aria-pressed={track.muted}
+                                    className={
+                                      track.muted
+                                        ? "text-primary"
+                                        : "text-muted-foreground"
+                                    }
+                                    onPointerDown={(event) =>
+                                      event.stopPropagation()
+                                    }
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      store.dispatch({
+                                        type: "track/update",
+                                        sequenceId: sequence.id,
+                                        trackId: track.id,
+                                        patch: { muted: !track.muted },
+                                      });
+                                    }}
+                                  >
+                                    {track.muted ? (
+                                      <VolumeXIcon />
+                                    ) : (
+                                      <Volume2Icon />
+                                    )}
+                                  </Button>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={
+                                      track.locked ? "Unlock track" : "Lock track"
+                                    }
+                                    aria-pressed={track.locked}
+                                    className={
+                                      track.locked
+                                        ? "text-primary"
+                                        : "text-muted-foreground"
+                                    }
+                                    onPointerDown={(event) =>
+                                      event.stopPropagation()
+                                    }
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      store.dispatch({
+                                        type: "track/update",
+                                        sequenceId: sequence.id,
+                                        trackId: track.id,
+                                        patch: { locked: !track.locked },
+                                      });
+                                    }}
+                                  >
+                                    {track.locked ? (
+                                      <LockIcon />
+                                    ) : (
+                                      <UnlockIcon />
+                                    )}
+                                  </Button>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label="Delete track"
+                                    disabled={orderedTracks.length === 1}
+                                    className="ml-auto text-muted-foreground"
+                                    onPointerDown={(event) =>
+                                      event.stopPropagation()
+                                    }
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      requestDeleteTrack(track, event.shiftKey);
+                                    }}
+                                  >
+                                    <Trash2Icon />
+                                  </Button>
+                                </div>
                               </div>
                             </div>
                             <TrackResizeHandle

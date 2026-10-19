@@ -40,8 +40,11 @@ export type CanvasGuide = {
 
 export interface SessionState {
   activeSequenceId: SequenceId | null;
-  /** Breadcrumb from root sequence to the currently open sequence. */
-  sequenceNavStack: SequenceId[];
+  /**
+   * Open subsequence editor tabs (never includes Main). Order is left-to-right
+   * after the fixed Main sequence tab. Empty means only Main is available.
+   */
+  sequenceOpenTabs: SequenceId[];
   /** Last playhead per sequence while navigating nested sequences. */
   playheadBySequenceId: Record<string, MediaTime>;
   selectedItemIds: ItemId[];
@@ -127,12 +130,14 @@ export interface EditorStore {
   updateSession(patch: Partial<SessionState>): void;
   updateRuntime(patch: Partial<RuntimeState>): void;
   updatePreferences(patch: Partial<UserPreferences>): void;
-  /** Open a sequence for editing (push or jump within the nav stack). */
+  /** Open a sequence for editing (activates it; opens a tab for non-Main). */
   openSequence(sequenceId: SequenceId): void;
-  /** Pop one level from the sequence nav stack. */
+  /** Close a subsequence tab (Main cannot be closed). */
+  closeSequenceTab(sequenceId: SequenceId): void;
+  /** Reorder open subsequence tabs (Main stays first outside this list). */
+  reorderSequenceTabs(orderedIds: SequenceId[]): void;
+  /** Close the active subsequence tab, or no-op when editing Main. */
   popSequence(): void;
-  /** Jump to a specific index in the sequence nav stack. */
-  navigateSequenceStack(index: number): void;
 }
 export interface EditorStoreOptions {
   project?: EditorProject;
@@ -146,7 +151,7 @@ const zeroPlayhead = (): MediaTime => ({ ticks: 0, timebase: 1_000_000 });
 const defaults = (): Omit<EditorState, "project"> => ({
   session: {
     activeSequenceId: null,
-    sequenceNavStack: [],
+    sequenceOpenTabs: [],
     playheadBySequenceId: {},
     selectedItemIds: [],
     selectedKeyframeIds: [],
@@ -371,7 +376,7 @@ export const createEditorStore = (
         session: {
           ...state.session,
           activeSequenceId: rootId,
-          sequenceNavStack: rootId ? [rootId] : [],
+          sequenceOpenTabs: [],
           playheadBySequenceId: {},
           playhead: zeroPlayhead(),
           selectedItemIds: [],
@@ -400,17 +405,12 @@ export const createEditorStore = (
       if (currentId) playheadBySequenceId[currentId] = session.playhead;
 
       const mainId = project.sequences[0]?.id ?? null;
-      const existingIndex = session.sequenceNavStack.indexOf(sequenceId);
-      let sequenceNavStack: SequenceId[];
-      if (existingIndex >= 0) {
-        sequenceNavStack = session.sequenceNavStack.slice(0, existingIndex + 1);
-      } else if (session.sequenceNavStack.length > 0) {
-        sequenceNavStack = [...session.sequenceNavStack, sequenceId];
-      } else if (mainId && mainId !== sequenceId) {
-        // Empty stack (e.g. after recovery): keep Main as breadcrumb root.
-        sequenceNavStack = [mainId, sequenceId];
-      } else {
-        sequenceNavStack = [sequenceId];
+      const knownIds = new Set(project.sequences.map((sequence) => sequence.id));
+      let sequenceOpenTabs = session.sequenceOpenTabs.filter((id) =>
+        knownIds.has(id),
+      );
+      if (mainId && sequenceId !== mainId && !sequenceOpenTabs.includes(sequenceId)) {
+        sequenceOpenTabs = [...sequenceOpenTabs, sequenceId];
       }
 
       setState({
@@ -418,7 +418,7 @@ export const createEditorStore = (
         session: {
           ...session,
           activeSequenceId: sequenceId,
-          sequenceNavStack,
+          sequenceOpenTabs,
           playheadBySequenceId,
           playhead: playheadBySequenceId[sequenceId] ?? zeroPlayhead(),
           selectedItemIds: [],
@@ -429,34 +429,84 @@ export const createEditorStore = (
         },
       });
     },
-    popSequence: () => {
+    closeSequenceTab: (sequenceId) => {
+      const project = state.project;
       const session = state.session;
-      if (session.sequenceNavStack.length <= 1) return;
-      store.navigateSequenceStack(session.sequenceNavStack.length - 2);
-    },
-    navigateSequenceStack: (index) => {
-      const session = state.session;
-      if (index < 0 || index >= session.sequenceNavStack.length) return;
-      const sequenceId = session.sequenceNavStack[index];
-      if (!sequenceId) return;
-      const currentId = session.activeSequenceId;
+      const mainId = project?.sequences[0]?.id ?? null;
+      if (!mainId || sequenceId === mainId) return;
+      const tabIndex = session.sequenceOpenTabs.indexOf(sequenceId);
+      if (tabIndex < 0) return;
+
+      const sequenceOpenTabs = session.sequenceOpenTabs.filter(
+        (id) => id !== sequenceId,
+      );
+      const closingActive = session.activeSequenceId === sequenceId;
       const playheadBySequenceId = { ...session.playheadBySequenceId };
-      if (currentId) playheadBySequenceId[currentId] = session.playhead;
+      let activeSequenceId = session.activeSequenceId;
+      let playhead = session.playhead;
+      let selectedItemIds = session.selectedItemIds;
+      let selectedKeyframeIds = session.selectedKeyframeIds;
+      let focusedItemId = session.focusedItemId;
+      let focusedTrackId = session.focusedTrackId;
+      let playing = session.playing;
+
+      if (closingActive) {
+        playheadBySequenceId[sequenceId] = session.playhead;
+        activeSequenceId =
+          sequenceOpenTabs[tabIndex] ??
+          sequenceOpenTabs[tabIndex - 1] ??
+          mainId;
+        playhead = playheadBySequenceId[activeSequenceId] ?? zeroPlayhead();
+        selectedItemIds = [];
+        selectedKeyframeIds = [];
+        focusedItemId = null;
+        focusedTrackId = null;
+        playing = false;
+      }
+
       setState({
         ...state,
         session: {
           ...session,
-          activeSequenceId: sequenceId,
-          sequenceNavStack: session.sequenceNavStack.slice(0, index + 1),
+          activeSequenceId,
+          sequenceOpenTabs,
           playheadBySequenceId,
-          playhead: playheadBySequenceId[sequenceId] ?? zeroPlayhead(),
-          selectedItemIds: [],
-          selectedKeyframeIds: [],
-          focusedItemId: null,
-          focusedTrackId: null,
-          playing: false,
+          playhead,
+          selectedItemIds,
+          selectedKeyframeIds,
+          focusedItemId,
+          focusedTrackId,
+          playing,
         },
       });
+    },
+    reorderSequenceTabs: (orderedIds) => {
+      const project = state.project;
+      if (!project) return;
+      const mainId = project.sequences[0]?.id ?? null;
+      const openSet = new Set(state.session.sequenceOpenTabs);
+      const knownIds = new Set(project.sequences.map((sequence) => sequence.id));
+      const next: SequenceId[] = [];
+      for (const id of orderedIds) {
+        if (id === mainId) continue;
+        if (!openSet.has(id) || !knownIds.has(id)) continue;
+        if (next.includes(id)) continue;
+        next.push(id);
+      }
+      for (const id of state.session.sequenceOpenTabs) {
+        if (!next.includes(id) && knownIds.has(id)) next.push(id);
+      }
+      setState({
+        ...state,
+        session: { ...state.session, sequenceOpenTabs: next },
+      });
+    },
+    popSequence: () => {
+      const session = state.session;
+      const mainId = state.project?.sequences[0]?.id ?? null;
+      const activeId = session.activeSequenceId;
+      if (!activeId || !mainId || activeId === mainId) return;
+      store.closeSequenceTab(activeId);
     },
   };
   return store;
