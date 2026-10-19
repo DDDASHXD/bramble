@@ -19,6 +19,7 @@ import {
 import {
   mediaPasteFocusForAction,
 } from "@/lib/clipboard-media";
+import { TRANSITIONS_ENABLED } from "@/lib/transitions";
 import { APP_THEMES } from "@/components/theme-provider";
 import { useMediaWorkflow } from "@/components/media-workflow";
 import type { OverlayKind } from "@/components/editor-overlays";
@@ -47,6 +48,9 @@ export const useGlobalCommands = ({
   const selectedItemIds = useEditorSelector(
     (snapshot) => snapshot.session.selectedItemIds,
   );
+  const sequenceNavStack = useEditorSelector(
+    (snapshot) => snapshot.session.sequenceNavStack,
+  );
   const snapping = useEditorSelector((snapshot) => snapshot.session.snapping);
   const showRulers = useEditorSelector((snapshot) => snapshot.session.showRulers);
   const timelineZoom = useEditorSelector((snapshot) => snapshot.session.timelineZoom);
@@ -57,6 +61,7 @@ export const useGlobalCommands = ({
     addTrack,
     removeSelected,
     splitSelected,
+    packSelectedToTrackStart,
     duplicateSelected,
     pasteClipboardMedia,
     readClipboardMedia,
@@ -235,13 +240,32 @@ export const useGlobalCommands = ({
   }, [duplicateSelected, handleBrowserEditShortcut]);
 
   const selectAll = React.useCallback(() => {
+    if (handleBrowserEditShortcut("selectAll")) return;
     if (!sequence) return;
-    const ids = sequence.tracks.flatMap((track) => track.items.map((item) => item.id));
-    store.updateSession({ selectedItemIds: ids, focusedItemId: ids[0] ?? null });
-  }, [sequence, store]);
+    const ids = sequence.tracks.flatMap((track) =>
+      track.items
+        .filter((item) => TRANSITIONS_ENABLED || item.kind !== "transition")
+        .map((item) => item.id),
+    );
+    store.updateSession({
+      selectedItemIds: ids,
+      focusedItemId: ids[0] ?? null,
+      selectedKeyframeIds: [],
+    });
+  }, [handleBrowserEditShortcut, sequence, store]);
 
   const clearSelection = React.useCallback(() => {
-    store.updateSession({ selectedItemIds: [], focusedItemId: null });
+    const state = store.getState();
+    if (state.session.selectedItemIds.length > 0) {
+      store.updateSession({ selectedItemIds: [], focusedItemId: null });
+      return;
+    }
+    if (
+      state.session.sequenceNavStack.length > 1 &&
+      mediaPasteFocusForAction().pane === "timeline"
+    ) {
+      store.popSequence();
+    }
   }, [store]);
 
   const trim = React.useCallback(
@@ -510,7 +534,10 @@ export const useGlobalCommands = ({
         label: "Clear Selection",
         category: "Edit",
         shortcutId: "edit.clearSelection",
-        enabled: selectedItemIds.length > 0,
+        enabled:
+          selectedItemIds.length > 0 ||
+          (sequenceNavStack.length > 1 &&
+            mediaPasteFocusForAction().pane === "timeline"),
         run: clearSelection,
       },
       {
@@ -520,6 +547,14 @@ export const useGlobalCommands = ({
         shortcutId: "clip.split",
         enabled: selected.length > 0,
         run: splitSelected,
+      },
+      {
+        id: "clip.moveToTrackStart",
+        label: "Move to Start of Track",
+        category: "Clip",
+        shortcutId: "clip.moveToTrackStart",
+        enabled: selected.length > 0,
+        run: packSelectedToTrackStart,
       },
       {
         id: "clip.trimStart",
@@ -842,6 +877,7 @@ export const useGlobalCommands = ({
     selected.length,
     selectedItemIds.length,
     sequence,
+    sequenceNavStack.length,
     sequenceDuration,
     sequenceFps,
     seekPlayheadBy,

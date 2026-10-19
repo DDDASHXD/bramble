@@ -211,19 +211,9 @@ export const executeCommand = (
       project = { ...p, name: command.name.trim() };
       break;
     case "project/settings": {
+      // Project defaults only — sequences keep independent output settings.
       const settings = { ...p.settings, ...command.patch };
-      project = {
-        ...p,
-        settings,
-        sequences: p.sequences.map((sequence) => ({
-          ...sequence,
-          width: settings.width,
-          height: settings.height,
-          frameRate: settings.frameRate,
-          sampleRate: settings.sampleRate,
-        })),
-      };
-      ids = p.sequences.map((sequence) => sequence.id);
+      project = { ...p, settings };
       break;
     }
     case "asset/add":

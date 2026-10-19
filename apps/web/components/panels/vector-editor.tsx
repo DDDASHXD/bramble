@@ -13,6 +13,7 @@ import {
   evaluateTimelineItem,
   selectActiveSequence,
   selectFocusedItem,
+  sequenceClearColor,
   timeToSeconds,
   type BrushKind,
   type GraphicAsset,
@@ -66,9 +67,16 @@ export const VectorEditor = () => {
   const focused = useEditorSelector(selectFocusedItem);
   const projectAssets = useEditorSelector((state) => state.project?.assets);
   const session = useEditorSelector((state) => state.session);
-  const sequenceBackground = useEditorSelector(
+  const projectBackground = useEditorSelector(
     (state) => state.project?.settings.background ?? "#000000",
   );
+  const sequenceBackground = sequence
+    ? sequenceClearColor({
+        background: sequence.background ?? projectBackground,
+        transparentBackground: sequence.transparentBackground ?? false,
+      })
+    : projectBackground;
+  const showTransparencyCheckers = Boolean(sequence?.transparentBackground);
   const { vectorAssetId, getTimelineCanvas, patchDrawing } = useMediaWorkflow();
 
   const stage = React.useRef<HTMLDivElement>(null);
@@ -186,8 +194,12 @@ export const VectorEditor = () => {
       const ctx = target.getContext("2d");
       if (ctx) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.fillStyle = sequenceBackground;
-        ctx.fillRect(0, 0, target.width, target.height);
+        if (sequence.transparentBackground) {
+          ctx.clearRect(0, 0, target.width, target.height);
+        } else {
+          ctx.fillStyle = sequenceBackground;
+          ctx.fillRect(0, 0, target.width, target.height);
+        }
         const source = getTimelineCanvas();
         if (source && source.width > 0 && source.height > 0) {
           ctx.drawImage(source, 0, 0, target.width, target.height);
@@ -688,7 +700,9 @@ export const VectorEditor = () => {
       >
         <canvas
           ref={background}
-          className="pointer-events-none absolute"
+          className={`pointer-events-none absolute ${
+            showTransparencyCheckers ? "transparency-checkers" : ""
+          }`}
           style={{
             left: fit.left,
             top: fit.top,

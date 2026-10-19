@@ -3,6 +3,7 @@ import React from "react";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  ClapperboardIcon,
   ClipboardPasteIcon,
   CopyIcon,
   FileAudioIcon,
@@ -61,6 +62,7 @@ import {
   type AssetNode,
   type GraphicAsset,
   type MediaAsset,
+  type SequenceAsset,
 } from "@workspace/editor-core";
 import {
   Tooltip,
@@ -152,6 +154,7 @@ export default function Browser() {
     null,
   );
   const selectNewFolderNameOnFocus = React.useRef(false);
+  const selectRenameNameOnFocus = React.useRef(false);
 
   const nodes = useEditorSelector(selectProjectTree);
   const browserView = useEditorSelector(selectBrowserView);
@@ -162,6 +165,7 @@ export default function Browser() {
     renameAsset,
     removeAssets,
     createFolder,
+    createSequence,
     moveAssets,
     addAssetToTimeline,
     registerBrowserSelection,
@@ -171,7 +175,21 @@ export default function Browser() {
     duplicateBrowserAssets,
     browserClipboard,
     assets,
+    pendingRenameAssetId,
+    clearPendingRenameAsset,
   } = useMediaWorkflow();
+
+  React.useEffect(() => {
+    if (!pendingRenameAssetId) return;
+    const asset = nodes.find((node) => node.id === pendingRenameAssetId);
+    if (!asset) return;
+    setRenameTarget(asset);
+    setRenameName(asset.name);
+    selectRenameNameOnFocus.current = true;
+    setSelectedIds(new Set([asset.id]));
+    setSelectionAnchorId(asset.id);
+    clearPendingRenameAsset();
+  }, [clearPendingRenameAsset, nodes, pendingRenameAssetId]);
 
   const openGraphic = React.useCallback(
     (node: GraphicAsset) => {
@@ -179,6 +197,13 @@ export default function Browser() {
       else addAssetToTimeline(node.id);
     },
     [addAssetToTimeline, openVectorEditor],
+  );
+
+  const openSequenceAsset = React.useCallback(
+    (node: SequenceAsset) => {
+      store.openSequence(node.sequenceId);
+    },
+    [store],
   );
 
   const folderExists =
@@ -209,9 +234,25 @@ export default function Browser() {
         setSelectedIds(new Set(ids));
         setSelectionAnchorId(ids[0] ?? null);
       },
+      selectAll: () => {
+        const ids =
+          browserView === "grid"
+            ? visibleNodes.map((node) => node.id)
+            : flattenVisibleTree(nodes, null, expandedFolderIds);
+        setSelectedIds(new Set(ids));
+        setSelectionAnchorId(ids[0] ?? null);
+      },
     });
     return () => registerBrowserSelection(null);
-  }, [activeFolderId, registerBrowserSelection, selectedIds]);
+  }, [
+    activeFolderId,
+    browserView,
+    expandedFolderIds,
+    nodes,
+    registerBrowserSelection,
+    selectedIds,
+    visibleNodes,
+  ]);
 
   React.useEffect(() => {
     setSelectedIds(new Set());
@@ -727,6 +768,9 @@ export default function Browser() {
           <ContextMenuItem onClick={() => openNewFolderDialog(folder.id)}>
             <FolderPlusIcon /> New folder inside
           </ContextMenuItem>
+          <ContextMenuItem onClick={() => createSequence(folder.id)}>
+            <ClapperboardIcon /> New Sequence
+          </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
               setRenameTarget(folder);
@@ -872,6 +916,9 @@ export default function Browser() {
                 <ContextMenuItem onClick={() => openNewFolderDialog(node.id)}>
                   <FolderPlusIcon /> New folder inside
                 </ContextMenuItem>
+                <ContextMenuItem onClick={() => createSequence(node.id)}>
+                  <ClapperboardIcon /> New Sequence
+                </ContextMenuItem>
                 <ContextMenuItem
                   onClick={() => {
                     setRenameTarget(node);
@@ -912,8 +959,13 @@ export default function Browser() {
       }
 
       const isGraphic = node.kind === "graphic";
-      const Icon = isGraphic ? graphicIcon(node) : mediaIcon(node);
-      const runtime = isGraphic ? undefined : assets.get(node.id);
+      const isSequence = node.kind === "sequence";
+      const Icon = isGraphic
+        ? graphicIcon(node)
+        : isSequence
+          ? ClapperboardIcon
+          : mediaIcon(node);
+      const runtime = isGraphic || isSequence ? undefined : assets.get(node.id);
       const selected = selectedIds.has(node.id);
       const dragging =
         draggingAssetId !== null &&
@@ -931,7 +983,11 @@ export default function Browser() {
           onContextMenu={() => ensureContextSelection(node.id)}
           onDragStart={(e) => beginAssetDrag(e, node.id)}
           onDragEnd={endAssetDrag}
-          onDoubleClick={() => (isGraphic ? openGraphic(node) : previewAsset(node.id))}
+          onDoubleClick={() => {
+            if (isGraphic) openGraphic(node);
+            else if (isSequence) openSequenceAsset(node);
+            else previewAsset(node.id);
+          }}
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
             selected ? "bg-primary/15 ring-1 ring-primary" : ""
           } ${dragging ? "opacity-50" : ""}`}
@@ -963,6 +1019,15 @@ export default function Browser() {
                 ) : null}
                 <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
                   <Icon /> Add to timeline
+                </ContextMenuItem>
+              </>
+            ) : isSequence ? (
+              <>
+                <ContextMenuItem onClick={() => openSequenceAsset(node)}>
+                  <ClapperboardIcon /> Open sequence
+                </ContextMenuItem>
+                <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
+                  <ClapperboardIcon /> Add to timeline
                 </ContextMenuItem>
               </>
             ) : (
@@ -1079,9 +1144,93 @@ export default function Browser() {
     );
   };
 
+  const renderSequenceCard = (sequenceAsset: SequenceAsset) => {
+    const selected = selectedIds.has(sequenceAsset.id);
+    const dragging =
+      draggingAssetId !== null &&
+      (draggingAssetId === sequenceAsset.id ||
+        (selectedIds.has(draggingAssetId) && selected));
+    const card = (
+      <button
+        type="button"
+        data-asset-id={sequenceAsset.id}
+        draggable
+        onPointerDown={(e) => prepareItemInteraction(sequenceAsset.id, e)}
+        onClick={(e) => {
+          e.stopPropagation();
+          selectWithModifiers(sequenceAsset.id, e);
+        }}
+        onContextMenu={() => ensureContextSelection(sequenceAsset.id)}
+        onDragStart={(e) => beginAssetDrag(e, sequenceAsset.id)}
+        onDragEnd={endAssetDrag}
+        onDoubleClick={() => openSequenceAsset(sequenceAsset)}
+        className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
+      >
+        <div className="flex aspect-video items-center justify-center bg-muted/40">
+          <ClapperboardIcon
+            className="text-muted-foreground group-hover:text-primary"
+            size={26}
+          />
+        </div>
+        <div className="flex items-center gap-1 p-2">
+          <span className="min-w-0 flex-1 truncate text-[10px]">
+            {sequenceAsset.name}
+          </span>
+          <span className="text-[9px] uppercase text-muted-foreground">seq</span>
+        </div>
+      </button>
+    );
+    return (
+      <ContextMenu key={sequenceAsset.id}>
+        <ContextMenuTrigger render={card} />
+        <ContextMenuContent>
+          <ContextMenuItem onClick={() => openSequenceAsset(sequenceAsset)}>
+            <ClapperboardIcon /> Open sequence
+          </ContextMenuItem>
+          <ContextMenuItem onClick={() => addAssetToTimeline(sequenceAsset.id)}>
+            <ClapperboardIcon /> Add to timeline
+          </ContextMenuItem>
+          <ContextMenuItem
+            onClick={() => {
+              setRenameTarget(sequenceAsset);
+              setRenameName(sequenceAsset.name);
+            }}
+          >
+            <PencilIcon /> Rename
+          </ContextMenuItem>
+          <ContextMenuItem
+            onClick={() =>
+              moveAssets(
+                selectedIds.has(sequenceAsset.id) && selectedIds.size > 1
+                  ? [...selectedIds]
+                  : [sequenceAsset.id],
+                null,
+              )
+            }
+          >
+            <FolderUpIcon /> Move to Media
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          {clipboardMenuItems(sequenceAsset.id)}
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            variant="destructive"
+            onClick={() => requestDelete(sequenceAsset)}
+          >
+            <Trash2Icon />{" "}
+            {selectedIds.has(sequenceAsset.id) && selectedIds.size > 1
+              ? `Delete ${selectedIds.size} items`
+              : "Delete"}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  };
+
   const renderNodeCard = (node: AssetNode) => {
     if (node.kind === "folder") return renderFolderCard(node);
     if (node.kind === "graphic") return renderGraphicCard(node);
+    if (node.kind === "sequence") return renderSequenceCard(node);
     return renderMediaCard(node);
   };
 
@@ -1390,6 +1539,13 @@ export default function Browser() {
           <ContextMenuItem onClick={() => openNewFolderDialog(activeFolderId)}>
             <FolderPlusIcon /> New folder
           </ContextMenuItem>
+          <ContextMenuItem
+            onClick={() => {
+              createSequence(activeFolderId);
+            }}
+          >
+            <ClapperboardIcon /> New Sequence
+          </ContextMenuItem>
           <ContextMenuItem onClick={() => input.current?.click()}>
             <FolderUpIcon /> Import media
           </ContextMenuItem>
@@ -1479,21 +1635,40 @@ export default function Browser() {
           >
             <DialogHeader>
               <DialogTitle>
-                Rename {renameTarget?.kind === "folder" ? "folder" : "media"}
+                Rename{" "}
+                {renameTarget?.kind === "folder"
+                  ? "folder"
+                  : renameTarget?.kind === "sequence"
+                    ? "sequence"
+                    : "media"}
               </DialogTitle>
               <DialogDescription>
                 Choose a new name for this{" "}
-                {renameTarget?.kind === "folder" ? "folder" : "media clip"}.
+                {renameTarget?.kind === "folder"
+                  ? "folder"
+                  : renameTarget?.kind === "sequence"
+                    ? "sequence"
+                    : "media clip"}
+                .
               </DialogDescription>
             </DialogHeader>
             <Input
               className="my-4"
               autoFocus
               aria-label={
-                renameTarget?.kind === "folder" ? "Folder name" : "Media name"
+                renameTarget?.kind === "folder"
+                  ? "Folder name"
+                  : renameTarget?.kind === "sequence"
+                    ? "Sequence name"
+                    : "Media name"
               }
               value={renameName}
               onChange={(event) => setRenameName(event.target.value)}
+              onFocus={(event) => {
+                if (!selectRenameNameOnFocus.current) return;
+                selectRenameNameOnFocus.current = false;
+                event.currentTarget.select();
+              }}
             />
             <DialogFooter>
               <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
@@ -1519,10 +1694,12 @@ export default function Browser() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTargets.some((target) => target.kind === "folder")
-                ? "Folders and everything inside them will be deleted. Timeline items that use nested media or graphics will also be deleted. This can be undone."
-                : deleteTargets.some((target) => target.kind === "graphic")
-                  ? "Every timeline instance of this graphic component will also be deleted. This can be undone."
-                  : "Clips using this media will also be deleted. This can be undone."}
+                ? "Folders and everything inside them will be deleted. Timeline items that use nested media, graphics, or sequences will also be deleted. This can be undone."
+                : deleteTargets.some((target) => target.kind === "sequence")
+                  ? "The sequence and every composition clip that references it will also be deleted. This can be undone."
+                  : deleteTargets.some((target) => target.kind === "graphic")
+                    ? "Every timeline instance of this graphic component will also be deleted. This can be undone."
+                    : "Clips using this media will also be deleted. This can be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -134,6 +134,18 @@ export const keyboardShortcuts = [
     bindings: [{ key: "k", primary: true }],
   },
   {
+    id: "clip.stagger",
+    label: "Stagger clips",
+    category: "Edit",
+    bindings: [{ key: "g", primary: true, shift: true }],
+  },
+  {
+    id: "clip.moveToTrackStart",
+    label: "Move to start of track",
+    category: "Edit",
+    bindings: [{ key: "ArrowLeft", primary: true, shift: true }],
+  },
+  {
     id: "clip.flipHorizontal",
     label: "Flip horizontal",
     category: "Edit",

@@ -25,6 +25,7 @@ import { clearLayerRasterCache } from "./layer-raster";
 
 export type SequenceCompositorConfig = {
   sequence: {
+    id?: string;
     width: number;
     height: number;
     tracks: Array<{
@@ -34,6 +35,22 @@ export type SequenceCompositorConfig = {
       items: TimelineItem[];
     }>;
   } | null;
+  /** All project sequences for nested composition lookup. */
+  sequences?: Map<
+    string,
+    {
+      id?: string;
+      width: number;
+      height: number;
+      tracks: Array<{
+        order: number;
+        visible: boolean;
+        kind: string;
+        items: TimelineItem[];
+      }>;
+    }
+  >;
+  sequenceBackgrounds?: Map<string, string>;
   assets: Map<string, CompositorAsset>;
   background: string;
   resolution: number;
@@ -79,10 +96,14 @@ export class SequenceCompositor {
   private readonly presenter = new Presenter();
   private config: SequenceCompositorConfig = {
     sequence: null,
+    sequences: new Map(),
+    sequenceBackgrounds: new Map(),
     assets: new Map(),
     background: "#000000",
     resolution: 1,
   };
+  private compositionTargets: FramebufferTarget[] = [];
+  private compositionDepth = 0;
   private playhead = 0;
   private mode: PlayheadMode = "scrub";
   private disposed = false;
@@ -176,6 +197,9 @@ export class SequenceCompositor {
     if (gl) {
       this.effects?.dispose();
       destroyFramebuffer(gl, this.presentation);
+      for (const target of this.compositionTargets) {
+        destroyFramebuffer(gl, target);
+      }
       if (this.sourceTexture) gl.deleteTexture(this.sourceTexture);
       if (this.layer) {
         gl.deleteProgram(this.layer.program);
@@ -190,6 +214,8 @@ export class SequenceCompositor {
     }
     this.effects = null;
     this.presentation = null;
+    this.compositionTargets = [];
+    this.compositionDepth = 0;
     this.sourceTexture = null;
     this.layer = null;
     this.blit = null;
@@ -197,14 +223,36 @@ export class SequenceCompositor {
     this.glCanvas = null;
   }
 
-  private idleUnusedVideoPreviews(scene: SceneFrame) {
-    const used = new Set<string>();
-    for (const command of scene.commands) {
+  private collectMediaAssetIds(
+    commands: DrawCommand[],
+    used: Set<string>,
+  ) {
+    for (const command of commands) {
       if (command.kind === "media") used.add(command.assetId);
+      if (command.kind === "composition") {
+        this.collectMediaAssetIds(command.nested.commands, used);
+      }
     }
+  }
+
+  private idleUnusedVideoPreviews(scene: SceneFrame) {
+    // Incomplete scrub frames omit media commands that are still decoding. Idling
+    // those previews clears held frames and causes nested layers to flicker in.
+    if (!scene.mediaComplete) return;
+    const used = new Set<string>();
+    this.collectMediaAssetIds(scene.commands, used);
     for (const [id, asset] of this.config.assets) {
       if (asset.videoPreview && !used.has(id)) asset.videoPreview.idle();
     }
+  }
+
+  private hasIncompleteComposition(scene: SceneFrame): boolean {
+    for (const command of scene.commands) {
+      if (command.kind !== "composition") continue;
+      if (!command.nested.mediaComplete) return true;
+      if (this.hasIncompleteComposition(command.nested)) return true;
+    }
+    return false;
   }
 
   private ensureStills(assets: Map<string, CompositorAsset>) {
@@ -228,12 +276,31 @@ export class SequenceCompositor {
     const sequence = this.config.sequence;
     if (!sequence) return shared;
     const counts = new Map<string, number>();
-    for (const track of sequence.tracks) {
-      for (const item of track.items) {
-        if (!item.assetId || !item.enabled || !activeAt(item, time)) continue;
-        counts.set(item.assetId, (counts.get(item.assetId) ?? 0) + 1);
+    const visit = (
+      seq: NonNullable<SequenceCompositorConfig["sequence"]>,
+      at: number,
+      depth: number,
+    ) => {
+      for (const track of seq.tracks) {
+        for (const item of track.items) {
+          if (!item.enabled || !activeAt(item, at)) continue;
+          if (
+            item.kind === "composition" &&
+            item.sequenceId &&
+            depth > 0
+          ) {
+            const nested = this.config.sequences?.get(item.sequenceId);
+            if (nested) {
+              visit(nested, sourceTimeFor(item, at), depth - 1);
+            }
+            continue;
+          }
+          if (!item.assetId) continue;
+          counts.set(item.assetId, (counts.get(item.assetId) ?? 0) + 1);
+        }
       }
-    }
+    };
+    visit(sequence, time, 32);
     for (const [id, count] of counts) if (count > 1) shared.add(id);
     return shared;
   }
@@ -242,15 +309,31 @@ export class SequenceCompositor {
     const sequence = this.config.sequence;
     if (!sequence) return;
     const requests: Array<Promise<ImageBitmap | null>> = [];
-    for (const track of sequence.tracks) {
-      for (const item of track.items) {
-        if (!item.enabled || !activeAt(item, time) || !item.assetId) continue;
-        const asset = this.config.assets.get(item.assetId);
-        if (!asset?.frameSource) continue;
-        const sourceTime = sourceTimeFor(item, time);
-        requests.push(asset.frameSource.requestFrame(sourceTime, 1));
+    const visit = (
+      host: NonNullable<SequenceCompositorConfig["sequence"]>,
+      hostTime: number,
+      depth: number,
+    ) => {
+      if (depth <= 0) return;
+      for (const track of host.tracks) {
+        for (const item of track.items) {
+          if (!item.enabled || !activeAt(item, hostTime)) continue;
+          if (item.kind === "composition" && item.sequenceId) {
+            const nested = this.config.sequences?.get(item.sequenceId);
+            if (!nested) continue;
+            visit(nested, sourceTimeFor(item, hostTime), depth - 1);
+            continue;
+          }
+          if (!item.assetId) continue;
+          const asset = this.config.assets.get(item.assetId);
+          if (!asset?.frameSource) continue;
+          requests.push(
+            asset.frameSource.requestFrame(sourceTimeFor(item, hostTime), 1),
+          );
+        }
       }
-    }
+    };
+    visit(sequence, time, 32);
     await Promise.all(requests);
   }
 
@@ -303,6 +386,8 @@ export class SequenceCompositor {
         resolution,
         background: this.config.background,
         assets: this.config.assets,
+        sequences: this.config.sequences,
+        sequenceBackgrounds: this.config.sequenceBackgrounds,
         hideDrawingAssetId: this.config.hideDrawingAssetId,
         sharingAssetIds: this.sharingAssetIds(this.playhead),
         onFrameDecoded: () => {
@@ -319,15 +404,17 @@ export class SequenceCompositor {
         return;
       }
 
-      // Prefer any freshly painted media (including drifted video-element frames)
-      // over last-good. last-good only covers truly empty paints (cold start).
+      // Prefer freshly painted media (including drifted video-element frames)
+      // over last-good. Incomplete nested compositions must not adopt — partial
+      // nested layers popping in as each decode finishes is what flickers scrub.
       const paintedMedia = scene.commands.some(
         (command) => command.kind === "media",
       );
+      const incompleteComposition = this.hasIncompleteComposition(scene);
       const shouldAdopt =
         options?.adoptAlways ||
         scene.mediaComplete ||
-        paintedMedia ||
+        (paintedMedia && !incompleteComposition) ||
         !this.presenter.hasFrame();
       if (shouldAdopt || options?.forcePresent) {
         this.blitGlToDisplay(display, pixelWidth, pixelHeight);
@@ -360,6 +447,7 @@ export class SequenceCompositor {
     const gl = glContext.gl;
     const seqW = this.config.sequence!.width;
     const seqH = this.config.sequence!.height;
+    this.compositionDepth = 0;
     resizeFramebuffer(gl, presentation, scene.width, scene.height);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, presentation.framebuffer);
@@ -377,7 +465,16 @@ export class SequenceCompositor {
     gl.disable(gl.DEPTH_TEST);
 
     for (const command of scene.commands) {
-      this.drawCommand(gl, effects, layer, sourceTexture, command, seqW, seqH);
+      this.drawCommand(
+        gl,
+        effects,
+        layer,
+        sourceTexture,
+        command,
+        seqW,
+        seqH,
+        presentation,
+      );
     }
 
     // Blit presentation FBO → glCanvas default framebuffer
@@ -418,7 +515,22 @@ export class SequenceCompositor {
     command: DrawCommand,
     seqW: number,
     seqH: number,
+    target: FramebufferTarget,
   ) {
+    if (command.kind === "composition") {
+      this.drawCompositionCommand(
+        gl,
+        effects,
+        layer,
+        sourceTexture,
+        command,
+        seqW,
+        seqH,
+        target,
+      );
+      return;
+    }
+
     let sx = 0;
     let sy = 0;
     let sw = 1;
@@ -449,11 +561,8 @@ export class SequenceCompositor {
       command.effects,
     );
 
-    gl.bindFramebuffer(
-      gl.FRAMEBUFFER,
-      this.presentation!.framebuffer,
-    );
-    gl.viewport(0, 0, this.presentation!.width, this.presentation!.height);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.viewport(0, 0, target.width, target.height);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(
       gl.SRC_ALPHA,
@@ -473,6 +582,153 @@ export class SequenceCompositor {
     gl.uniform2f(layer.locations.scale, command.scaleX, command.scaleY);
     gl.uniform1f(layer.locations.opacity, command.opacity);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  private acquireCompositionTarget(
+    gl: WebGL2RenderingContext,
+    width: number,
+    height: number,
+  ): FramebufferTarget | null {
+    const index = this.compositionDepth;
+    this.compositionDepth += 1;
+    let target = this.compositionTargets[index];
+    if (!target) {
+      const created = createFramebuffer(gl, width, height);
+      if (!created) {
+        this.compositionDepth -= 1;
+        return null;
+      }
+      this.compositionTargets[index] = created;
+      target = created;
+    } else {
+      resizeFramebuffer(gl, target, width, height);
+    }
+    return target;
+  }
+
+  private releaseCompositionTarget() {
+    this.compositionDepth = Math.max(0, this.compositionDepth - 1);
+  }
+
+  private drawCompositionCommand(
+    gl: WebGL2RenderingContext,
+    effects: EffectPipeline,
+    layer: LayerProgram,
+    sourceTexture: WebGLTexture,
+    command: Extract<DrawCommand, { kind: "composition" }>,
+    seqW: number,
+    seqH: number,
+    target: FramebufferTarget,
+  ) {
+    const nested = command.nested;
+    const nestTarget = this.acquireCompositionTarget(
+      gl,
+      nested.width,
+      nested.height,
+    );
+    if (!nestTarget) return;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, nestTarget.framebuffer);
+    gl.viewport(0, 0, nestTarget.width, nestTarget.height);
+    const bg = parseCssColor(nested.background);
+    gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(
+      gl.SRC_ALPHA,
+      gl.ONE_MINUS_SRC_ALPHA,
+      gl.ONE,
+      gl.ONE_MINUS_SRC_ALPHA,
+    );
+
+    for (const nestedCommand of nested.commands) {
+      this.drawCommand(
+        gl,
+        effects,
+        layer,
+        sourceTexture,
+        nestedCommand,
+        command.nestedWidth,
+        command.nestedHeight,
+        nestTarget,
+      );
+    }
+
+    // Read nested FBO back through a 2d canvas so effects/staging stay shared.
+    const staged = this.stageNestedTexture(
+      gl,
+      nestTarget,
+      command.nestedWidth,
+      command.nestedHeight,
+    );
+    this.releaseCompositionTarget();
+    if (!staged) return;
+    uploadTexture(gl, sourceTexture, staged, false);
+    const effected = effects.apply(
+      sourceTexture,
+      staged.width,
+      staged.height,
+      command.effects,
+    );
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.viewport(0, 0, target.width, target.height);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(
+      gl.SRC_ALPHA,
+      gl.ONE_MINUS_SRC_ALPHA,
+      gl.ONE,
+      gl.ONE_MINUS_SRC_ALPHA,
+    );
+    gl.useProgram(layer.program);
+    gl.bindVertexArray(layer.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, effected);
+    gl.uniform1i(layer.locations.image, 0);
+    gl.uniform2f(layer.locations.resolution, seqW, seqH);
+    gl.uniform2f(layer.locations.center, command.centerX, command.centerY);
+    gl.uniform2f(
+      layer.locations.size,
+      command.nestedWidth,
+      command.nestedHeight,
+    );
+    gl.uniform1f(layer.locations.rotation, command.rotation);
+    gl.uniform2f(layer.locations.scale, command.scaleX, command.scaleY);
+    gl.uniform1f(layer.locations.opacity, command.opacity);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  private nestedReadCanvas: HTMLCanvasElement | null = null;
+
+  private stageNestedTexture(
+    gl: WebGL2RenderingContext,
+    target: FramebufferTarget,
+    destW: number,
+    destH: number,
+  ): HTMLCanvasElement | null {
+    if (typeof document === "undefined") return null;
+    const w = Math.max(1, Math.round(destW * this.config.resolution));
+    const h = Math.max(1, Math.round(destH * this.config.resolution));
+    if (!this.nestedReadCanvas) this.nestedReadCanvas = document.createElement("canvas");
+    const canvas = this.nestedReadCanvas;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const pixels = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    // WebGL is bottom-up; flip into ImageData.
+    const image = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y += 1) {
+      const src = (h - 1 - y) * w * 4;
+      const dst = y * w * 4;
+      image.data.set(pixels.subarray(src, src + w * 4), dst);
+    }
+    ctx.putImageData(image, 0, 0);
+    return canvas;
   }
 
   private stageCanvas: HTMLCanvasElement | null = null;

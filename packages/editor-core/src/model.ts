@@ -72,7 +72,19 @@ export interface GraphicAsset {
   shape?: ShapeGeometry;
   drawing?: PenPath;
 }
-export type AssetNode = AssetFolder | MediaAsset | GraphicAsset;
+/**
+ * Browser entry for a project sequence. Timeline composition items reference the
+ * sequence via `TimelineItem.sequenceId` (and optionally this asset via `assetId`).
+ */
+export interface SequenceAsset {
+  id: AssetId;
+  kind: "sequence";
+  parentId: AssetId | null;
+  name: string;
+  order: number;
+  sequenceId: SequenceId;
+}
+export type AssetNode = AssetFolder | MediaAsset | GraphicAsset | SequenceAsset;
 export interface Transform2D {
   position: { x: number; y: number };
   scale: { x: number; y: number };
@@ -216,6 +228,13 @@ export interface Sequence {
   width: number;
   height: number;
   sampleRate: number;
+  /** Fill color when `transparentBackground` is false. */
+  background: string;
+  /**
+   * When true, the sequence clears to transparent so nested compositions do not
+   * cover the parent with an opaque plate. Missing on older docs → false.
+   */
+  transparentBackground: boolean;
   tracks: Track[];
   markers: Marker[];
 }

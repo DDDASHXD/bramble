@@ -15,6 +15,7 @@ import {
   MenubarContent,
   MenubarGroup,
   MenubarItem,
+  MenubarLabel,
   MenubarMenu,
   MenubarRadioGroup,
   MenubarRadioItem,
@@ -41,19 +42,28 @@ import {
   isEditableEventTarget,
   mediaPasteFocusForAction,
 } from "@/lib/clipboard-media";
+import { TRANSITIONS_ENABLED } from "@/lib/transitions";
 import { useTheme } from "next-themes";
-import { APP_THEMES } from "./theme-provider";
+import { APP_THEMES, type AppThemeOption } from "./theme-provider";
+
+const themeMatchesQuery = (option: AppThemeOption, normalized: string) => {
+  if (!normalized) return true;
+  const haystack =
+    `${option.label} ${option.value.replaceAll("-", " ")} ${option.scheme}`.toLowerCase();
+  return haystack.includes(normalized);
+};
 
 const ThemeSubmenu = () => {
   const { theme = "classic", setTheme } = useTheme();
   const [query, setQuery] = React.useState("");
   const normalized = query.trim().toLowerCase();
-  const matches = APP_THEMES.filter((option) => {
-    if (!normalized) return true;
-    const haystack =
-      `${option.label} ${option.value.replaceAll("-", " ")}`.toLowerCase();
-    return haystack.includes(normalized);
-  });
+  const darkThemes = APP_THEMES.filter(
+    (option) => option.scheme === "dark" && themeMatchesQuery(option, normalized),
+  );
+  const lightThemes = APP_THEMES.filter(
+    (option) => option.scheme === "light" && themeMatchesQuery(option, normalized),
+  );
+  const hasMatches = darkThemes.length > 0 || lightThemes.length > 0;
   return (
     <MenubarSub onOpenChange={(open) => { if (!open) setQuery(""); }}>
       <MenubarSubTrigger>Themes</MenubarSubTrigger>
@@ -85,12 +95,36 @@ const ThemeSubmenu = () => {
         <MenubarSeparator />
         <MenubarRadioGroup value={theme} onValueChange={setTheme}>
           <div className="max-h-64 overflow-y-auto">
-            {matches.length ? (
-              matches.map((option) => (
-                <MenubarRadioItem key={option.value} value={option.value}>
-                  {option.label}
-                </MenubarRadioItem>
-              ))
+            {hasMatches ? (
+              <>
+                {darkThemes.length > 0 ? (
+                  <>
+                    <MenubarLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Dark
+                    </MenubarLabel>
+                    {darkThemes.map((option) => (
+                      <MenubarRadioItem key={option.value} value={option.value}>
+                        {option.label}
+                      </MenubarRadioItem>
+                    ))}
+                  </>
+                ) : null}
+                {darkThemes.length > 0 && lightThemes.length > 0 ? (
+                  <MenubarSeparator />
+                ) : null}
+                {lightThemes.length > 0 ? (
+                  <>
+                    <MenubarLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Light
+                    </MenubarLabel>
+                    {lightThemes.map((option) => (
+                      <MenubarRadioItem key={option.value} value={option.value}>
+                        {option.label}
+                      </MenubarRadioItem>
+                    ))}
+                  </>
+                ) : null}
+              </>
             ) : (
               <p className="px-2 py-1.5 text-xs text-muted-foreground">
                 No themes match
@@ -139,6 +173,8 @@ export default function AppMenu({
     addTrack,
     removeSelected,
     splitSelected,
+    openStaggerClips,
+    packSelectedToTrackStart,
     duplicateSelected,
     pasteClipboardMedia,
     readClipboardMedia,
@@ -313,10 +349,19 @@ export default function AppMenu({
     duplicateSelected();
   }, [duplicateSelected, handleBrowserEditShortcut]);
   const selectAll = React.useCallback(() => {
+    if (handleBrowserEditShortcut("selectAll")) return;
     if (!sequence) return;
-    const ids = sequence.tracks.flatMap((track) => track.items.map((item) => item.id));
-    store.updateSession({ selectedItemIds: ids, focusedItemId: ids[0] ?? null });
-  }, [sequence, store]);
+    const ids = sequence.tracks.flatMap((track) =>
+      track.items
+        .filter((item) => TRANSITIONS_ENABLED || item.kind !== "transition")
+        .map((item) => item.id),
+    );
+    store.updateSession({
+      selectedItemIds: ids,
+      focusedItemId: ids[0] ?? null,
+      selectedKeyframeIds: [],
+    });
+  }, [handleBrowserEditShortcut, sequence, store]);
   const trim = (side: "start" | "end") => {
     if (!sequence) return;
     const at = timeToSeconds(store.getState().session.playhead);
@@ -465,6 +510,10 @@ export default function AppMenu({
         run(selectAll);
       } else if (matchesShortcut(event, "clip.split")) {
         run(splitSelected);
+      } else if (matchesShortcut(event, "clip.stagger")) {
+        run(openStaggerClips);
+      } else if (matchesShortcut(event, "clip.moveToTrackStart")) {
+        run(packSelectedToTrackStart);
       } else if (matchesShortcut(event, "clip.flipHorizontal")) {
         run(() => flipSelected("x"));
       } else if (matchesShortcut(event, "clip.flipVertical")) {
@@ -576,6 +625,8 @@ export default function AppMenu({
     saveProject,
     selectAll,
     splitSelected,
+    openStaggerClips,
+    packSelectedToTrackStart,
     store,
   ]);
 
@@ -728,8 +779,26 @@ export default function AppMenu({
           <MenubarTrigger>Clip</MenubarTrigger>
           <MenubarContent className="w-60">
             <MenubarItem disabled={!selected.length} onClick={splitSelected}>
-              Split at Playhead
+              {selected.length > 1
+                ? "Split All Clips at Playhead"
+                : "Split at Playhead"}
               <MenubarShortcut><ShortcutLabel id="clip.split" /></MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem
+              disabled={selected.length < 2}
+              onClick={openStaggerClips}
+            >
+              Stagger Clips…
+              <MenubarShortcut><ShortcutLabel id="clip.stagger" /></MenubarShortcut>
+            </MenubarItem>
+            <MenubarItem
+              disabled={!selected.length}
+              onClick={packSelectedToTrackStart}
+            >
+              Move to Start of Track
+              <MenubarShortcut>
+                <ShortcutLabel id="clip.moveToTrackStart" />
+              </MenubarShortcut>
             </MenubarItem>
             <MenubarItem disabled={!selected.length} onClick={() => trim("start")}>
               Trim Start to Playhead

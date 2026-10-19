@@ -19,3 +19,4 @@ Please make colorpickers use a shadcn popover.
 More themes to add:
 
 - catppuccin (added with light and dark community palettes)
+- monkeytype-inspired set (84 palettes; Nord / One already existed and were left alone)

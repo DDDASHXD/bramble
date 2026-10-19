@@ -47,8 +47,10 @@ apps/web/components/
   panels/audio-meter.tsx       Stereo peak meter to the right of the timeline
   panels/transition-lines.tsx  Shared SVG line art for transition overlaps
   panels/transition-grid.tsx   Transition library cards for the properties pane
-  panels/properties.tsx        Focused-item editing (Properties / Controls tabs)
-  panels/effects.tsx           Premiere-style Controls panel and clip keyframe timeline
+  panels/properties.tsx        Properties / Controls tab shell over the shared property tree
+  panels/effects.tsx           Shared Premiere-style property tree (static Properties / animated Controls)
+  panels/sequence-properties.tsx  Sequence settings patch helper (+ legacy form)
+  zoom-scrollbar.tsx           Premiere-style horizontal zoom/scroll navigator (thumb + end handles)
   font-picker.tsx              Searchable font popover with live typeface previews
   pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
 apps/web/hooks/
@@ -66,6 +68,8 @@ apps/web/lib/
   text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
   google-fonts.ts              Google Fonts catalog helpers and on-demand loading
   keyboard-shortcuts.ts        Shortcut registry and matching
+  pack-clips.ts                Leftmost-fit placement for packing clips to track start
+  wheel.ts                     Shared wheel/pinch delta normalization and zoom factor
   app-commands.ts              Command palette types and fuzzy filter
   transitions.ts               Transition library (disabled via TRANSITIONS_ENABLED)
 apps/web/data/
@@ -108,15 +112,22 @@ pointer or exiting lock restores the cursor at the handle. Touch and non-lock fa
 keep absolute client-X deltas. Shared `PcColor` popovers include a Sample pipette that
 uses the EyeDropper API when available, otherwise a crosshair page/canvas sampler.
 `ThemeProvider` persists the selected
-class theme under `bramble:theme:v1`. View > Themes lists 27 class themes behind a
-search field at the top of the submenu: Classic and Classic Light, Blue Dark and Blue
-Light, High Contrast and High Contrast Light, then paired community palettes Catppuccin
-/ Catppuccin Latte, Nord / Nord Light, Dracula (dark only), Tokyo Night / Tokyo Night
-Light, Rosé Pine / Rosé Pine Dawn, Gruvbox / Gruvbox Light, Solarized Dark / Solarized
-Light, Everforest / Everforest Light, One Dark / One Light, Kanagawa / Kanagawa Light,
-and VS Code Dark / VS Code Light. The search matches theme labels and hyphenless ids;
-the query clears when the submenu closes. Classic is the default and preserves the
-original palette. Dark themes are included in the Tailwind `dark` variant.
+class theme under `bramble:theme:v1`. View > Themes lists 111 class themes behind a
+search field, then grouped under labeled `Dark` and `Light` sections (separator between
+groups). Each `APP_THEMES` entry has a `scheme` of `"dark"` or `"light"`. Built-ins
+include Classic / Classic Light, Blue Dark / Blue Light, High Contrast pairs, Catppuccin,
+Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Solarized, Everforest, One Dark / One
+Light, Kanagawa, and VS Code, plus 84 Monkeytype-inspired palettes. Numeric ids use
+`theme-8008` / `theme-9009`; `80s After Dark` is `eighties-after-dark`; `simple-dark`
+avoids colliding with Tailwind’s `.dark` class. `--background` is the page canvas and
+shows through as the gap between `bg-card` panels. Scrollbars use theme tokens globally
+(`scrollbar-color` plus `::-webkit-scrollbar-*`): thumb from `--muted-foreground`, track
+from `--muted`, so light themes no longer keep OS-dark scrollbars. Monkeytype-derived
+tokens enforce readable contrast: foreground and muted-foreground at least 4.5:1 on
+cards (muted also ≥3.5:1 on the page background), and primary at least 3:1. Midtone
+colorful palettes are deepened so light text stays legible. Search matches labels,
+hyphenless ids, and `dark`/`light`; the query clears when the submenu closes. Classic is
+the default. Dark schemes are included in the Tailwind `dark` variant.
 
 ## Runtime composition
 
@@ -172,16 +183,58 @@ The app applies those via the GPU `SequenceCompositor` effect pipeline
 curves.
 
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
-sequence with two mixed-media tracks. The UI creates media assets, folders, and graphic components (`AssetFolder` /
-`MediaAsset` / `GraphicAsset` via `AssetNode`) with optional `parentId` nesting, plus
-clip, text, shape, and drawing items. Adding text, a shape, or a drawing also creates a
-`GraphicAsset` in the media browser; the timeline item stores `assetId` so later browser
-drops place linked instances. Content lives on both the graphic and each instance;
+"Main sequence" with two mixed-media tracks and a matching `SequenceAsset` in the media
+browser. The UI creates media assets, folders, graphic components, and sequence assets
+(`AssetFolder` / `MediaAsset` / `GraphicAsset` / `SequenceAsset` via `AssetNode`) with
+optional `parentId` nesting, plus clip, text, shape, drawing, and composition items.
+Adding text, a shape, or a drawing also creates a `GraphicAsset` in the media browser;
+the timeline item stores `assetId` so later browser drops place linked instances.
+Content lives on both the graphic and each instance;
 `MediaWorkflowProvider.patchItem` / `asset/update-graphic` keep them in sync so editing
 one instance updates every instance of that component. Text content is `TextContent`:
 `content`, `style` (`fontFamily`, `fontSize`, `fontWeight`, `color`, `align`, optional
 `verticalAlign`), `sizing` (`auto` | `fixed`), and optional `boxWidth`/`boxHeight` for
 fixed boxes. Missing `sizing` on older documents is treated as `auto`.
+
+### Sub-sequences
+
+`project.sequences` stays a flat list. Nesting is by reference: a parent timeline places a
+`TimelineItem` with `kind: "composition"` and `sequenceId` pointing at another sequence.
+Each `Sequence` stores independent output settings: `width`, `height`, `frameRate`,
+`sampleRate`, `background`, and `transparentBackground`. When transparent, nested
+compositions clear to alpha so only their layers cover the parent. While that sequence
+is the active edit target (Timeline player and Vector stage), a CSS
+`transparency-checkers` grid paints behind the display canvas so the frame is visible;
+it is not drawn into compositor pixels, nested composition layers, or export. The Properties tree
+shows these fields for the active sequence (nothing selected) and as a Nested sequence
+group when a composition clip is focused.
+Composition items keep the same transform, opacity, effects, keyframes, and audio fields
+as ordinary clips, so nested sequences can be animated and filtered like media. Player
+selection handles size composition items from the nested sequence’s `width` × `height`
+(not a media runtime asset).
+
+`SequenceAsset` (`kind: "sequence"`, `sequenceId`) appears in the media browser. Creating
+**New Sequence** (browser context menu) adds both a sequence and a `SequenceAsset` in the
+current folder, then opens the rename dialog with the default name selected.
+**Add to new sequence** on a timeline selection nests the selected clips
+into a new empty sequence (relative timing preserved), removes them from the host,
+replaces them with one composition clip, and likewise opens the rename dialog. Dragging a sequence asset onto the timeline
+places a composition item; placing a sequence inside itself (directly or via nesting) is
+rejected by `wouldCreateSequenceCycle`. Deleting a `SequenceAsset` removes the linked
+sequence and every composition item that referenced it.
+
+Session navigation uses `sequenceNavStack` (Main → current) plus `playheadBySequenceId`.
+`selectRootSequence` is always `project.sequences[0]` (Main), independent of the stack.
+`openSequence` / `popSequence` / `navigateSequenceStack` switch the editable sequence;
+opening a nest with an empty stack seeds Main as the breadcrumb root.
+Double-clicking a sequence in the browser or a composition clip on the timeline opens it.
+A breadcrumb in the timeline header jumps to ancestors; Escape (while the timeline pane
+is focused) pops one level. The compositor recursively paints nested sequences into
+offscreen layers (depth-capped, cycle-guarded) so parent effects apply to the nested
+result. While scrubbing, incomplete nested frames (layers still decoding) keep the
+last-good composite instead of adopting partial nests, which avoids layer flicker;
+playback is unaffected. Playback audio flattens active composition trees and mixes
+nested audible clips with parent gain/mute/pan.
 
 Persisted times are integer `MediaTime { ticks, timebase }`; UI/decoder boundaries use
 `secondsToTime` and `timeToSeconds`. Frame rates are rational values.
@@ -194,7 +247,8 @@ numeric invariants. Archive input is therefore only partially validated.
 
 `EditorState` contains the project plus:
 
-- `session`: active sequence, selection/focus (including `focusedTrackId`), tool, playhead, timeline zoom/scroll,
+- `session`: active sequence, `sequenceNavStack` / `playheadBySequenceId` for nested-sequence
+  navigation, selection/focus (including `focusedTrackId`), tool, playhead, timeline zoom/scroll,
   snapping, optional canvas rulers (`showRulers`, mirrored from `project.settings.showRulers`), canvas
   guide lines (`canvasGuides`), canvas view (`canvasZoom` / `canvasFit` / `canvasPan`), gesture preview,
   selected keyframe IDs, playback state and resolution;
@@ -206,11 +260,13 @@ Only project commands are undoable. `updateSession`, `updateRuntime`, and
 `updatePreferences` are immediate shallow patches. The app does not persist the store's
 runtime/preferences objects; panel layout has its own storage path.
 
-Applying Project Settings writes width, height, frame rate, and sample rate to both the
-project defaults and every sequence. A frame-rate change stops playback and quantizes
-the current playhead to the nearest frame at the new rational rate. Player timecodes and
-the visible transport FPS label read the active sequence rate rather than assuming 25
-FPS; frame stepping, playback quantization, and export use that same value.
+Applying Project Settings updates project defaults only. Each sequence keeps its own
+width, height, frame rate, sample rate, background color, and `transparentBackground`
+flag (edited in the Properties panel). New sequences copy those fields from the active
+sequence (and default to a transparent background so nested use does not plate over the
+parent). A project frame-rate change still stops playback and quantizes the playhead;
+player timecodes and the transport FPS label read the active sequence rate rather than
+assuming 25 FPS; frame stepping, playback quantization, and export use that same value.
 
 ### Runtime media
 
@@ -236,10 +292,11 @@ place.
 | Markers   | `marker/add`, `marker/update`, `marker/remove`            |
 
 `dispatch` applies one command. `transaction` validates against a working copy and
-commits all or none as one history entry. Adjacent entries sharing `mergeKey` preserve
-the first before-snapshot and newest after-snapshot. Pointer gestures use a unique merge
-key per gesture, so continuous updates form one undo step without merging later moves or
-resizes into it. A durable command increments revision, updates `updatedAt`, marks
+commits all or none as one history entry. Adjacent `dispatch` and `transaction` entries
+sharing `mergeKey` preserve the first before-snapshot and newest after-snapshot.
+`transaction` also consumes an open `preview` as its before-snapshot, matching `dispatch`.
+Pointer gestures use a unique merge key per gesture, so continuous updates form one undo
+step without merging later moves or resizes into it. A durable command increments revision, updates `updatedAt`, marks
 dirty, clears redo, and optionally emits `project-changed`.
 
 `preview`/`cancelPreview` can temporarily replace/restore the project, but current
@@ -379,21 +436,24 @@ space clears the selection. The subtitle shows how many items are selected.
 
 Pasting an image (or other importable media) from the system clipboard while the
 browser pane is focused imports it into the bin root only. Double-clicking a media card
-selects that source in the player’s Preview tab; timeline placement remains available by
+selects that source in the player’s Preview tab; double-clicking a sequence card opens
+that sequence in the timeline; timeline placement remains available by
 dragging the card onto a track or onto the empty area below the last track, which
-creates a new bottom track. Right-click on empty space, a media/graphic card, or a folder opens a context menu for
-new folder, import, open, rename, move to Media, preview (media), add to timeline
-(graphics), cut/copy/paste/duplicate, or delete (including bulk delete of the current
+creates a new bottom track. Right-click on empty space, a media/graphic/sequence card, or a folder opens a context menu for
+new folder, **New Sequence**, import, open, rename, move to Media, preview (media), add to timeline
+(graphics/sequences), cut/copy/paste/duplicate, or delete (including bulk delete of the current
 selection). Cut/copy/paste/duplicate also use the shared Edit shortcuts (`⌘X` / `⌘C` /
 `⌘V` / `⌘D`) when the browser pane is focused: copy stores the selection, cut stores it
 for a move on paste, paste duplicates into the current folder (or moves on cut), and
 duplicate immediately clones selected roots (folders include their contents; media files
 are re-stored under new IDs; graphics become independent components). New folder opens an
 editable dialog with “Untitled Folder” focused and fully selected so typing replaces it.
-Renaming uses an editable application dialog. Deletion uses an application alert dialog;
+Renaming uses an editable application dialog (sequence rename also updates the linked
+`Sequence` and composition clip names). Deletion uses an application alert dialog;
 `removeAssets`
 deletes roots in one transaction (folder delete is recursive) and removes every timeline
-item that references any removed asset id. Graphic assets need no packaged binary files.
+item that references any removed asset id, plus linked sequences / composition clips for
+`SequenceAsset`s. Graphic assets need no packaged binary files.
 Model media without recovered runtime files are absent.
 
 The player pane still uses tab chrome:
@@ -410,7 +470,12 @@ Transitions grid is hidden. Existing transition items and legacy `transitionIn` 
 Renders ordered mixed-media tracks/items and sequence markers on a seconds ruler and
 handles playhead scrubbing, selection, multi-move, source-bounded trimming,
 Shift-stretching, snapping, track drops, zoom, track creation, split/delete, text/shape
-insertion, and pointer/pen tool activation. Layout is a left tool rail, the scrollable
+insertion, and pointer/pen tool activation. The sticky ruler header shows the active
+sequence name, or a clickable breadcrumb when nested sequences are open. Composition
+clips use a dashed border; double-click opens the nested sequence. Clip context menus
+include **Add to new sequence** (nests the selection) and **Open sequence** for
+composition clips. Escape while the timeline pane is focused pops one sequence level
+after clearing any selection. Layout is a left tool rail, the scrollable
 track pane, and a full-height stereo audio meter on the right. The current-time
 indicator is a blue downward triangle on the sticky ruler with a 1px vertical line
 through the tracks. It stays above clips and ignores pointer hits so ruler and clip
@@ -424,9 +489,13 @@ capture-phase event when the pointer is within 12 pixels of a marker. Clip moves
 trims snap to markers. While a clip move, trim, or media/transition drop preview is
 actively snapped, a magenta vertical guide line draws through the timeline at the snap
 target (clip edge, marker, playhead, or sequence start), matching the player canvas snap
-style. Hold Alt/Option during those gestures to temporarily ignore snapping (and hide the
-guide) without turning View > Snapping off. The pointer returns the editor to selection mode and is bound to
-`V`. The text tool uses `T`, square creation uses `R`, circle creation uses `O`, and
+style. Hold Alt/Option during trim and media/transition drop previews to temporarily
+ignore snapping (and hide the guide) without turning View > Snapping off. Holding
+Alt/Option while dragging a clip (or a multi-selection) duplicates instead of moving:
+originals stay put, a copy ghost follows the pointer (copy cursor), and drop commits
+`item/add` clones at the preview time and track — including onto a held `New track`
+gap. Snapping still applies to that duplicate drag. The pointer returns the editor to
+selection mode and is bound to `V`. The text tool uses `T`, square creation uses `R`, circle creation uses `O`, and
 the drawing tool uses `D`. The text tool button/`T` and the shape menu (and `O`/`R` for
 circle/square) arm placement tools; click or drag on the player canvas to place them
 (see Player). Snapping considers
@@ -435,40 +504,60 @@ commands/merge keys; selection/playhead use session state. Each track row is key
 focusable (`tabIndex={0}`) and stores `session.focusedTrackId` on pointer-down or focus.
 The focused track keeps an inset primary ring after DOM focus moves away (for example
 into the menubar) so paste still has a destination. The full track header is the
-drag target for ordering and does not display a separate drag-handle icon. Headers also
-expose deletion; the last track cannot be deleted. Right-clicking a track header opens
-a context menu for renaming in an editable application dialog, choosing a persisted
-track color, moving it up or down, or deleting it with an application alert-dialog
-confirmation. The optional `Track.color` value tints the track's clips. Track rows keep
+drag target for ordering and does not display a separate drag-handle icon. Headers expose
+hide / mute / lock toggles (persisted `Track.visible`, `Track.muted`, `Track.locked`) and
+deletion; the last track cannot be deleted. Hide removes the track from the player
+composite (lanes dim in the timeline). Mute silences the track in playback and export
+audio. Lock blocks dragging clips onto or off the track (and trims / media drops on it);
+`item/add`, `item/remove`, and `item/move` already reject locked tracks in the core.
+Deleting a track that still has clips opens an application alert-dialog confirmation
+(“Are you sure…?”); empty tracks delete immediately, and holding Shift skips the dialog
+from either the header trash button or the context-menu item. Right-clicking a track
+header opens a context menu for renaming in an editable application dialog, choosing a
+persisted track color, moving it up or down, or deleting it (same confirmation rules).
+The optional `Track.color` value tints the track's clips. Track rows keep
 their persisted `Track.height` (default 72px, clamped between 40px and 160px)
-instead of shrinking to fill the pane. When the
-rows exceed the timeline viewport, the pane scrolls vertically; the time ruler stays
-sticky at the top. The playhead line is positioned against that full-height track stack
-so it continues through every track while scrolled, with the triangle sticky on the
-ruler. Both use the theme `primary` color (same token as the Controls playhead). Dragging the top or bottom edge of a track header (the left controls
-column only, not the clip lane) updates that track's height through merged `track/update`
-commands. Double-clicking either handle restores the default 72px height. Resizing from
-the top also shifts vertical scroll so the track's bottom edge
-stays put. The scrollable timeline pane uses a focus border at its viewport boundary so sticky and positioned
-timeline content cannot obscure its focused state. Dropping at the top creates a new
-first track. Dropping a browser media card or OS files onto the empty area below the
-last track immediately creates a new bottom track (highest `order`, composited behind
+instead of shrinking to fill the pane. When the rows exceed the timeline viewport, the
+pane scrolls vertically; the time ruler stays sticky at the top. Track headers use a
+sticky left `w-36` column. The playhead line is positioned against the full-height track
+stack (`HEADER` + time × pps) so it continues through every track while scrolled, with
+the triangle sticky on the ruler. Both use the theme `primary` color (same token as the
+Controls playhead). A Premiere-style zoom scrollbar (`zoom-scrollbar.tsx`) sits under the
+track pane (not under the audio meter): drag the thumb to scroll horizontally; drag
+either end circle to resize the visible time window (updates `session.timelineZoom` and
+scroll, clamped 0.5–4×). Clicking the track jumps the window. Native scrollbar chrome is
+hidden via `.skx-zoom-scroll` (wheel and programmatic scroll still work). Wheel /
+trackpad: horizontal deltas pan time, vertical deltas scroll tracks. Cmd/Ctrl+scroll or
+trackpad pinch zooms toward the pointer (`lib/wheel.ts`) and `preventDefault`s so the
+browser does not page-zoom. Dragging the top or bottom edge of a track header (the left
+controls column only, not the clip lane) updates that track's height through merged
+`track/update` commands. Double-clicking either handle restores the default 72px height.
+Resizing from the top also shifts vertical scroll so the track's bottom edge stays put.
+The scrollable timeline pane uses a focus border at its viewport boundary so sticky and
+positioned timeline content cannot obscure its focused state. Dropping at the top creates
+a new first track. Dropping a browser media card or OS files onto the empty area below
+the last track immediately creates a new bottom track (highest `order`, composited behind
 existing tracks) and places the clip at the horizontal drop time. Holding a drag for
-250 ms in a gap between tracks reveals a compact primary-colored `New track` insertion
-target; dropping creates the track at that order. New tracks are inserted by their
+250 ms near a track boundary reveals a compact primary-colored `New track` insertion
+target (inactive insertion slots collapse to zero height so track rows share borders);
+dropping creates the track at that order. New tracks are inserted by their
 visible index, and browser-media drops preserve the horizontal drop time rather than
 placing clips at zero. The same between-track 250 ms hold applies when clips are
 already being pointer-dragged in the timeline: the `New track` target appears only after
 the delay, and releasing before that keeps the move on the last valid existing track.
-After the target appears, releasing creates a track at that order and moves the dragged
-selection into it while preserving relative timeline offsets. New tracks become the
-focused paste destination. Top-of-list and empty
-bottom drop zones still reveal immediately.
-Track reordering uses `dnd-kit`'s sortable pointer and keyboard sensors,
-closest-center collision detection, and vertical sorting transforms. A modifier locks
-the active row to the vertical axis. The dragged full row follows the pointer
-vertically while neighboring rows animate out of its way before the normalized order is
-committed; there are no separate reorder buttons or displayed track-order numbers. Clip
+Insertion index comes from one `data-timeline-track` row per track (lanes use
+`data-timeline-lane` for time X so the ghost does not jump by the sticky header width).
+While the insertion target is shown, source clips hide and compact name ghosts preview
+placement on the new-track strip. After the target appears, releasing creates a track at
+that order and moves the dragged selection into it while preserving relative timeline
+offsets. New tracks become the
+focused paste destination. Top-of-list and empty bottom drop zones still reveal
+immediately.
+Track reordering uses `dnd-kit`'s sortable pointer and keyboard sensors, closest-center
+collision detection, and vertical sorting transforms. A modifier locks the active row to
+the vertical axis. The dragged full row follows the pointer vertically while neighboring
+rows animate out of its way before the normalized order is committed; there are no
+separate reorder buttons or displayed track-order numbers. Clip
 cards keep a height-locked 16:9 thumbnail at the left of the name and duration. The
 thumbnail sits in an overflow-hidden frame so it cannot paint outside the clip.
 Clip fills mix
@@ -483,8 +572,27 @@ pointer travels a few pixels, so a click selects without nudging the clip.
 Right-clicking a specific clip selects it and opens a context menu for splitting at the
 playhead, duplicating after itself (then focusing the copy and seeking to its start), enabling/disabling, muting/unmuting when it has
 audio controls, separating embedded audio, merging a selected video/audio pair,
-or deleting it. Right-clicking an already-selected clip preserves the current
-multi-selection so pair operations remain available. Audio and video assets with a
+or deleting it. When the right-clicked clip is part of a multi-selection, the menu
+also offers **Split all clips at playhead** (splits every selected clip whose range
+contains the playhead; same as Clip > Split / `⌘K`) and **Stagger clips…** (opens a
+dialog for a seconds offset and forwards/backwards direction). The offset field steps
+by 0.01 seconds (minimum 0.01) so values such as 0.01 and 1.00 are valid native
+number-input steps. Stagger orders the
+selection top-to-bottom by track, then left-to-right by start time; the first clip
+stays put and each following clip moves by `index × offset` (clamped at time 0).
+Stagger is also on the Clip menubar and `⌘⇧G` / Ctrl+Shift+G. **Move to Start of
+Track** (`⌘⇧←` / Ctrl+Shift+Left) packs each selected clip left on its own track: it
+lands at time 0 when that span is free (jumping over later clips that do not block the
+start); if another clip already occupies the start, it abuts the end of that clip, or
+the next gap that still fits, and never overlaps. Several selected clips on one track
+are packed left-to-right so they stay in order. Locked tracks and transition items are
+skipped. The action is on the Clip menubar and in the command palette, not the clip
+context menu. Right-clicking an
+already-selected clip preserves the current multi-selection so pair operations and
+multi-clip actions remain available. Shift-drag on empty track space draws a marquee
+selection over clips (same intersection pattern as the media browser); Cmd/Ctrl+Shift
+keeps the prior selection and adds hits. Plain empty-track drag still clears
+selection and seeks. Audio and video assets with a
 decodable audio track show a waveform made from the actual decoded channel peaks at 100
 samples per second. The waveform maps through the clip source range and playback rate,
 and redraws immediately when clip volume or mute changes. Each waveform column evaluates
@@ -518,7 +626,8 @@ indicator). Clicking empty space on the Controls clip timeline or its ruler seek
 clears keyframe selection. Dragging across empty Controls timeline space draws a marquee
 (same pattern as the media browser): every keyframe diamond intersecting the rectangle
 joins the selection; Shift/Cmd/Ctrl keeps the prior selection and adds hits. Clicking
-empty track space on the main timeline clears clip and keyframe selection.
+empty track space on the main timeline clears clip and keyframe selection (Shift-drag
+there marquees clips instead; see Timeline above).
 
 ### Browser pane
 
@@ -537,7 +646,7 @@ Contrast, Exposure, Saturation / Vibrance, Hue Shift, Levels, Temperature / Tint
 Invert, Chromatic Aberration, Wave Warp, Twirl, Vignette, Grain, Pixelate, Glow, and
 Chroma Key. Rows are draggable (`application/x-skx-effect`).
 Drop onto a timeline clip or anywhere on the properties pane (with a focused non-transition
-item) runs `effect/add`, shows the effect under Properties > Effects, and focuses Controls.
+item) runs `effect/add`, adds the effect as a tree group, and focuses Controls.
 While dragging an effect over the timeline, empty-track / new-track drop zones do not show a
 media place ghost; the hovered clip gets a primary ring highlight (`effectDropTargetId`)
 instead. Effects only apply when dropped on a clip (or the properties pane).
@@ -546,65 +655,50 @@ instead. Effects only apply when dropped on a clip (or the properties pane).
 
 The properties pane mirrors the player tab pattern with **Properties** and **Controls**
 tabs (shared `Tabs` / `TabsTrigger` chrome: compact labels, `bg-background` bar,
-borderless `bg-card` active fill).
+borderless `bg-card` active fill). Both tabs mount the same Premiere-style tree from
+`panels/effects.tsx` (`EffectsPanel`), driven by one property schema.
 
-**Properties** edits the focused item without per-field keyframe diamonds: common
-transform/opacity plus text style/content, shape geometry/fill/stroke, drawing
-color/width, clip crop, and per-clip audio volume, pan, and mute. Text-clip content uses
-`PcTextArea` (themed shadcn `Textarea`), not PCUI's `TextAreaInput`. The Text section
-also exposes Figma-like controls: font family, weight, size, color, horizontal text
-alignment, sizing mode (`auto` vs `fixed`/`manual`), and when fixed, box width/height
-plus vertical alignment inside the box. Font family uses a searchable popover (same
-pattern as View > Themes) listing system fonts plus the bundled Google Fonts catalog
-(~1950 families in `data/google-fonts.json`); the empty list shows popular faces and
-search reaches the full catalog. Each row renders in its own typeface after that face is
-lazy-loaded from `fonts.googleapis.com`. Weight options are filtered to cuts available
-for the selected family. The player also preloads fonts used by text items so the canvas
-redraws with the real faces. Opacity is presented from 0–100 and stored internally as
-0–1. Volume is presented from 0–200% and stored internally as a 0–2 gain.
-Audio-only clips omit the inapplicable transform and crop panels. Changes use
-`item/update` with a per-item merge key. Visual clips, text, shapes, and drawings also
-expose left/center/right and
-top/middle/bottom alignment buttons. Alignment uses each item's scaled, rotated bounds to
-place it against the active sequence canvas: media dimensions for clips, measured or
-fixed text box for text, shape width/height for shapes, and the drawing-point bounding
-box for drawings. The Transform
-section also has Flip Horizontal / Flip Vertical toggles (`⇧H` / `⇧V`). Flip negates
-`transform.scale.x` or `transform.scale.y` (and matching scale keyframes) so the
-compositor mirrors the item; pressing again restores the original orientation. The same
-actions appear in the Clip menu and apply to every selected flippable item. Property groups use the shared custom
-`CollapsiblePanel`; its header, indicator, hover, focus, and content colors use semantic
-theme tokens rather than PCUI's fixed palette. The Transitions collapsible stays hidden
-while `TRANSITIONS_ENABLED` is false.
+**Shared tree.** Collapsible groups and leaf rows (label + value control). Applied video
+effects appear first as groups (auto-expanded) with enable/disable and delete, then
+kind-specific groups: Text, Shape, Drawing, Audio, Alignment, Motion, Opacity, Crop,
+Transitions (when `TRANSITIONS_ENABLED`), and Sequence / Nested sequence settings.
+Animatable leaves use scrubbable numbers/colors/booleans. Non-animatable leaves cover
+the former Properties-only UI: text content (`PcTextArea`), font family (`FontPicker`),
+weight/sizing selects, text align / vertical align / canvas Alignment / Flip button
+groups, mute, separate audio, and sequence name/size/rate/background fields. Font family
+uses a searchable popover listing system fonts plus the bundled Google Fonts catalog
+(~1950 families in `data/google-fonts.json`); weight options filter to cuts available for
+the selected family. Opacity is presented 0–100 (stored 0–1); volume 0–200% (stored 0–2).
+Audio-only clips omit transform/crop/alignment. Alignment uses each item's scaled,
+rotated bounds against the active sequence canvas. Flip Horizontal / Vertical (`⇧H` /
+`⇧V`) negate `transform.scale.x` / `.y` (and matching scale keyframes). Changes use
+`item/update` (or `sequence/update` + rename side effects for sequence fields) with a
+per-item merge key.
 
-If a property path is already animated, editing that value from Properties (or the
-canvas) still upserts a keyframe for that path only. Paths without keyframes stay static.
+**Properties** (`mode="static"`): tree-only layout — full-width rows (borders and values
+reach the right with `pr-4` inset), compact value fields, no stopwatches, keyframe
+diamonds, ruler spacer, or right-hand clip timeline. Header shows item name + kind, or
+sequence settings when nothing is selected. If a path is already animated, editing still
+upserts a keyframe at the playhead; unanimated paths stay static.
 
-**Properties** lists each applied `EffectInstance` as its own top-level collapsible
-at the bottom of the pane (same header chrome as Transform), with scrubbable
-parameters, enable/disable, and delete. No parent Effects wrapper.
-
-**Controls** is a Premiere-style effect controls panel. The left column is a collapsible
-tree (applied video effects first, then Motion, Opacity, Crop, Text, Shape, Drawing, Audio)
-with a stopwatch toggle, property name, and scrubbable value on each leaf. Applied video
-effects from `item.effects` appear as groups at the top (auto-expanded) with the same
-stopwatch / keyframe diamonds as Motion and Opacity, plus enable/disable and delete.
-Dropping an effect onto the panel (or the properties pane) appends an
-`EffectInstance` via `effect/add`. Toggling the stopwatch on seeds a keyframe at
-the playhead (`enablePathAnimation`); toggling off bakes the playhead value into the item
-and clears that path's curve (`disablePathAnimation`). Only stopwatch-on properties
-record further edits. Editing an already-animated effect parameter from Properties also
-upserts a keyframe at the playhead. The right column is a clip-scoped keyframe timeline
-whose width maps to the selected item's duration (not the full sequence). A ruler and
-playhead stay in sync with the sequence playhead; the Controls timeline uses
-`user-select: none` so scrubbing does not highlight text. Diamonds on each property row
-show that path's keyframes and can be selected or dragged horizontally to retime.
-Double-clicking a diamond seeks the playhead to that keyframe. A diamond action on
-animated rows adds or removes the playhead keyframe. When keyframes are selected, an
-Easing select in the Controls header applies the same interval rules as before (single
-point vs range, `Mixed` when values differ). Playback, canvas compositing, exact-frame
-rendering/export, and live audio volume evaluate the same property curves (including
-effect parameters).
+**Controls** (`mode="animated"`): same tree plus stopwatch / diamonds on animatable
+leaves and a clip-scoped keyframe timeline on the right. At 1× zoom the clip duration
+fills the panel width; the same Premiere-style zoom scrollbar under that timeline pans
+and zooms the keyframe lanes (local zoom 1–32×, reset when the focused clip changes).
+The keyframe column uses `w-0 min-w-0 flex-1` plus content `overflow-hidden` so the
+lane/ruler width cannot expand the panel past the scrollbar. Native scrollbars are
+hidden (`.skx-zoom-scroll`). Wheel matches the sequence timeline:
+horizontal deltas pan time, vertical deltas scroll lanes, and Cmd/Ctrl+scroll or pinch
+zooms toward the pointer.
+Empty selection shows “Select a clip…”. Toggling the stopwatch on seeds a keyframe at the
+playhead (`enablePathAnimation`); toggling off bakes the playhead value and clears that
+path (`disablePathAnimation`). Only stopwatch-on properties record further edits.
+Diamonds select/drag to retime; double-click seeks. When keyframes are selected, an
+Easing select in the header applies the same interval rules as before (`Mixed` when
+values differ). The timeline uses `user-select: none`. Dropping an effect onto the pane
+(or properties chrome) runs `effect/add` and focuses Controls. Playback, canvas
+compositing, exact-frame rendering/export, and live audio volume evaluate the same
+property curves (including effect parameters).
 
 ### Video effects (`lib/effects`)
 
@@ -638,7 +732,8 @@ playhead change. Modes are `scrub` | `play` | `exact`. The compositor:
    `VideoFrameSource` / `AnimatedImageFrameSource`.
 3. Rasterizes text/shape/drawing layers to textures (`layer-raster.ts`).
 4. Runs GPU effect passes, composites layers into a presentation FBO, and blits to
-   an offscreen WebGL2 canvas then to the display 2d canvas.
+   an offscreen WebGL2 canvas then to the display 2d canvas. Transparent sequences keep
+   alpha in that blit; the player canvas CSS checkerboard is display-only.
 5. Keeps a **last-good presentation buffer** (`presenter.ts`) only for empty cold
    paints; any painted media (including drifted video-element frames) is adopted.
 
@@ -649,6 +744,20 @@ preview) instead of selection gestures. Resizing a text item on the canvas conve
 `fixed` sizing and updates the box dimensions without changing font size via scale.
 Audio-only clips can be focused from the timeline but do not render canvas transform
 controls or participate in canvas transform gestures.
+
+Multi-select on the canvas uses the same `selectedItemIds` as the timeline. Click
+replaces the selection; Shift/Cmd/Ctrl-click toggles. Clicking a clip that is already
+part of a multi-selection keeps the group. Dragging empty canvas space marquees
+axis-aligned bounds of clips visible at the playhead (Shift/Cmd/Ctrl adds to the
+current selection); a click without a drag clears the canvas/timeline selection.
+Two or more selected clips that are on-screen at the playhead share one
+axis-aligned transform box (`lib/canvas-align.ts`): drag moves them together, handles
+scale them from the opposite edge (Shift for free aspect, Alt from center). Right-click
+the canvas for **Align**: **Align in column** shares the average X, **Align in row**
+shares the average Y, and **Equalize spacing** (three or more) sets consecutive edge
+gaps to their average along the dominant axis without changing that alignment. Hovering the space between consecutive selected clips shows that pair’s edge
+distance in sequence pixels (along the longer axis of the selection). Clicking the
+number edits the gap; the typed value is applied to every consecutive pair.
 
 The player has Timeline, Preview, and Vector tabs. Timeline contains the sequence
 compositor and its transport controls. Preview is black until browser media is
@@ -670,8 +779,9 @@ Timeline compositor at the playhead as a live background via the compositor’s 
 last-good snapshot (`getTimelineCanvas` / `registerCompositeSnapshot`) — not the hidden
 Timeline display canvas, which browsers often return empty while the Vector tab is
 active. The drawing under edit is omitted from that background so the overlay is the
-sole stroke; if no snapshot is ready yet, the stage fills with the sequence background
-color so the frame is still visible. Creating a drawing
+sole stroke; if no snapshot is ready yet, an opaque sequence fills with its background
+color, and a transparent sequence shows the same CSS checkerboard as the Timeline
+player so the frame stays visible. Creating a drawing
 (pen tool click on the Timeline canvas via `armPenTool` / `addDrawing`) or selecting a
 drawing clip opens the Vector tab for that graphic (`vectorAssetId` + `openVectorEditor`
 / `patchDrawing` in `MediaWorkflowProvider`). Active tabs use the shared borderless
@@ -779,7 +889,15 @@ Export forces compositor scale 1.
 
 ## Export
 
-UI outputs are MP4, animated GIF, and current-frame PNG. MP4/GIF export:
+UI outputs are MP4, animated GIF, and current-frame PNG. MP4/GIF export always targets
+the main sequence (`selectRootSequence` = `project.sequences[0]`), not whichever nested
+sequence is open for editing. The export dialog defaults width, height, and frame rate
+from that main sequence’s settings. Before the frame loop, `registerExportSetup` locks
+the player compositor to Main (full resolution) so React/`exporting` races and store
+playhead updates cannot leave a nested sequence configured; `registerExportTeardown`
+clears the lock when encode finishes. `renderExact` / `awaitExactFrames` walk nested
+composition clips so nested media is decoded for the main timeline. MP4 audio collection
+walks composition items recursively.
 
 The export dialog uses shared shadcn Select controls for output format and GIF
 dithering, with human-readable trigger labels separate from their stored values. File
@@ -789,9 +907,9 @@ modal surfaces. The export/FFmpeg progress overlay uses the themed `Progress` ba
 instead of PCUI's hardcoded orange stripes.
 
 1. stops playback and remembers the playhead;
-2. asks the registered player callback (`SequenceCompositor.renderExact`) to paint every
-   output frame at full resolution onto the display canvas (no session playhead mutation
-   or double-`rAF` wait);
+2. locks the compositor to Main, then asks the registered player callback
+   (`SequenceCompositor.renderExact`) to paint every output frame at full resolution
+   onto the display canvas;
 3. encodes Canvas frames as JPEG into FFmpeg's virtual filesystem;
 4. for MP4, writes every audible source file into FFmpeg and mixes timeline-aligned
    audio using clip source ranges, playback rates, volume/mute, and track mute;
@@ -823,13 +941,18 @@ Tools/Playback/Sequence) so Sequence packs under Playback without a gap from the
 Edit column. `AppMenu`
 handles project/media actions,
 the recent-project submenu, undo/redo, clipboard, duplicate/select all, split,
-horizontal/vertical flip, tracks, and zoom. Player/timeline add playback/navigation/delete
+stagger clips, move to start of track, horizontal/vertical flip, tracks, and zoom. **Select All** (`⌘A` /
+Ctrl+A) is focus-aware: with the media browser focused it selects every visible
+browser item; otherwise (timeline focused, or last paste-focus on the timeline) it
+selects every clip in the active sequence. Player/timeline add playback/navigation/delete
 handlers. Edit clipboard for timeline clips is
 `MediaWorkflowProvider.timelineClipboard` (in-memory, not the system clipboard), shared by
 the menubar and the command palette. Paste prefers system-clipboard media when present
 (see Browser / import above), otherwise pastes copied clips with new IDs onto the focused
 unlocked track, falling back to the first unlocked track. Duplicate (menu, shortcut,
 and clip context menu) stays on the source clip's track and starts at that clip's end.
+Alt/Option-drag on the timeline also duplicates, placing copies where the pointer drops
+instead of after the source.
 It then selects the copy, focuses it, and seeks the playhead to the copy's start so
 repeating Duplicate places the next copy after the previous one.
 Drawing creation still uses the focused-track / overlay destination as paste. Arming the
@@ -975,7 +1098,7 @@ pnpm lint
 pnpm build
 ```
 
-There are currently 12 editor-core tests covering commands/history/transactions,
+There are currently 28 editor-core tests covering commands/history/transactions,
 previews, migrations, storage, repository missing-media reporting, plugins, jobs,
 autosave and time. There are no automated component, browser, persistence-integration,
 package round-trip, decoder, or export tests. Static checks are necessary but do not

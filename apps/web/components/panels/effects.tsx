@@ -1,13 +1,24 @@
 "use client";
 import React from "react";
 import {
+  AlignCenterHorizontalIcon,
+  AlignCenterVerticalIcon,
+  AlignEndHorizontalIcon,
+  AlignEndVerticalIcon,
+  AlignStartHorizontalIcon,
+  AlignStartVerticalIcon,
+  AudioLinesIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   DiamondIcon,
   EyeIcon,
   EyeOffIcon,
+  FlipHorizontal2Icon,
+  FlipVertical2Icon,
   TimerIcon,
   Trash2Icon,
+  Volume2Icon,
+  VolumeXIcon,
 } from "lucide-react";
 import {
   disablePathAnimation,
@@ -24,6 +35,7 @@ import {
   type JsonValue,
   type KeyframeEasing,
   type ProjectCommand,
+  type Sequence,
   type TimelineItem,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
@@ -35,9 +47,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select";
-import { PcColor, PcNumber } from "../pcui-fields";
+import { PcColor, PcNumber, PcText, PcTextArea } from "../pcui-fields";
+import { FontPicker } from "../font-picker";
+import { useShortcutLabel } from "../shortcut-label";
 import { useMediaWorkflow } from "../media-workflow";
-import { isTransitionItem } from "@/lib/transitions";
+import { fontEntryFor } from "@/lib/google-fonts";
+import { flippedScalePatch, type FlipAxis } from "@/lib/item-flip";
+import { measureTextBox, textItemSize } from "@/lib/text-layout";
+import { drawingSize } from "@/lib/drawing-path";
+import {
+  TRANSITIONS,
+  TRANSITIONS_ENABLED,
+  isTransitionItem,
+  transitionFor,
+} from "@/lib/transitions";
 import {
   createEffectInstance,
   getEffectDefinition,
@@ -47,11 +70,28 @@ import {
   removeEffectInstance,
   setEffectEnabled,
 } from "@/lib/effects";
+import { TransitionGrid } from "./transition-grid";
+import {
+  fpsFromRational,
+  patchSequenceSettings,
+  type SequenceSettingsPatch,
+} from "./sequence-properties";
+import { ZoomScrollbar } from "../zoom-scrollbar";
+import {
+  normalizeWheelDelta,
+  zoomFactorFromWheelDelta,
+} from "@/lib/wheel";
 
 const ROW_HEIGHT = 28;
 const TREE_WIDTH = 260;
+const VALUE_WIDTH_ANIMATED = 88;
+const VALUE_WIDTH_STATIC = 96;
 const RULER_HEIGHT = 28;
 const MARQUEE_THRESHOLD = 3;
+const TEXT_AREA_HEIGHT = 72;
+const TRANSITIONS_HEIGHT = 160;
+const KEYFRAME_ZOOM_MIN = 1;
+const KEYFRAME_ZOOM_MAX = 32;
 
 type KeyframeMarquee = {
   startX: number;
@@ -81,12 +121,44 @@ const EASINGS: Array<{ value: KeyframeEasing; label: string }> = [
   { value: "spring-bouncy", label: "Spring bouncy" },
 ];
 
+const TEXT_WEIGHTS = [
+  { value: 100, label: "Thin" },
+  { value: 200, label: "Extra light" },
+  { value: 300, label: "Light" },
+  { value: 400, label: "Regular" },
+  { value: 500, label: "Medium" },
+  { value: 600, label: "Semi bold" },
+  { value: 700, label: "Bold" },
+  { value: 800, label: "Extra bold" },
+  { value: 900, label: "Black" },
+] as const;
+
+type SelectOption = { value: string; label: string };
+
+type ButtonGroupKind =
+  | "align-h"
+  | "align-v"
+  | "flip"
+  | "text-align"
+  | "text-valign"
+  | "mute"
+  | "separate-audio";
+
 type EffectProperty = {
   kind: "property";
   id: string;
   path: string;
   label: string;
-  control: "number" | "color" | "boolean";
+  control:
+    | "number"
+    | "color"
+    | "boolean"
+    | "string"
+    | "text"
+    | "select"
+    | "font"
+    | "buttons"
+    | "transitions";
   min?: number;
   max?: number;
   step?: number;
@@ -95,6 +167,9 @@ type EffectProperty = {
   suffix?: string;
   /** When false, hide the stopwatch. Defaults to true. */
   animatable?: boolean;
+  options?: SelectOption[];
+  buttons?: ButtonGroupKind;
+  height?: number;
 };
 
 type EffectGroup = {
@@ -109,7 +184,10 @@ type EffectGroup = {
 
 type EffectNode = EffectGroup | EffectProperty;
 
+export type EffectsPanelMode = "static" | "animated";
+
 const EFFECT_PARAM_PATH = /^effects:([^:]+):(.+)$/;
+const SEQUENCE_PATH = /^sequence\.(.+)$/;
 
 const formatClipTime = (seconds: number) => {
   const clamped = Math.max(0, seconds);
@@ -120,9 +198,92 @@ const formatClipTime = (seconds: number) => {
   return `${String(minutes).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${String(frames).padStart(2, "0")}`;
 };
 
+const rowHeight = (node: EffectNode) =>
+  node.kind === "property" ? (node.height ?? ROW_HEIGHT) : ROW_HEIGHT;
+
+const buildSequenceTree = (title = "Sequence"): EffectNode[] => [
+  {
+    kind: "group",
+    id: "sequence",
+    label: title,
+    children: [
+      {
+        kind: "property",
+        id: "sequence.name",
+        path: "sequence.name",
+        label: "Name",
+        control: "string",
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "sequence.width",
+        path: "sequence.width",
+        label: "Width",
+        control: "number",
+        min: 16,
+        max: 16384,
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "sequence.height",
+        path: "sequence.height",
+        label: "Height",
+        control: "number",
+        min: 16,
+        max: 16384,
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "sequence.frameRate",
+        path: "sequence.frameRate",
+        label: "Frame rate",
+        control: "number",
+        min: 1,
+        max: 240,
+        step: 0.001,
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "sequence.sampleRate",
+        path: "sequence.sampleRate",
+        label: "Audio rate",
+        control: "number",
+        min: 8000,
+        max: 192000,
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "sequence.background",
+        path: "sequence.background",
+        label: "Background",
+        control: "color",
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "sequence.transparentBackground",
+        path: "sequence.transparentBackground",
+        label: "Transparent",
+        control: "boolean",
+        animatable: false,
+      },
+    ],
+  },
+];
+
 const buildEffectTree = (
   item: TimelineItem,
-  options: { isAudioOnly: boolean },
+  options: {
+    isAudioOnly: boolean;
+    canSeparateAudio: boolean;
+    textSizingFixed: boolean;
+    includeNestedSequence: boolean;
+  },
 ): EffectNode[] => {
   const nodes: EffectNode[] = [];
   const appliedEffects = item.effects ?? [];
@@ -153,115 +314,134 @@ const buildEffectTree = (
       })),
     });
   }
-  if (!options.isAudioOnly && item.kind !== "transition") {
-    const motion: EffectProperty[] = [
-      {
-        kind: "property",
-        id: "transform.position.x",
-        path: "transform.position.x",
-        label: "Position X",
-        control: "number",
-      },
-      {
-        kind: "property",
-        id: "transform.position.y",
-        path: "transform.position.y",
-        label: "Position Y",
-        control: "number",
-      },
-      {
-        kind: "property",
-        id: "transform.scale.x",
-        path: "transform.scale.x",
-        label: "Scale X",
-        control: "number",
-        step: 0.05,
-      },
-      {
-        kind: "property",
-        id: "transform.scale.y",
-        path: "transform.scale.y",
-        label: "Scale Y",
-        control: "number",
-        step: 0.05,
-      },
-      {
-        kind: "property",
-        id: "transform.rotation",
-        path: "transform.rotation",
-        label: "Rotation",
-        control: "number",
-      },
-    ];
-    nodes.push({
-      kind: "group",
-      id: "motion",
-      label: "Motion",
-      children: motion,
-    });
-    nodes.push({
-      kind: "property",
-      id: "opacity",
-      path: "opacity",
-      label: "Opacity",
-      control: "number",
-      min: 0,
-      max: 100,
-      step: 1,
-      displayScale: 100,
-      suffix: "%",
-    });
+
+  if (options.includeNestedSequence) {
+    nodes.push(...buildSequenceTree("Nested sequence"));
   }
-  if (item.kind === "clip" && !options.isAudioOnly) {
+
+  if (TRANSITIONS_ENABLED && item.kind === "transition") {
     nodes.push({
       kind: "group",
-      id: "crop",
-      label: "Crop",
-      children: (["left", "top", "right", "bottom"] as const).map((side) => ({
-        kind: "property" as const,
-        id: `crop.${side}`,
-        path: `crop.${side}`,
-        label: side[0]!.toUpperCase() + side.slice(1),
-        control: "number" as const,
-        min: 0,
-        max: 90,
-        suffix: "%",
-      })),
-    });
-  }
-  if (item.kind === "text" && item.text) {
-    nodes.push({
-      kind: "group",
-      id: "text",
-      label: "Text",
+      id: "transitions",
+      label: "Transitions",
       children: [
         {
           kind: "property",
-          id: "text.style.fontSize",
-          path: "text.style.fontSize",
-          label: "Font size",
-          control: "number",
-          min: 1,
-        },
-        {
-          kind: "property",
-          id: "text.style.color",
-          path: "text.style.color",
-          label: "Color",
-          control: "color",
+          id: "transition.definition",
+          path: "transition.definition",
+          label: "Type",
+          control: "transitions",
+          animatable: false,
+          height: TRANSITIONS_HEIGHT,
         },
       ],
     });
+    return nodes;
   }
+
+  if (item.kind === "text" && item.text) {
+    const textChildren: EffectProperty[] = [
+      {
+        kind: "property",
+        id: "text.content",
+        path: "text.content",
+        label: "Content",
+        control: "text",
+        animatable: false,
+        height: TEXT_AREA_HEIGHT,
+      },
+      {
+        kind: "property",
+        id: "text.style.fontFamily",
+        path: "text.style.fontFamily",
+        label: "Font",
+        control: "font",
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "text.style.fontWeight",
+        path: "text.style.fontWeight",
+        label: "Weight",
+        control: "select",
+        animatable: false,
+        options: TEXT_WEIGHTS.map((weight) => ({
+          value: String(weight.value),
+          label: weight.label,
+        })),
+      },
+      {
+        kind: "property",
+        id: "text.style.fontSize",
+        path: "text.style.fontSize",
+        label: "Font size",
+        control: "number",
+        min: 1,
+      },
+      {
+        kind: "property",
+        id: "text.style.color",
+        path: "text.style.color",
+        label: "Color",
+        control: "color",
+      },
+      {
+        kind: "property",
+        id: "text.style.align",
+        path: "text.style.align",
+        label: "Align",
+        control: "buttons",
+        buttons: "text-align",
+        animatable: false,
+      },
+      {
+        kind: "property",
+        id: "text.sizing",
+        path: "text.sizing",
+        label: "Sizing",
+        control: "select",
+        animatable: false,
+        options: [
+          { value: "auto", label: "Automatic" },
+          { value: "fixed", label: "Manual" },
+        ],
+      },
+    ];
+    if (options.textSizingFixed) {
+      textChildren.push(
+        {
+          kind: "property",
+          id: "text.boxWidth",
+          path: "text.boxWidth",
+          label: "Box width",
+          control: "number",
+          min: 8,
+          animatable: false,
+        },
+        {
+          kind: "property",
+          id: "text.boxHeight",
+          path: "text.boxHeight",
+          label: "Box height",
+          control: "number",
+          min: 8,
+          animatable: false,
+        },
+        {
+          kind: "property",
+          id: "text.style.verticalAlign",
+          path: "text.style.verticalAlign",
+          label: "V align",
+          control: "buttons",
+          buttons: "text-valign",
+          animatable: false,
+        },
+      );
+    }
+    nodes.push({ kind: "group", id: "text", label: "Text", children: textChildren });
+  }
+
   if (item.kind === "shape" && item.shape) {
-    const shapeData = item.shape.data as {
-      width?: number;
-      height?: number;
-      fill?: string;
-      stroke?: string;
-      strokeWidth?: number;
-      sides?: number;
-    };
     const children: EffectProperty[] = [
       {
         kind: "property",
@@ -315,9 +495,9 @@ const buildEffectTree = (
         min: 0,
       },
     );
-    void shapeData;
     nodes.push({ kind: "group", id: "shape", label: "Shape", children });
   }
+
   if (item.kind === "drawing" && item.drawing) {
     nodes.push({
       kind: "group",
@@ -343,37 +523,179 @@ const buildEffectTree = (
       ],
     });
   }
+
   if (item.kind === "clip") {
+    const audioChildren: EffectProperty[] = [];
+    if (options.canSeparateAudio) {
+      audioChildren.push({
+        kind: "property",
+        id: "audio.separate",
+        path: "audio.separate",
+        label: "Separate",
+        control: "buttons",
+        buttons: "separate-audio",
+        animatable: false,
+      });
+    }
+    audioChildren.push(
+      {
+        kind: "property",
+        id: "audio.volume",
+        path: "audio.volume",
+        label: "Volume",
+        control: "number",
+        min: 0,
+        max: 200,
+        step: 1,
+        displayScale: 100,
+        suffix: "%",
+      },
+      {
+        kind: "property",
+        id: "audio.pan",
+        path: "audio.pan",
+        label: "Pan",
+        control: "number",
+        min: -1,
+        max: 1,
+        step: 0.05,
+      },
+      {
+        kind: "property",
+        id: "audio.muted",
+        path: "audio.muted",
+        label: "Mute",
+        control: "buttons",
+        buttons: "mute",
+        animatable: false,
+      },
+    );
+    nodes.push({ kind: "group", id: "audio", label: "Audio", children: audioChildren });
+  }
+
+  const canAlign =
+    ((item.kind === "clip" && !options.isAudioOnly) ||
+      item.kind === "composition" ||
+      item.kind === "shape" ||
+      item.kind === "drawing" ||
+      item.kind === "text") &&
+    !isTransitionItem(item);
+
+  if (canAlign) {
     nodes.push({
       kind: "group",
-      id: "audio",
-      label: "Audio",
+      id: "alignment",
+      label: "Alignment",
       children: [
         {
           kind: "property",
-          id: "audio.volume",
-          path: "audio.volume",
-          label: "Volume",
-          control: "number",
-          min: 0,
-          max: 200,
-          step: 1,
-          displayScale: 100,
-          suffix: "%",
+          id: "align.horizontal",
+          path: "align.horizontal",
+          label: "Horizontal",
+          control: "buttons",
+          buttons: "align-h",
+          animatable: false,
         },
         {
           kind: "property",
-          id: "audio.pan",
-          path: "audio.pan",
-          label: "Pan",
-          control: "number",
-          min: -1,
-          max: 1,
-          step: 0.05,
+          id: "align.vertical",
+          path: "align.vertical",
+          label: "Vertical",
+          control: "buttons",
+          buttons: "align-v",
+          animatable: false,
         },
       ],
     });
   }
+
+  if (!options.isAudioOnly && item.kind !== "transition") {
+    const motion: EffectProperty[] = [
+      {
+        kind: "property",
+        id: "transform.position.x",
+        path: "transform.position.x",
+        label: "Position X",
+        control: "number",
+      },
+      {
+        kind: "property",
+        id: "transform.position.y",
+        path: "transform.position.y",
+        label: "Position Y",
+        control: "number",
+      },
+      {
+        kind: "property",
+        id: "transform.scale.x",
+        path: "transform.scale.x",
+        label: "Scale X",
+        control: "number",
+        step: 0.05,
+      },
+      {
+        kind: "property",
+        id: "transform.scale.y",
+        path: "transform.scale.y",
+        label: "Scale Y",
+        control: "number",
+        step: 0.05,
+      },
+      {
+        kind: "property",
+        id: "transform.rotation",
+        path: "transform.rotation",
+        label: "Rotation",
+        control: "number",
+      },
+      {
+        kind: "property",
+        id: "transform.flip",
+        path: "transform.flip",
+        label: "Flip",
+        control: "buttons",
+        buttons: "flip",
+        animatable: false,
+      },
+    ];
+    nodes.push({
+      kind: "group",
+      id: "motion",
+      label: "Motion",
+      children: motion,
+    });
+    nodes.push({
+      kind: "property",
+      id: "opacity",
+      path: "opacity",
+      label: "Opacity",
+      control: "number",
+      min: 0,
+      max: 100,
+      step: 1,
+      displayScale: 100,
+      suffix: "%",
+    });
+  }
+
+  if (item.kind === "clip" && !options.isAudioOnly) {
+    nodes.push({
+      kind: "group",
+      id: "crop",
+      label: "Crop",
+      children: (["left", "top", "right", "bottom"] as const).map((side) => ({
+        kind: "property" as const,
+        id: `crop.${side}`,
+        path: `crop.${side}`,
+        label: side[0]!.toUpperCase() + side.slice(1),
+        control: "number" as const,
+        min: 0,
+        max: 90,
+        suffix: "%",
+      })),
+    });
+  }
+
   return nodes;
 };
 
@@ -391,10 +713,31 @@ const flattenVisible = (
   return rows;
 };
 
+const readSequenceValue = (
+  sequence: Sequence,
+  path: string,
+): JsonValue | undefined => {
+  const match = path.match(SEQUENCE_PATH);
+  if (!match) return undefined;
+  const key = match[1]!;
+  if (key === "name") return sequence.name;
+  if (key === "width") return sequence.width;
+  if (key === "height") return sequence.height;
+  if (key === "frameRate") return fpsFromRational(sequence.frameRate);
+  if (key === "sampleRate") return sequence.sampleRate;
+  if (key === "background") return sequence.background ?? "#000000";
+  if (key === "transparentBackground")
+    return sequence.transparentBackground ?? false;
+  return undefined;
+};
+
 const readDisplayedValue = (
   displayed: TimelineItem,
   property: EffectProperty,
+  textSize?: { width: number; height: number },
 ): JsonValue | undefined => {
+  if (property.path.startsWith("sequence.")) return undefined;
+  if (property.buttons || property.control === "transitions") return undefined;
   const effectMatch = property.path.match(EFFECT_PARAM_PATH);
   if (effectMatch) {
     const effect = (displayed.effects ?? []).find(
@@ -410,7 +753,21 @@ const readDisplayedValue = (
   }
   if (property.path === "audio.volume") return displayed.audio?.volume ?? 1;
   if (property.path === "audio.pan") return displayed.audio?.pan ?? 0;
+  if (property.path === "audio.muted") return displayed.audio?.muted ?? false;
   if (property.path === "opacity") return displayed.opacity;
+  if (property.path === "text.content") return displayed.text?.content;
+  if (property.path === "text.sizing") return displayed.text?.sizing ?? "auto";
+  if (property.path === "text.boxWidth")
+    return displayed.text?.boxWidth ?? textSize?.width ?? 0;
+  if (property.path === "text.boxHeight")
+    return displayed.text?.boxHeight ?? textSize?.height ?? 0;
+  if (property.path === "text.style.fontWeight")
+    return displayed.text?.style.fontWeight;
+  if (property.path === "text.style.fontFamily")
+    return displayed.text?.style.fontFamily;
+  if (property.path === "text.style.align") return displayed.text?.style.align;
+  if (property.path === "text.style.verticalAlign")
+    return displayed.text?.style.verticalAlign ?? "top";
   const parts = property.path.split(".");
   let cursor: unknown = displayed;
   for (const part of parts) {
@@ -472,12 +829,79 @@ const patchForPropertyValue = (
     return { transform };
   }
   if (path.startsWith("audio.")) {
-    const key = path.slice(6) as "volume" | "pan";
+    const key = path.slice(6);
+    if (key === "volume" || key === "pan" || key === "muted") {
+      return {
+        audio: {
+          volume:
+            key === "volume" ? (value as number) : (item.audio?.volume ?? 1),
+          muted:
+            key === "muted" ? Boolean(value) : (item.audio?.muted ?? false),
+          pan: key === "pan" ? (value as number) : (item.audio?.pan ?? 0),
+        },
+      };
+    }
+  }
+  if (path === "text.content" && item.text) {
+    return { text: { ...item.text, content: String(value) } };
+  }
+  if (path === "text.sizing" && item.text) {
+    const sizing = value === "fixed" ? "fixed" : "auto";
+    if (sizing === "fixed") {
+      const measured = measureTextBox({ ...item.text, sizing: "auto" });
+      return {
+        text: {
+          ...item.text,
+          sizing,
+          boxWidth: item.text.boxWidth ?? measured.width,
+          boxHeight: item.text.boxHeight ?? measured.height,
+          style: {
+            ...item.text.style,
+            verticalAlign: item.text.style.verticalAlign ?? "top",
+          },
+        },
+      };
+    }
     return {
-      audio: {
-        volume: key === "volume" ? (value as number) : (item.audio?.volume ?? 1),
-        muted: item.audio?.muted ?? false,
-        pan: key === "pan" ? (value as number) : (item.audio?.pan ?? 0),
+      text: {
+        ...item.text,
+        sizing,
+        style: { ...item.text.style, verticalAlign: "middle" },
+      },
+    };
+  }
+  if ((path === "text.boxWidth" || path === "text.boxHeight") && item.text) {
+    const key = path === "text.boxWidth" ? "boxWidth" : "boxHeight";
+    return {
+      text: {
+        ...item.text,
+        sizing: "fixed",
+        [key]: Math.max(8, value as number),
+      },
+    };
+  }
+  if (path === "text.style.fontFamily" && item.text) {
+    const fontFamily = String(value);
+    const available =
+      fontEntryFor(fontFamily)?.weights ??
+      TEXT_WEIGHTS.map((weight) => weight.value);
+    const fontWeight = available.includes(item.text.style.fontWeight)
+      ? item.text.style.fontWeight
+      : (available.find((weight) => weight >= 700) ??
+        available[available.length - 1] ??
+        400);
+    return {
+      text: {
+        ...item.text,
+        style: { ...item.text.style, fontFamily, fontWeight },
+      },
+    };
+  }
+  if (path === "text.style.fontWeight" && item.text) {
+    return {
+      text: {
+        ...item.text,
+        style: { ...item.text.style, fontWeight: Number(value) },
       },
     };
   }
@@ -511,16 +935,52 @@ const patchForPropertyValue = (
   return {};
 };
 
-export const EffectsPanel = () => {
+const sequencePatchForPath = (
+  path: string,
+  value: JsonValue,
+): SequenceSettingsPatch | null => {
+  const match = path.match(SEQUENCE_PATH);
+  if (!match) return null;
+  const key = match[1]!;
+  if (key === "name") return { name: String(value) };
+  if (key === "width") return { width: Math.round(value as number) };
+  if (key === "height") return { height: Math.round(value as number) };
+  if (key === "frameRate")
+    return {
+      frameRate: {
+        numerator: Math.round((value as number) * 1000),
+        denominator: 1000,
+      },
+    };
+  if (key === "sampleRate")
+    return { sampleRate: Math.round(value as number) };
+  if (key === "background") return { background: String(value) };
+  if (key === "transparentBackground")
+    return { transparentBackground: Boolean(value) };
+  return null;
+};
+
+export const EffectsPanel = ({
+  mode = "animated",
+}: {
+  mode?: EffectsPanelMode;
+}) => {
   const store = useEditorStore();
-  const { patchItem } = useMediaWorkflow();
+  const { assets, separateAudio, patchItem } = useMediaWorkflow();
   const item = useEditorSelector(selectFocusedItem);
   const sequence = useEditorSelector(selectActiveSequence);
+  const nestedSequence = useEditorSelector((state) => {
+    if (item?.kind !== "composition" || !item.sequenceId) return null;
+    return (
+      state.project?.sequences.find(
+        (candidate) => candidate.id === item.sequenceId,
+      ) ?? null
+    );
+  });
   const projectAssets = useEditorSelector((state) => state.project?.assets);
   const track = sequence?.tracks.find((candidate) =>
     candidate.items.some((entry) => entry.id === item?.id),
   );
-  // Effects must follow the playhead while playing so the clip timeline stays live.
   const playhead = useEditorSelector((state) =>
     timeToSeconds(state.session.playhead),
   );
@@ -528,14 +988,29 @@ export const EffectsPanel = () => {
     (state) => state.session.selectedKeyframeIds,
   );
   const [expanded, setExpanded] = React.useState<Set<string>>(
-    () => new Set(["motion", "crop", "audio", "text", "shape", "drawing"]),
+    () =>
+      new Set([
+        "motion",
+        "crop",
+        "audio",
+        "text",
+        "shape",
+        "drawing",
+        "alignment",
+        "sequence",
+        "transitions",
+      ]),
   );
-  /** Applied effect groups are open by default; ids here are user-collapsed. */
   const [collapsedEffects, setCollapsedEffects] = React.useState<Set<string>>(
     () => new Set(),
   );
   const [timelineWidth, setTimelineWidth] = React.useState(320);
+  const [keyframeZoom, setKeyframeZoom] = React.useState(KEYFRAME_ZOOM_MIN);
+  const [keyframeScrollLeft, setKeyframeScrollLeft] = React.useState(0);
   const timelineRef = React.useRef<HTMLDivElement>(null);
+  const keyframeScrollRef = React.useRef<HTMLDivElement>(null);
+  const keyframeContentRef = React.useRef<HTMLDivElement>(null);
+  const pendingKeyframeScrollLeft = React.useRef<number | null>(null);
   const lanesRef = React.useRef<HTMLDivElement>(null);
   const [drag, setDrag] = React.useState<{
     keys: string[];
@@ -543,8 +1018,12 @@ export const EffectsPanel = () => {
   } | null>(null);
   const [marquee, setMarquee] = React.useState<KeyframeMarquee | null>(null);
   const [effectDropActive, setEffectDropActive] = React.useState(false);
+  const flipHorizontalShortcut = useShortcutLabel("clip.flipHorizontal");
+  const flipVerticalShortcut = useShortcutLabel("clip.flipVertical");
+  const animated = mode === "animated";
 
   React.useEffect(() => {
+    if (!animated) return;
     const node = timelineRef.current;
     if (!node) return;
     const update = () => setTimelineWidth(Math.max(120, node.clientWidth));
@@ -552,6 +1031,13 @@ export const EffectsPanel = () => {
     const observer = new ResizeObserver(update);
     observer.observe(node);
     return () => observer.disconnect();
+  }, [animated, item?.id]);
+
+  React.useEffect(() => {
+    setKeyframeZoom(KEYFRAME_ZOOM_MIN);
+    setKeyframeScrollLeft(0);
+    pendingKeyframeScrollLeft.current = null;
+    if (keyframeScrollRef.current) keyframeScrollRef.current.scrollLeft = 0;
   }, [item?.id]);
 
   const acceptEffectDrop = React.useCallback(
@@ -604,7 +1090,101 @@ export const EffectsPanel = () => {
     return next;
   }, [collapsedEffects, expanded, itemEffects]);
 
-  if (!item || !sequence || !track || isTransitionItem(item))
+  const settingsSequence =
+    item?.kind === "composition" && nestedSequence
+      ? nestedSequence
+      : !item
+        ? sequence
+        : null;
+
+  const duration = item
+    ? Math.max(0.001, timeToSeconds(item.range.duration))
+    : 1;
+  const contentWidth = timelineWidth * keyframeZoom;
+  const pps = contentWidth / duration;
+  const keyframeViewStart = keyframeScrollLeft / pps;
+  const keyframeViewSize = timelineWidth / pps;
+  const keyframeMinViewSize = duration / KEYFRAME_ZOOM_MAX;
+  const keyframeMaxViewSize = duration;
+
+  React.useLayoutEffect(() => {
+    const pane = keyframeScrollRef.current;
+    if (!pane || pendingKeyframeScrollLeft.current === null) return;
+    pane.scrollLeft = pendingKeyframeScrollLeft.current;
+    setKeyframeScrollLeft(pane.scrollLeft);
+    pendingKeyframeScrollLeft.current = null;
+  }, [keyframeZoom, contentWidth]);
+
+  React.useEffect(() => {
+    if (!animated) return;
+    const pane = keyframeScrollRef.current;
+    if (!pane) return;
+    const onWheel = (event: WheelEvent) => {
+      const wheel = normalizeWheelDelta(event);
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        setKeyframeZoom((currentZoom) => {
+          const nextZoom = Math.min(
+            KEYFRAME_ZOOM_MAX,
+            Math.max(
+              KEYFRAME_ZOOM_MIN,
+              currentZoom * zoomFactorFromWheelDelta(wheel.deltaY),
+            ),
+          );
+          if (Math.abs(nextZoom - currentZoom) < 0.0001) return currentZoom;
+          const rect = pane.getBoundingClientRect();
+          const pointerX = Math.max(0, event.clientX - rect.left);
+          const currentPps = (timelineWidth * currentZoom) / duration;
+          const timeAtPointer = (pane.scrollLeft + pointerX) / currentPps;
+          const nextPps = (timelineWidth * nextZoom) / duration;
+          pendingKeyframeScrollLeft.current = Math.max(
+            0,
+            timeAtPointer * nextPps - pointerX,
+          );
+          return nextZoom;
+        });
+        return;
+      }
+      if (wheel.deltaX === 0 && wheel.deltaY === 0) return;
+      event.preventDefault();
+      pane.scrollLeft += wheel.deltaX;
+      pane.scrollTop += wheel.deltaY;
+      setKeyframeScrollLeft(pane.scrollLeft);
+    };
+    pane.addEventListener("wheel", onWheel, { passive: false });
+    return () => pane.removeEventListener("wheel", onWheel);
+  }, [animated, duration, item?.id, timelineWidth]);
+
+  const applyKeyframeView = React.useCallback(
+    (viewStart: number, viewSize: number) => {
+      const pane = keyframeScrollRef.current;
+      const viewportPx = Math.max(1, timelineWidth);
+      const nextZoom = Math.min(
+        KEYFRAME_ZOOM_MAX,
+        Math.max(KEYFRAME_ZOOM_MIN, duration / Math.max(1e-6, viewSize)),
+      );
+      const nextPps = (viewportPx * nextZoom) / duration;
+      const actualViewSize = viewportPx / nextPps;
+      const maxStart = Math.max(0, duration - actualViewSize);
+      const nextStart = Math.min(Math.max(0, viewStart), maxStart);
+      const scrollLeft = nextStart * nextPps;
+      if (Math.abs(nextZoom - keyframeZoom) < 0.0001) {
+        if (pane) {
+          pane.scrollLeft = scrollLeft;
+          setKeyframeScrollLeft(pane.scrollLeft);
+        } else {
+          setKeyframeScrollLeft(scrollLeft);
+        }
+        return;
+      }
+      pendingKeyframeScrollLeft.current = scrollLeft;
+      setKeyframeZoom(nextZoom);
+    },
+    [duration, keyframeZoom, timelineWidth],
+  );
+
+  if (!item && animated)
     return (
       <div className="flex flex-1 items-center justify-center p-4 text-center text-[11px] text-muted-foreground">
         Select a clip to edit controls. Drop effects onto a timeline clip or
@@ -612,33 +1192,67 @@ export const EffectsPanel = () => {
       </div>
     );
 
-  const focusedAsset = item.assetId
+  if (!item && !sequence)
+    return (
+      <div className="flex flex-1 items-center justify-center p-4 text-center text-[11px] text-muted-foreground">
+        Select a timeline or canvas element to edit it.
+      </div>
+    );
+
+  const focusedAsset = item?.assetId
     ? projectAssets?.find((asset) => asset.id === item.assetId)
     : undefined;
-  const isAudioOnly =
-    item.kind === "clip" &&
-    (track.kind === "audio" ||
-      (focusedAsset?.kind === "media" && focusedAsset.mediaKind === "audio"));
+  const isAudioOnly = Boolean(
+    item &&
+      item.kind === "clip" &&
+      (track?.kind === "audio" ||
+        (focusedAsset?.kind === "media" && focusedAsset.mediaKind === "audio")),
+  );
+  const canSeparateAudio = Boolean(
+    item &&
+      item.kind === "clip" &&
+      track?.kind !== "audio" &&
+      focusedAsset?.kind === "media" &&
+      focusedAsset.mediaKind === "video" &&
+      item.assetId &&
+      assets.get(item.assetId)?.waveform,
+  );
 
-  const duration = Math.max(0.001, timeToSeconds(item.range.duration));
-  const clipStart = timeToSeconds(item.range.start);
-  // Playhead-relative time for UI (diamond toggle, evaluated values). Selected
-  // keyframes must not hijack this, or the toggle stays lit off-playhead.
-  const localTime = Math.max(0, Math.min(duration, playhead - clipStart));
-  const displayedItem = evaluateTimelineItem(item, clipStart + localTime);
-  const tree = buildEffectTree(item, { isAudioOnly });
+  const clipStart = item ? timeToSeconds(item.range.start) : 0;
+  const localTime = item
+    ? Math.max(0, Math.min(duration, playhead - clipStart))
+    : 0;
+  const displayedItem =
+    item && sequence
+      ? evaluateTimelineItem(item, clipStart + localTime)
+      : null;
+  const textSize =
+    displayedItem?.kind === "text"
+      ? textItemSize(displayedItem)
+      : { width: 0, height: 0 };
+
+  const tree = item
+    ? buildEffectTree(item, {
+        isAudioOnly,
+        canSeparateAudio,
+        textSizingFixed: (item.text?.sizing ?? "auto") === "fixed",
+        includeNestedSequence: Boolean(nestedSequence),
+      })
+    : buildSequenceTree();
   const rows = flattenVisible(tree, treeExpanded);
-  const pps = timelineWidth / duration;
   const playheadLocal = localTime;
-  const playheadInClip = playhead >= clipStart && playhead <= clipStart + duration;
+  const playheadInClip =
+    Boolean(item) && playhead >= clipStart && playhead <= clipStart + duration;
 
   const patch = (next: Partial<Omit<TimelineItem, "id">>) => {
+    if (!item || !sequence || !track) return;
     patchItem(sequence.id, track.id, item.id, next, {
       mergeKey: `effects:${item.id}`,
     });
   };
 
   const putKeyframe = (path: string, value: JsonValue) => {
+    if (!item) return;
     const selectedTarget = [...selectedKeyframeIds]
       .reverse()
       .map((key) => key.split("|"))
@@ -654,6 +1268,7 @@ export const EffectsPanel = () => {
   };
 
   const removeKeyframeAtPlayhead = (path: string) => {
+    if (!item) return;
     const frames = (item.keyframes?.[path] ?? []).filter(
       (frame) => Math.abs(timeToSeconds(frame.time) - localTime) >= 0.0005,
     );
@@ -663,12 +1278,14 @@ export const EffectsPanel = () => {
     patch({ keyframes: Object.keys(next).length ? next : undefined });
     store.updateSession({
       selectedKeyframeIds: selectedKeyframeIds.filter(
-        (key) => key !== keyframePointId(item.id, path, secondsToTime(localTime)),
+        (key) =>
+          key !== keyframePointId(item.id, path, secondsToTime(localTime)),
       ),
     });
   };
 
   const toggleAnimation = (path: string) => {
+    if (!item) return;
     if (isPathAnimated(item, path)) {
       const next = disablePathAnimation(item, path, localTime);
       patch(next);
@@ -682,13 +1299,39 @@ export const EffectsPanel = () => {
     patch(enablePathAnimation(item, path, localTime));
   };
 
+  const setSequencePropertyValue = (property: EffectProperty, raw: JsonValue) => {
+    if (!settingsSequence) return;
+    const value =
+      property.displayScale && typeof raw === "number"
+        ? raw / property.displayScale
+        : raw;
+    const next = sequencePatchForPath(property.path, value);
+    if (!next) return;
+    const labels: Record<string, string> = {
+      name: "Rename sequence",
+      width: "Sequence width",
+      height: "Sequence height",
+      frameRate: "Sequence frame rate",
+      sampleRate: "Sequence sample rate",
+      background: "Sequence background",
+      transparentBackground: "Sequence transparency",
+    };
+    const key = property.path.replace("sequence.", "");
+    patchSequenceSettings(store, settingsSequence, next, labels[key] ?? "Update sequence");
+  };
+
   const setPropertyValue = (property: EffectProperty, raw: JsonValue) => {
+    if (property.path.startsWith("sequence.")) {
+      setSequencePropertyValue(property, raw);
+      return;
+    }
+    if (!item) return;
     const value =
       property.displayScale && typeof raw === "number"
         ? raw / property.displayScale
         : raw;
     const next = patchForPropertyValue(item, property.path, value);
-    if (isPathAnimated(item, property.path)) {
+    if (isPathAnimated(item, property.path) && property.animatable !== false) {
       patch({
         ...next,
         keyframes: upsertKeyframeAtTime(item, property.path, localTime, value),
@@ -698,8 +1341,73 @@ export const EffectsPanel = () => {
     patch(next);
   };
 
+  const alignClip = (
+    axis: "horizontal" | "vertical",
+    alignment: "start" | "center" | "end",
+  ) => {
+    if (!item || !sequence || !displayedItem) return;
+    const transform = displayedItem.transform;
+    const shapeData = displayedItem.shape?.data as
+      | { width?: number; height?: number }
+      | undefined;
+    const drawnSize =
+      item.kind === "drawing" ? drawingSize(displayedItem.drawing) : null;
+    const clipWidth =
+      item.kind === "text"
+        ? textSize.width
+        : item.kind === "shape"
+          ? (shapeData?.width ?? 340)
+          : item.kind === "drawing"
+            ? drawnSize!.width
+            : focusedAsset?.kind === "media"
+              ? (focusedAsset.metadata?.width ?? 400)
+              : 400;
+    const clipHeight =
+      item.kind === "text"
+        ? textSize.height
+        : item.kind === "shape"
+          ? (shapeData?.height ?? 340)
+          : item.kind === "drawing"
+            ? drawnSize!.height
+            : focusedAsset?.kind === "media"
+              ? (focusedAsset.metadata?.height ?? 225)
+              : 225;
+    const rotation = (transform.rotation * Math.PI) / 180;
+    const scaledWidth = clipWidth * Math.abs(transform.scale.x);
+    const scaledHeight = clipHeight * Math.abs(transform.scale.y);
+    const boundsWidth =
+      scaledWidth * Math.abs(Math.cos(rotation)) +
+      scaledHeight * Math.abs(Math.sin(rotation));
+    const boundsHeight =
+      scaledWidth * Math.abs(Math.sin(rotation)) +
+      scaledHeight * Math.abs(Math.cos(rotation));
+    const extent = axis === "horizontal" ? boundsWidth : boundsHeight;
+    const canvasExtent =
+      axis === "horizontal" ? sequence.width : sequence.height;
+    const value =
+      alignment === "start"
+        ? extent / 2
+        : alignment === "center"
+          ? canvasExtent / 2
+          : canvasExtent - extent / 2;
+    patch({
+      transform: {
+        ...transform,
+        position: {
+          ...transform.position,
+          [axis === "horizontal" ? "x" : "y"]: value,
+        },
+      },
+    });
+  };
+
+  const flipClip = (axis: FlipAxis) => {
+    if (!item) return;
+    patch(flippedScalePatch(item, axis));
+  };
+
   const setSelectedEasing = (easing: KeyframeEasing) => {
-    if (!selectedKeyframeIds.length) return;
+    if (!sequence || !selectedKeyframeIds.length) return;
     const selected = new Set(selectedKeyframeIds);
     const commands: ProjectCommand[] = [];
     for (const candidateTrack of sequence.tracks)
@@ -742,23 +1450,26 @@ export const EffectsPanel = () => {
   };
 
   const selectedKeyframeSet = new Set(selectedKeyframeIds);
-  const selectedEasings = [
-    ...new Set(
-      Object.entries(item.keyframes ?? {}).flatMap(([path, frames]) =>
-        frames.flatMap((frame) =>
-          selectedKeyframeSet.has(keyframePointId(item.id, path, frame.time))
-            ? [frame.easing]
-            : [],
+  const selectedEasings = item
+    ? [
+        ...new Set(
+          Object.entries(item.keyframes ?? {}).flatMap(([path, frames]) =>
+            frames.flatMap((frame) =>
+              selectedKeyframeSet.has(keyframePointId(item.id, path, frame.time))
+                ? [frame.easing]
+                : [],
+            ),
+          ),
         ),
-      ),
-    ),
-  ];
+      ]
+    : [];
 
   const beginKeyframeDrag = (
     event: React.PointerEvent<HTMLElement>,
     anchorKey: string,
     keys: string[],
   ) => {
+    if (!item) return;
     event.preventDefault();
     event.stopPropagation();
     const selected = new Set(keys);
@@ -831,12 +1542,24 @@ export const EffectsPanel = () => {
   ) => {
     const local = Math.max(
       0,
-      Math.min(duration, ((clientX - bounds.left) / Math.max(1, bounds.width)) * duration),
+      Math.min(
+        duration,
+        ((clientX - bounds.left) / Math.max(1, bounds.width)) * duration,
+      ),
     );
     store.updateSession({
       playhead: secondsToTime(clipStart + local),
       ...(options?.clearSelection ? { selectedKeyframeIds: [] } : {}),
     });
+  };
+
+  const seekLocalFromClientX = (
+    clientX: number,
+    options?: { clearSelection?: boolean },
+  ) => {
+    const content = keyframeContentRef.current;
+    if (!content) return;
+    seekLocal(clientX, content.getBoundingClientRect(), options);
   };
 
   const hitTestKeyframeMarquee = (
@@ -875,7 +1598,7 @@ export const EffectsPanel = () => {
     ];
 
   const beginKeyframeMarquee = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (!item || event.button !== 0) return;
     if ((event.target as HTMLElement).closest("[data-keyframe-ids]")) return;
     event.preventDefault();
     event.stopPropagation();
@@ -927,9 +1650,7 @@ export const EffectsPanel = () => {
       const dx = Math.abs(currentX - startX);
       const dy = Math.abs(currentY - startY);
       if (dx < MARQUEE_THRESHOLD && dy < MARQUEE_THRESHOLD) {
-        const timelineBounds = timelineRef.current?.getBoundingClientRect();
-        if (timelineBounds)
-          seekLocal(startX, timelineBounds, { clearSelection: !additive });
+        seekLocalFromClientX(startX, { clearSelection: !additive });
         return;
       }
       applyHits();
@@ -952,13 +1673,14 @@ export const EffectsPanel = () => {
     };
   })();
 
-  const tickCount = Math.max(2, Math.min(8, Math.floor(timelineWidth / 64)));
+  const tickCount = Math.max(2, Math.min(24, Math.floor(contentWidth / 64)));
   const ticks = Array.from({ length: tickCount + 1 }, (_, index) => {
     const time = (index / tickCount) * duration;
-    return { time, left: (index / tickCount) * timelineWidth };
+    return { time, left: (index / tickCount) * contentWidth };
   });
 
   const removeAppliedEffect = (effectId: string) => {
+    if (!item) return;
     patch({
       effects: removeEffectInstance(item.effects ?? [], effectId),
       keyframes: stripEffectKeyframes(item.keyframes, effectId),
@@ -966,6 +1688,7 @@ export const EffectsPanel = () => {
   };
 
   const toggleAppliedEffect = (effectId: string, enabled: boolean) => {
+    if (!item) return;
     patch({ effects: setEffectEnabled(item.effects ?? [], effectId, enabled) });
   };
 
@@ -987,29 +1710,367 @@ export const EffectsPanel = () => {
     });
   };
 
+  const renderButtonGroup = (property: EffectProperty) => {
+    if (!property.buttons) return null;
+    if (property.buttons === "separate-audio") {
+      return (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="h-6 px-2 text-[10px]"
+          onClick={() =>
+            item &&
+            separateAudio(item.id).catch((error) =>
+              window.alert(
+                error instanceof Error
+                  ? error.message
+                  : "Could not separate audio.",
+              ),
+            )
+          }
+        >
+          <AudioLinesIcon className="size-3" /> Separate
+        </Button>
+      );
+    }
+    if (property.buttons === "mute") {
+      const muted = item?.audio?.muted ?? false;
+      return (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant={muted ? "secondary" : "ghost"}
+          className="size-5"
+          aria-label={muted ? "Unmute clip" : "Mute clip"}
+          onClick={() =>
+            item &&
+            patch({
+              audio: {
+                volume: item.audio?.volume ?? 1,
+                muted: !muted,
+                pan: item.audio?.pan ?? 0,
+              },
+            })
+          }
+        >
+          {muted ? (
+            <VolumeXIcon className="size-3" />
+          ) : (
+            <Volume2Icon className="size-3" />
+          )}
+        </Button>
+      );
+    }
+    if (property.buttons === "flip") {
+      const scale = displayedItem?.transform.scale ?? item?.transform.scale;
+      return (
+        <div className="flex overflow-hidden rounded-md bg-muted">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant={scale && scale.x < 0 ? "secondary" : "ghost"}
+            className="size-5 rounded-none"
+            aria-label="Flip horizontal"
+            title={`Flip horizontal (${flipHorizontalShortcut})`}
+            onClick={() => flipClip("x")}
+          >
+            <FlipHorizontal2Icon className="size-3" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant={scale && scale.y < 0 ? "secondary" : "ghost"}
+            className="size-5 rounded-none border-l"
+            aria-label="Flip vertical"
+            title={`Flip vertical (${flipVerticalShortcut})`}
+            onClick={() => flipClip("y")}
+          >
+            <FlipVertical2Icon className="size-3" />
+          </Button>
+        </div>
+      );
+    }
+    if (property.buttons === "align-h" || property.buttons === "align-v") {
+      const horizontal = property.buttons === "align-h";
+      const entries = horizontal
+        ? ([
+            ["start", "Align left", AlignStartVerticalIcon],
+            ["center", "Align horizontal center", AlignCenterVerticalIcon],
+            ["end", "Align right", AlignEndVerticalIcon],
+          ] as const)
+        : ([
+            ["start", "Align top", AlignStartHorizontalIcon],
+            ["center", "Align vertical center", AlignCenterHorizontalIcon],
+            ["end", "Align bottom", AlignEndHorizontalIcon],
+          ] as const);
+      return (
+        <div className="flex overflow-hidden rounded-md bg-muted">
+          {entries.map(([alignment, label, Icon], index) => (
+            <Button
+              key={alignment}
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className={`size-5 rounded-none ${index ? "border-l" : ""}`}
+              aria-label={label}
+              title={label}
+              onClick={() =>
+                alignClip(horizontal ? "horizontal" : "vertical", alignment)
+              }
+            >
+              <Icon className="size-3" />
+            </Button>
+          ))}
+        </div>
+      );
+    }
+    if (property.buttons === "text-align") {
+      const current = item?.text?.style.align ?? "left";
+      return (
+        <div className="flex overflow-hidden rounded-md bg-muted">
+          {(
+            [
+              ["left", "Align text left", AlignStartVerticalIcon],
+              ["center", "Align text center", AlignCenterVerticalIcon],
+              ["right", "Align text right", AlignEndVerticalIcon],
+            ] as const
+          ).map(([align, label, Icon], index) => (
+            <Button
+              key={align}
+              type="button"
+              size="icon-xs"
+              variant={current === align ? "secondary" : "ghost"}
+              className={`size-5 rounded-none ${index ? "border-l" : ""}`}
+              aria-label={label}
+              title={label}
+              onClick={() => setPropertyValue(property, align)}
+            >
+              <Icon className="size-3" />
+            </Button>
+          ))}
+        </div>
+      );
+    }
+    if (property.buttons === "text-valign") {
+      const current = item?.text?.style.verticalAlign ?? "top";
+      return (
+        <div className="flex overflow-hidden rounded-md bg-muted">
+          {(
+            [
+              ["top", "Align text top", AlignStartHorizontalIcon],
+              ["middle", "Align text middle", AlignCenterHorizontalIcon],
+              ["bottom", "Align text bottom", AlignEndHorizontalIcon],
+            ] as const
+          ).map(([verticalAlign, label, Icon], index) => (
+            <Button
+              key={verticalAlign}
+              type="button"
+              size="icon-xs"
+              variant={current === verticalAlign ? "secondary" : "ghost"}
+              className={`size-5 rounded-none ${index ? "border-l" : ""}`}
+              aria-label={label}
+              title={label}
+              onClick={() => setPropertyValue(property, verticalAlign)}
+            >
+              <Icon className="size-3" />
+            </Button>
+          ))}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderValueControl = (node: EffectProperty) => {
+    if (node.control === "transitions" && item) {
+      return (
+        <div className="w-full overflow-y-auto py-1" style={{ maxHeight: TRANSITIONS_HEIGHT - 4 }}>
+          <TransitionGrid
+            selectedId={
+              item.transitionOut?.definitionId ??
+              item.transitionIn?.definitionId ??
+              "cross-dissolve"
+            }
+            onSelect={(definitionId) => {
+              const definition = TRANSITIONS.find(
+                (entry) => entry.id === definitionId,
+              );
+              if (!definition || !sequence || !track) return;
+              store.dispatch({
+                type: "item/update",
+                sequenceId: sequence.id,
+                trackId: track.id,
+                itemId: item.id,
+                patch: {
+                  name: definition.name,
+                  transitionOut: transitionFor(
+                    definition.id,
+                    timeToSeconds(item.range.duration),
+                    item.transitionOut?.parameters.automatic === true,
+                  ),
+                  transitionIn: undefined,
+                },
+              });
+            }}
+          />
+        </div>
+      );
+    }
+    if (node.control === "buttons") return renderButtonGroup(node);
+
+    const sourceItem = displayedItem ?? item;
+    const raw =
+      node.path.startsWith("sequence.") && settingsSequence
+        ? readSequenceValue(settingsSequence, node.path)
+        : sourceItem
+          ? readDisplayedValue(sourceItem, node, textSize)
+          : undefined;
+    const displayValue =
+      typeof raw === "number" && node.displayScale
+        ? raw * node.displayScale
+        : raw;
+
+    if (node.control === "text" && typeof displayValue === "string") {
+      return (
+        <div className="min-w-0 flex-1 py-1 [&_textarea]:min-h-14">
+          <PcTextArea
+            value={displayValue}
+            rows={2}
+            onChange={(content) => setPropertyValue(node, content)}
+          />
+        </div>
+      );
+    }
+    if (node.control === "string" && typeof displayValue === "string") {
+      return (
+        <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
+          <PcText
+            value={displayValue}
+            onChange={(next) => setPropertyValue(node, next)}
+          />
+        </div>
+      );
+    }
+    if (node.control === "font" && typeof displayValue === "string") {
+      return (
+        <div className="min-w-0 flex-1">
+          <FontPicker
+            value={displayValue}
+            onChange={(fontFamily) => setPropertyValue(node, fontFamily)}
+          />
+        </div>
+      );
+    }
+    if (node.control === "select") {
+      const stringValue =
+        displayValue === undefined || displayValue === null
+          ? null
+          : String(displayValue);
+      let options = node.options ?? [];
+      if (node.path === "text.style.fontWeight" && item?.text) {
+        const available = fontEntryFor(item.text.style.fontFamily)?.weights;
+        if (available)
+          options = options.filter((option) =>
+            available.includes(Number(option.value)),
+          );
+      }
+      return (
+        <Select
+          value={stringValue}
+          onValueChange={(value) => value && setPropertyValue(node, value)}
+        >
+          <SelectTrigger size="sm" className="h-6 w-full min-w-0 text-[10px]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      );
+    }
+    if (node.control === "color" && typeof displayValue === "string") {
+      return (
+        <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
+          <PcColor
+            value={displayValue}
+            onChange={(color) => setPropertyValue(node, color)}
+          />
+        </div>
+      );
+    }
+    if (node.control === "boolean") {
+      return (
+        <input
+          type="checkbox"
+          className="size-3.5 accent-primary"
+          checked={Boolean(displayValue)}
+          aria-label={node.label}
+          onChange={(event) => setPropertyValue(node, event.target.checked)}
+        />
+      );
+    }
+    if (typeof displayValue === "number") {
+      return (
+        <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
+          <PcNumber
+            variant="bare"
+            min={node.min}
+            max={node.max}
+            step={node.step ?? 1}
+            value={node.displayScale ? Math.round(displayValue) : displayValue}
+            onChange={(next) => setPropertyValue(node, next)}
+          />
+        </div>
+      );
+    }
+    return <span className="text-[10px] text-muted-foreground">—</span>;
+  };
+
+  const headerTitle = item
+    ? item.name
+    : (sequence?.name ?? "Sequence");
+  const headerSubtitle = item
+    ? animated
+      ? `${formatClipTime(0)} – ${formatClipTime(duration)}`
+      : item.kind
+    : "Sequence settings";
+
+  const canDropEffects = Boolean(
+    item && sequence && track && !isTransitionItem(item),
+  );
+
   return (
     <div
       className={`flex h-full min-h-0 flex-col ${effectDropActive ? "ring-2 ring-inset ring-primary" : ""}`}
       onDragEnter={(event) => {
-        if (acceptEffectDrop(event)) setEffectDropActive(true);
+        if (canDropEffects && acceptEffectDrop(event)) setEffectDropActive(true);
       }}
       onDragOver={(event) => {
-        acceptEffectDrop(event);
+        if (canDropEffects) acceptEffectDrop(event);
       }}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node))
           setEffectDropActive(false);
       }}
-      onDrop={addDroppedEffect}
+      onDrop={canDropEffects ? addDroppedEffect : undefined}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
         <div className="min-w-0">
-          <p className="truncate text-xs font-semibold text-foreground">{item.name}</p>
-          <p className="text-[10px] text-muted-foreground">
-            {formatClipTime(0)} – {formatClipTime(duration)}
+          <p className="truncate text-xs font-semibold text-foreground">
+            {headerTitle}
+          </p>
+          <p
+            className={`text-[10px] text-muted-foreground ${!animated && item ? "uppercase" : ""}`}
+          >
+            {headerSubtitle}
           </p>
         </div>
-        {selectedKeyframeIds.length > 0 && (
+        {animated && selectedKeyframeIds.length > 0 && (
           <div className="flex shrink-0 items-center gap-2">
             <span className="text-[10px] text-muted-foreground">Easing</span>
             <Select
@@ -1034,20 +2095,26 @@ export const EffectsPanel = () => {
           </div>
         )}
       </div>
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div
-          className="shrink-0 overflow-y-auto border-r border-border"
-          style={{ width: TREE_WIDTH }}
+          className={`min-h-0 overflow-y-auto ${animated ? "shrink-0 border-r border-border" : "min-w-0 flex-1"}`}
+          style={animated ? { width: TREE_WIDTH } : undefined}
         >
-          <div style={{ height: RULER_HEIGHT }} className="border-b border-border" />
+          {animated ? (
+            <div
+              style={{ height: RULER_HEIGHT }}
+              className="border-b border-border"
+            />
+          ) : null}
           {rows.map(({ node, depth }) => {
+            const rowPadRight = animated ? "pr-2" : "pr-4";
             if (node.kind === "group") {
               const open = treeExpanded.has(node.id);
               const effectEnabled = node.appliedEffectEnabled !== false;
               return (
                 <div
                   key={node.id}
-                  className="flex items-center gap-0.5 border-b border-border/60"
+                  className={`flex items-center gap-0.5 border-b border-border/60 ${rowPadRight}`}
                   style={{ height: ROW_HEIGHT, paddingLeft: 6 + depth * 10 }}
                 >
                   <button
@@ -1083,7 +2150,9 @@ export const EffectsPanel = () => {
                             ? `Disable ${node.label}`
                             : `Enable ${node.label}`
                         }
-                        title={effectEnabled ? "Disable effect" : "Enable effect"}
+                        title={
+                          effectEnabled ? "Disable effect" : "Enable effect"
+                        }
                         onClick={() =>
                           toggleAppliedEffect(
                             node.appliedEffectId!,
@@ -1101,10 +2170,12 @@ export const EffectsPanel = () => {
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        className="mr-1 size-5 shrink-0 text-muted-foreground hover:text-destructive"
+                        className="size-5 shrink-0 text-muted-foreground hover:text-destructive"
                         aria-label={`Delete ${node.label}`}
                         title={`Delete ${node.label}`}
-                        onClick={() => removeAppliedEffect(node.appliedEffectId!)}
+                        onClick={() =>
+                          removeAppliedEffect(node.appliedEffectId!)
+                        }
                       >
                         <Trash2Icon className="size-3" />
                       </Button>
@@ -1113,89 +2184,80 @@ export const EffectsPanel = () => {
                 </div>
               );
             }
-            const animatable = node.animatable !== false;
-            const animated = animatable && isPathAnimated(item, node.path);
-            const raw = readDisplayedValue(displayedItem, node);
+            const animatable = animated && node.animatable !== false;
+            const pathAnimated =
+              animatable && item ? isPathAnimated(item, node.path) : false;
+            const raw =
+              node.path.startsWith("sequence.") && settingsSequence
+                ? readSequenceValue(settingsSequence, node.path)
+                : displayedItem
+                  ? readDisplayedValue(displayedItem, node, textSize)
+                  : undefined;
             const hasPoint = Boolean(
-              item.keyframes?.[node.path]?.some(
-                (frame) => Math.abs(timeToSeconds(frame.time) - localTime) < 0.0005,
+              item?.keyframes?.[node.path]?.some(
+                (frame) =>
+                  Math.abs(timeToSeconds(frame.time) - localTime) < 0.0005,
               ),
             );
-            const displayValue =
-              typeof raw === "number" && node.displayScale
-                ? raw * node.displayScale
-                : raw;
+            const tall =
+              node.control === "text" || node.control === "transitions";
+            const valueWidth = animated
+              ? VALUE_WIDTH_ANIMATED
+              : VALUE_WIDTH_STATIC;
+            const controlWidth = tall
+              ? "min-w-0 flex-1"
+              : "flex shrink-0 items-center justify-end gap-0.5";
             return (
               <div
                 key={node.id}
-                className="flex items-center gap-0.5 border-b border-border/60 px-1"
-                style={{ height: ROW_HEIGHT, paddingLeft: 6 + depth * 10 }}
+                className={`flex border-b border-border/60 px-1 ${rowPadRight} ${tall ? "items-start py-0.5" : "items-center gap-0.5"}`}
+                style={{
+                  height: rowHeight(node),
+                  paddingLeft: 6 + depth * 10,
+                }}
               >
-                {animatable ? (
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    className="size-5 shrink-0"
-                    aria-label={
-                      animated
-                        ? `Disable ${node.label} animation`
-                        : `Enable ${node.label} animation`
-                    }
-                    title={
-                      animated
-                        ? "Stopwatch on — edits create keyframes"
-                        : "Stopwatch off — static value"
-                    }
-                    onClick={() => toggleAnimation(node.path)}
-                  >
-                    <TimerIcon
-                      className={`size-3 ${animated ? "text-primary" : "text-muted-foreground"}`}
-                    />
-                  </Button>
-                ) : (
-                  <span className="size-5 shrink-0" aria-hidden />
-                )}
-                <span className="min-w-0 flex-1 truncate text-[11px] text-foreground">
-                  {node.label}
-                </span>
-                <div className="flex w-[88px] shrink-0 items-center justify-end gap-0.5">
-                  {node.control === "color" && typeof displayValue === "string" ? (
-                    <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
-                      <PcColor
-                        value={displayValue}
-                        onChange={(color) => setPropertyValue(node, color)}
-                      />
-                    </div>
-                  ) : node.control === "boolean" ? (
-                    <input
-                      type="checkbox"
-                      className="size-3.5 accent-primary"
-                      checked={Boolean(displayValue)}
-                      aria-label={node.label}
-                      onChange={(event) =>
-                        setPropertyValue(node, event.target.checked)
+                {animated ? (
+                  animatable ? (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      className="size-5 shrink-0"
+                      aria-label={
+                        pathAnimated
+                          ? `Disable ${node.label} animation`
+                          : `Enable ${node.label} animation`
                       }
-                    />
-                  ) : typeof displayValue === "number" ? (
-                    <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
-                      <PcNumber
-                        variant="bare"
-                        min={node.min}
-                        max={node.max}
-                        step={node.step ?? 1}
-                        value={
-                          node.displayScale
-                            ? Math.round(displayValue)
-                            : displayValue
-                        }
-                        onChange={(next) => setPropertyValue(node, next)}
+                      title={
+                        pathAnimated
+                          ? "Stopwatch on — edits create keyframes"
+                          : "Stopwatch off — static value"
+                      }
+                      onClick={() => toggleAnimation(node.path)}
+                    >
+                      <TimerIcon
+                        className={`size-3 ${pathAnimated ? "text-primary" : "text-muted-foreground"}`}
                       />
-                    </div>
+                    </Button>
                   ) : (
-                    <span className="text-[10px] text-muted-foreground">—</span>
-                  )}
-                  {animated && (
+                    <span className="size-5 shrink-0" aria-hidden />
+                  )
+                ) : null}
+                {!tall ? (
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-foreground">
+                    {node.label}
+                  </span>
+                ) : (
+                  <span className="w-16 shrink-0 pt-1.5 text-[11px] text-foreground">
+                    {node.label}
+                  </span>
+                )}
+                <div
+                  className={controlWidth}
+                  style={tall ? undefined : { width: valueWidth }}
+                >
+                  {renderValueControl(node)}
+                  {pathAnimated && (
                     <Button
                       type="button"
                       size="icon-xs"
@@ -1224,162 +2286,221 @@ export const EffectsPanel = () => {
             );
           })}
         </div>
-        <div
-          ref={timelineRef}
-          className="relative min-w-0 flex-1 select-none overflow-hidden"
-        >
+        {animated && item ? (
           <div
-            className="relative border-b border-border bg-muted/20"
-            style={{ height: RULER_HEIGHT }}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              const bounds = event.currentTarget.getBoundingClientRect();
-              seekLocal(event.clientX, bounds, { clearSelection: true });
-              const move = (moveEvent: PointerEvent) =>
-                seekLocal(moveEvent.clientX, bounds);
-              const stop = () => {
-                window.removeEventListener("pointermove", move);
-                window.removeEventListener("pointerup", stop);
-              };
-              window.addEventListener("pointermove", move);
-              window.addEventListener("pointerup", stop, { once: true });
-            }}
+            ref={timelineRef}
+            className="relative flex w-0 min-w-0 flex-1 flex-col select-none overflow-hidden"
           >
-            {ticks.map((tick) => (
+            <div
+              ref={keyframeScrollRef}
+              className="skx-zoom-scroll relative min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto"
+              onScroll={(event) => {
+                setKeyframeScrollLeft(event.currentTarget.scrollLeft);
+              }}
+            >
               <div
-                key={tick.time}
-                className="absolute top-0 h-full border-l border-border/70"
-                style={{ left: tick.left }}
+                ref={keyframeContentRef}
+                className="relative min-h-full overflow-hidden"
+                style={{ width: contentWidth }}
               >
-                <span className="absolute top-3 left-0.5 text-[9px] text-muted-foreground">
-                  {formatClipTime(tick.time)}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div
-            ref={lanesRef}
-            className="relative overflow-y-auto"
-            style={{ height: `calc(100% - ${RULER_HEIGHT}px)` }}
-            onPointerDown={beginKeyframeMarquee}
-          >
-            {marqueeStyle ? (
-              <div
-                className="pointer-events-none fixed z-[100] border border-primary bg-primary/15"
-                style={{
-                  left: marqueeStyle.left,
-                  top: marqueeStyle.top,
-                  width: marqueeStyle.width,
-                  height: marqueeStyle.height,
-                }}
-              />
-            ) : null}
-            {rows.map(({ node }) => {
-              if (node.kind === "group")
-                return (
-                  <div
-                    key={`lane-${node.id}`}
-                    className="border-b border-border/60 bg-muted/10"
-                    style={{ height: ROW_HEIGHT }}
-                  />
-                );
-              const frames = (item.keyframes?.[node.path] ?? []).map((frame) => {
-                const id = keyframePointId(item.id, node.path, frame.time);
-                if (!drag?.keys.includes(id)) return frame;
-                const nextTime = Math.max(
-                  0,
-                  Math.min(duration, timeToSeconds(frame.time) + drag.timeDelta),
-                );
-                return { ...frame, time: secondsToTime(nextTime) };
-              });
-              return (
                 <div
-                  key={`lane-${node.id}`}
-                  className="relative border-b border-border/60"
-                  style={{ height: ROW_HEIGHT }}
+                  className="sticky top-0 z-20 overflow-hidden border-b border-border bg-muted/20"
+                  style={{ height: RULER_HEIGHT }}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    const bounds = event.currentTarget.getBoundingClientRect();
+                    seekLocal(event.clientX, bounds, { clearSelection: true });
+                    const move = (moveEvent: PointerEvent) =>
+                      seekLocal(moveEvent.clientX, bounds);
+                    const stop = () => {
+                      window.removeEventListener("pointermove", move);
+                      window.removeEventListener("pointerup", stop);
+                    };
+                    window.addEventListener("pointermove", move);
+                    window.addEventListener("pointerup", stop, { once: true });
+                  }}
                 >
-                  <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border/80" />
-                  {frames.map((frame, index) => {
-                    const source = (item.keyframes?.[node.path] ?? [])[index] ?? frame;
-                    const time = timeToSeconds(frame.time);
-                    const id = keyframePointId(item.id, node.path, source.time);
-                    const selected =
-                      selectedKeyframeIds.includes(id) || drag?.keys.includes(id);
-                    const left = Math.max(4, Math.min(timelineWidth - 4, time * pps));
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        data-keyframe-ids={JSON.stringify([id])}
-                        aria-label={`${node.label} keyframe at ${formatClipTime(time)}`}
-                        title={`${node.label} · ${formatClipTime(time)}`}
-                        className="absolute top-1/2 z-10 flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
-                        style={{ left }}
-                        onPointerDown={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const already = selectedKeyframeIds.includes(id);
-                          const nextSelection = event.shiftKey
-                            ? already
-                              ? selectedKeyframeIds.filter((key) => key !== id)
-                              : [...selectedKeyframeIds, id]
-                            : already && selectedKeyframeIds.length
-                              ? selectedKeyframeIds
-                              : [id];
-                          store.updateSession({
-                            selectedKeyframeIds: nextSelection,
-                            selectedItemIds: [item.id],
-                            focusedItemId: item.id,
-                          });
-                          if (event.shiftKey && already) return;
-                          beginKeyframeDrag(
-                            event,
-                            id,
-                            nextSelection.includes(id) ? nextSelection : [id],
-                          );
-                        }}
-                        onDoubleClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          store.updateSession({
-                            playhead: secondsToTime(clipStart + time),
-                            selectedKeyframeIds: [id],
-                            selectedItemIds: [item.id],
-                            focusedItemId: item.id,
-                          });
-                        }}
+                  {ticks.map((tick, index) => (
+                    <div
+                      key={tick.time}
+                      className="absolute top-0 h-full border-l border-border/70"
+                      style={{ left: tick.left }}
+                    >
+                      <span
+                        className={`absolute top-3 text-[9px] text-muted-foreground ${
+                          index === ticks.length - 1
+                            ? "right-0.5 left-auto"
+                            : "left-0.5"
+                        }`}
                       >
-                        <span
-                          className={`block size-2.5 rotate-45 border shadow-sm ${
-                            selected
-                              ? "border-background bg-primary"
-                              : "border-foreground/80 bg-background"
-                          }`}
+                        {formatClipTime(tick.time)}
+                      </span>
+                    </div>
+                  ))}
+                  {playheadInClip && (
+                    <div
+                      className="pointer-events-none absolute top-0 z-30 w-px bg-primary"
+                      style={{
+                        left: playheadLocal * pps,
+                        height: RULER_HEIGHT,
+                      }}
+                    >
+                      <div className="absolute top-0 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-primary" />
+                    </div>
+                  )}
+                </div>
+                <div
+                  ref={lanesRef}
+                  className="relative"
+                  onPointerDown={beginKeyframeMarquee}
+                >
+                  {marqueeStyle ? (
+                    <div
+                      className="pointer-events-none fixed z-[100] border border-primary bg-primary/15"
+                      style={{
+                        left: marqueeStyle.left,
+                        top: marqueeStyle.top,
+                        width: marqueeStyle.width,
+                        height: marqueeStyle.height,
+                      }}
+                    />
+                  ) : null}
+                  {rows.map(({ node }) => {
+                    if (node.kind === "group")
+                      return (
+                        <div
+                          key={`lane-${node.id}`}
+                          className="border-b border-border/60 bg-muted/10"
+                          style={{ height: ROW_HEIGHT }}
                         />
-                      </button>
+                      );
+                    const frames = (item.keyframes?.[node.path] ?? []).map(
+                      (frame) => {
+                        const id = keyframePointId(
+                          item.id,
+                          node.path,
+                          frame.time,
+                        );
+                        if (!drag?.keys.includes(id)) return frame;
+                        const nextTime = Math.max(
+                          0,
+                          Math.min(
+                            duration,
+                            timeToSeconds(frame.time) + drag.timeDelta,
+                          ),
+                        );
+                        return { ...frame, time: secondsToTime(nextTime) };
+                      },
+                    );
+                    return (
+                      <div
+                        key={`lane-${node.id}`}
+                        className="relative border-b border-border/60"
+                        style={{ height: rowHeight(node) }}
+                      >
+                        <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border/80" />
+                        {node.animatable !== false &&
+                          frames.map((frame, index) => {
+                            const source =
+                              (item.keyframes?.[node.path] ?? [])[index] ??
+                              frame;
+                            const time = timeToSeconds(frame.time);
+                            const id = keyframePointId(
+                              item.id,
+                              node.path,
+                              source.time,
+                            );
+                            const selected =
+                              selectedKeyframeIds.includes(id) ||
+                              drag?.keys.includes(id);
+                            const left = Math.max(
+                              4,
+                              Math.min(contentWidth - 4, time * pps),
+                            );
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                data-keyframe-ids={JSON.stringify([id])}
+                                aria-label={`${node.label} keyframe at ${formatClipTime(time)}`}
+                                title={`${node.label} · ${formatClipTime(time)}`}
+                                className="absolute top-1/2 z-10 flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
+                                style={{ left }}
+                                onPointerDown={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  const already =
+                                    selectedKeyframeIds.includes(id);
+                                  const nextSelection = event.shiftKey
+                                    ? already
+                                      ? selectedKeyframeIds.filter(
+                                          (key) => key !== id,
+                                        )
+                                      : [...selectedKeyframeIds, id]
+                                    : already && selectedKeyframeIds.length
+                                      ? selectedKeyframeIds
+                                      : [id];
+                                  store.updateSession({
+                                    selectedKeyframeIds: nextSelection,
+                                    selectedItemIds: [item.id],
+                                    focusedItemId: item.id,
+                                  });
+                                  if (event.shiftKey && already) return;
+                                  beginKeyframeDrag(
+                                    event,
+                                    id,
+                                    nextSelection.includes(id)
+                                      ? nextSelection
+                                      : [id],
+                                  );
+                                }}
+                                onDoubleClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  store.updateSession({
+                                    playhead: secondsToTime(clipStart + time),
+                                    selectedKeyframeIds: [id],
+                                    selectedItemIds: [item.id],
+                                    focusedItemId: item.id,
+                                  });
+                                }}
+                              >
+                                <span
+                                  className={`block size-2.5 rotate-45 border shadow-sm ${
+                                    selected
+                                      ? "border-background bg-primary"
+                                      : "border-foreground/80 bg-background"
+                                  }`}
+                                />
+                              </button>
+                            );
+                          })}
+                      </div>
                     );
                   })}
+                  {playheadInClip && (
+                    <div
+                      className="pointer-events-none absolute inset-y-0 z-20 w-px bg-primary"
+                      style={{ left: playheadLocal * pps }}
+                    >
+                      <div className="absolute -top-1 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-primary" />
+                    </div>
+                  )}
                 </div>
-              );
-            })}
-            {playheadInClip && (
-              <div
-                className="pointer-events-none absolute inset-y-0 z-20 w-px bg-primary"
-                style={{ left: playheadLocal * pps }}
-              >
-                <div className="absolute -top-1 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-primary" />
               </div>
-            )}
-          </div>
-          {playheadInClip && (
-            <div
-              className="pointer-events-none absolute top-0 z-30 w-px bg-primary"
-              style={{ left: playheadLocal * pps, height: RULER_HEIGHT }}
-            >
-              <div className="absolute top-0 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-primary" />
             </div>
-          )}
-        </div>
+            <ZoomScrollbar
+              contentSize={duration}
+              viewStart={keyframeViewStart}
+              viewSize={keyframeViewSize}
+              minViewSize={keyframeMinViewSize}
+              maxViewSize={keyframeMaxViewSize}
+              onChange={applyKeyframeView}
+              aria-label="Effect controls timeline zoom and scroll"
+              className="border-t border-border"
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

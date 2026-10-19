@@ -43,7 +43,27 @@ export type GraphicsDrawCommand = {
   effects: EffectInstance[] | undefined;
 };
 
-export type DrawCommand = MediaDrawCommand | GraphicsDrawCommand;
+/** Nested sequence painted offscreen, then placed like a graphics layer. */
+export type CompositionDrawCommand = {
+  kind: "composition";
+  itemId: string;
+  nested: SceneFrame;
+  /** Logical sequence size of the nested sequence (not CSS pixels). */
+  nestedWidth: number;
+  nestedHeight: number;
+  centerX: number;
+  centerY: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+  opacity: number;
+  effects: EffectInstance[] | undefined;
+};
+
+export type DrawCommand =
+  | MediaDrawCommand
+  | GraphicsDrawCommand
+  | CompositionDrawCommand;
 
 export type SceneFrame = {
   time: number;
@@ -94,25 +114,36 @@ export type CompositorAsset = {
   stillImage?: HTMLImageElement | null;
 };
 
+export type SceneSequence = {
+  id?: string;
+  width: number;
+  height: number;
+  tracks: Array<{
+    order: number;
+    visible: boolean;
+    kind: string;
+    items: TimelineItem[];
+  }>;
+};
+
 export type SceneBuildInput = {
-  sequence: {
-    width: number;
-    height: number;
-    tracks: Array<{
-      order: number;
-      visible: boolean;
-      kind: string;
-      items: TimelineItem[];
-    }>;
-  };
+  sequence: SceneSequence;
   time: number;
   mode: PlayheadMode;
   resolution: number;
   background: string;
   assets: Map<string, CompositorAsset>;
+  /** All project sequences for nested composition lookup. */
+  sequences?: Map<string, SceneSequence>;
+  /** Sequence backgrounds keyed by sequence id (falls back to `background`). */
+  sequenceBackgrounds?: Map<string, string>;
   hideDrawingAssetId?: string | null;
   /** When true, overlapping same-asset clips always request exact frames. */
   sharingAssetIds?: Set<string>;
   /** Fired when an async decode finishes so the compositor can repaint. */
   onFrameDecoded?: () => void;
+  /** Visited sequence ids while expanding compositions (cycle guard). */
+  visitedSequenceIds?: Set<string>;
+  /** Remaining recursion depth for nested compositions. */
+  compositionDepth?: number;
 };

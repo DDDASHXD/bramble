@@ -6,9 +6,12 @@ import {
   executeCommand,
   frameToTime,
   mediaTime,
+  sequenceDurationSeconds,
+  sequencesReferencing,
   timeToFrame,
   timeToSeconds,
   validateProject,
+  wouldCreateSequenceCycle,
 } from "./index";
 import {
   createEditorStore,
@@ -53,6 +56,8 @@ const sequence: Sequence = {
   width: 1920,
   height: 1080,
   sampleRate: 48000,
+  background: "#000000",
+  transparentBackground: false,
   tracks: [track],
   markers: [],
 };
@@ -85,7 +90,7 @@ describe("domain and time", () => {
 });
 
 describe("commands and history", () => {
-  it("keeps sequence output settings in sync with project settings", () => {
+  it("updates project defaults without rewriting sequence output settings", () => {
     const frameRate = { numerator: 30_000, denominator: 1001 };
     const result = executeCommand(project(), {
       type: "project/settings",
@@ -100,10 +105,10 @@ describe("commands and history", () => {
       sampleRate: 44_100,
     });
     expect(result.value.project.sequences[0]).toMatchObject({
-      width: 1080,
-      height: 1920,
-      frameRate,
-      sampleRate: 44_100,
+      width: 1920,
+      height: 1080,
+      frameRate: { numerator: 25, denominator: 1 },
+      sampleRate: 48000,
     });
   });
   it("adds, updates, splits, and removes timeline items", () => {
@@ -249,6 +254,34 @@ describe("commands and history", () => {
     expect(store.getState().project?.name).toBe("Test");
     expect(store.getState().project?.sequences[0]?.tracks[0]?.items).toHaveLength(0);
   });
+  it("merges adjacent transactions that share a mergeKey", () => {
+    const store = createEditorStore({}, { project: project() });
+    store.transaction([{ type: "item/add", sequenceId, trackId, item }], {
+      mergeKey: "group-move",
+    });
+    store.transaction(
+      [
+        {
+          type: "item/update",
+          sequenceId,
+          trackId,
+          itemId,
+          patch: {
+            transform: {
+              ...item.transform,
+              position: { x: 40, y: 10 },
+            },
+          },
+        },
+      ],
+      { mergeKey: "group-move" },
+    );
+    expect(
+      store.getState().project?.sequences[0]?.tracks[0]?.items[0]?.transform.position.x,
+    ).toBe(40);
+    store.undo();
+    expect(store.getState().project?.sequences[0]?.tracks[0]?.items).toHaveLength(0);
+  });
   it("prevents asset folder cycles", () => {
     const parent = {
       id: "asset_a" as AssetId,
@@ -381,5 +414,88 @@ describe("storage and plugins", () => {
         { radius: -1 },
       ).ok,
     ).toBe(false);
+  });
+});
+
+describe("nested sequences", () => {
+  const nestedId = "sequence_nested" as SequenceId;
+  const nested: Sequence = {
+    ...sequence,
+    id: nestedId,
+    name: "Nested",
+    tracks: [{ ...track, id: "track_nested" as TrackId, items: [] }],
+  };
+
+  it("computes sequence duration from item extents", () => {
+    const withItem: Sequence = {
+      ...sequence,
+      tracks: [
+        {
+          ...track,
+          items: [
+            {
+              ...item,
+              range: {
+                start: mediaTime(1_000_000),
+                duration: mediaTime(4_000_000),
+              },
+            },
+          ],
+        },
+      ],
+    };
+    expect(sequenceDurationSeconds(withItem)).toBe(5);
+    expect(sequenceDurationSeconds(sequence)).toBe(0);
+  });
+
+  it("detects composition cycles", () => {
+    const hostWithNested: Sequence = {
+      ...sequence,
+      tracks: [
+        {
+          ...track,
+          items: [
+            {
+              ...item,
+              id: "item_comp" as ItemId,
+              kind: "composition",
+              sequenceId: nestedId,
+            },
+          ],
+        },
+      ],
+    };
+    const project = {
+      ...createEmptyProject(projectId, "Test", "2026-01-01T00:00:00.000Z"),
+      sequences: [hostWithNested, nested],
+    };
+    expect(wouldCreateSequenceCycle(project, nestedId, sequenceId)).toBe(true);
+    expect(wouldCreateSequenceCycle(project, sequenceId, nestedId)).toBe(false);
+    expect(wouldCreateSequenceCycle(project, sequenceId, sequenceId)).toBe(true);
+    expect(sequencesReferencing(project, nestedId)).toEqual([sequenceId]);
+  });
+
+  it("navigates the sequence stack and restores playheads", () => {
+    const store = createEditorStore();
+    store.loadProject({
+      ...createEmptyProject(projectId, "Test", "2026-01-01T00:00:00.000Z"),
+      sequences: [sequence, nested],
+    });
+    expect(store.getState().session.sequenceNavStack).toEqual([sequenceId]);
+    store.updateSession({ playhead: mediaTime(2_000_000) });
+    store.openSequence(nestedId);
+    expect(store.getState().session.activeSequenceId).toBe(nestedId);
+    expect(store.getState().session.sequenceNavStack).toEqual([
+      sequenceId,
+      nestedId,
+    ]);
+    expect(store.getState().session.playhead.ticks).toBe(0);
+    store.updateSession({ playhead: mediaTime(3_000_000) });
+    store.popSequence();
+    expect(store.getState().session.activeSequenceId).toBe(sequenceId);
+    expect(store.getState().session.playhead.ticks).toBe(2_000_000);
+    expect(store.getState().session.playheadBySequenceId[nestedId]?.ticks).toBe(
+      3_000_000,
+    );
   });
 });

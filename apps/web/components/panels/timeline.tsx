@@ -31,6 +31,10 @@ import {
   EyeOffIcon,
   AudioLinesIcon,
   BlendIcon,
+  ClapperboardIcon,
+  ChevronRightIcon,
+  LockIcon,
+  UnlockIcon,
 } from "lucide-react";
 import { Button } from "@workspace/ui/components/button";
 import { Input } from "@workspace/ui/components/input";
@@ -131,10 +135,19 @@ import {
   parseEffectDrag,
 } from "@/lib/effects";
 import { TransitionLines } from "./transition-lines";
+import { ZoomScrollbar } from "../zoom-scrollbar";
+import {
+  normalizeWheelDelta,
+  zoomFactorFromWheelDelta,
+} from "@/lib/wheel";
 
 const HEADER = 144;
+const TIMELINE_PPS_BASE = 80;
+const TIMELINE_ZOOM_MIN = 0.5;
+const TIMELINE_ZOOM_MAX = 4;
 const sessionEqualsIgnoringPlayhead = (a: SessionState, b: SessionState) =>
   a.activeSequenceId === b.activeSequenceId &&
+  a.sequenceNavStack === b.sequenceNavStack &&
   a.selectedItemIds === b.selectedItemIds &&
   a.selectedKeyframeIds === b.selectedKeyframeIds &&
   a.focusedItemId === b.focusedItemId &&
@@ -431,9 +444,62 @@ const ClipFace = ({
   );
 };
 
+const NewTrackClipGhosts = ({
+  drag,
+  tracks,
+  pixelsPerSecond,
+}: {
+  drag: {
+    anchorStart: number;
+    previewStart: number;
+    items: Array<{
+      itemId: ItemId;
+      trackId: TrackId;
+      start: number;
+      duration: number;
+      kind: TimelineItem["kind"];
+    }>;
+  };
+  tracks: Track[];
+  pixelsPerSecond: number;
+}) => (
+  <div className="pointer-events-none absolute top-0 right-0 bottom-0 left-36 z-20">
+    {drag.items.map((draggedItem) => {
+      const sourceIndex = tracks.findIndex(
+        (candidate) => candidate.id === draggedItem.trackId,
+      );
+      const sourceTrack = sourceIndex >= 0 ? tracks[sourceIndex] : undefined;
+      const sourceItem = sourceTrack?.items.find(
+        (candidate) => candidate.id === draggedItem.itemId,
+      );
+      const previewStart =
+        draggedItem.start + drag.previewStart - drag.anchorStart;
+      return (
+        <div
+          key={draggedItem.itemId}
+          className="absolute top-0.5 h-4 max-h-[calc(100%-4px)] overflow-hidden rounded border border-primary shadow-sm"
+          style={{
+            left: previewStart * pixelsPerSecond,
+            width: Math.max(18, draggedItem.duration * pixelsPerSecond),
+            backgroundColor: clipFillColor(
+              trackSwatch(sourceTrack?.color, Math.max(0, sourceIndex)),
+              draggedItem.kind === "transition",
+            ),
+          }}
+        >
+          <p className="truncate px-1.5 text-[9px] font-medium leading-4 text-[color:var(--timeline-clip-ink)]">
+            {sourceItem?.name ?? "Clip"}
+          </p>
+        </div>
+      );
+    })}
+  </div>
+);
+
 export default function Timeline() {
   const store = useEditorStore();
   const sequence = useEditorSelector(selectActiveSequence);
+  const project = useEditorSelector((s) => s.project);
   const session = useEditorSelector((s) => s.session, sessionEqualsIgnoringPlayhead);
   const autoTransition = useEditorSelector((s) => s.preferences.autoTransition);
   const {
@@ -449,7 +515,17 @@ export default function Timeline() {
     importFiles,
     assets,
     separateAudio,
+    nestSelectionIntoNewSequence,
   } = useMediaWorkflow();
+  const sequenceBreadcrumb = React.useMemo(() => {
+    const stack = session.sequenceNavStack;
+    if (stack.length <= 1 || !project) return null;
+    return stack
+      .map((id) => project.sequences.find((candidate) => candidate.id === id))
+      .filter((candidate): candidate is NonNullable<typeof candidate> =>
+        Boolean(candidate),
+      );
+  }, [project, session.sequenceNavStack]);
   const [shapeMenu, setShapeMenu] = React.useState(false);
   const [drag, setDrag] = React.useState<{
     anchorItemId: ItemId;
@@ -505,6 +581,9 @@ export default function Timeline() {
   const timelineContent = React.useRef<HTMLDivElement>(null);
   const timelinePane = React.useRef<HTMLDivElement>(null);
   const markerRuler = React.useRef<HTMLDivElement>(null);
+  const pendingTimelineScrollLeft = React.useRef<number | null>(null);
+  const [timelineScrollLeft, setTimelineScrollLeft] = React.useState(0);
+  const [timelineViewportWidth, setTimelineViewportWidth] = React.useState(0);
   const selectedKeyframes = session.selectedKeyframeIds;
   const setSelectedKeyframes = React.useCallback(
     (next: string[] | ((current: string[]) => string[])) => {
@@ -653,6 +732,21 @@ export default function Timeline() {
     },
     [orderedTracks, sequence, store],
   );
+  const requestDeleteTrack = React.useCallback(
+    (track: Track, shiftHeld: boolean) => {
+      if (!sequence || orderedTracks.length === 1) return;
+      if (shiftHeld || track.items.length === 0) {
+        store.dispatch({
+          type: "track/remove",
+          sequenceId: sequence.id,
+          trackId: track.id,
+        });
+        return;
+      }
+      setDeleteTrack({ id: track.id, name: track.name });
+    },
+    [orderedTracks.length, sequence, store],
+  );
   const beginTrackResize = React.useCallback(
     (
       event: React.PointerEvent<HTMLDivElement>,
@@ -719,8 +813,8 @@ export default function Timeline() {
     },
     [sequence, store],
   );
-  const zoom = Math.max(0.5, session.timelineZoom);
-  const pps = 80 * zoom;
+  const zoom = Math.max(TIMELINE_ZOOM_MIN, session.timelineZoom);
+  const pps = TIMELINE_PPS_BASE * zoom;
   const duration =
     Math.max(
       15,
@@ -732,6 +826,105 @@ export default function Timeline() {
       ...(sequence?.markers.map((marker) => timeToSeconds(marker.time)) ?? [0]),
     ) + 2;
   const width = duration * pps;
+  React.useEffect(() => {
+    const pane = timelinePane.current;
+    if (!pane) return;
+    const update = () => setTimelineViewportWidth(pane.clientWidth);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [sequence?.id]);
+  React.useEffect(() => {
+    const pane = timelinePane.current;
+    if (!pane) return;
+    const onWheel = (event: WheelEvent) => {
+      const wheel = normalizeWheelDelta(event);
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const currentZoom = Math.max(
+          TIMELINE_ZOOM_MIN,
+          store.getState().session.timelineZoom,
+        );
+        const nextZoom = Math.min(
+          TIMELINE_ZOOM_MAX,
+          Math.max(
+            TIMELINE_ZOOM_MIN,
+            currentZoom * zoomFactorFromWheelDelta(wheel.deltaY),
+          ),
+        );
+        if (Math.abs(nextZoom - currentZoom) < 0.0001) return;
+        const rect = pane.getBoundingClientRect();
+        const pointerX = Math.max(HEADER, event.clientX - rect.left);
+        const currentPps = TIMELINE_PPS_BASE * currentZoom;
+        const timeAtPointer =
+          (pane.scrollLeft + pointerX - HEADER) / currentPps;
+        const nextPps = TIMELINE_PPS_BASE * nextZoom;
+        const nextScrollLeft = Math.max(
+          0,
+          timeAtPointer * nextPps - (pointerX - HEADER),
+        );
+        pendingTimelineScrollLeft.current = nextScrollLeft;
+        store.updateSession({
+          timelineZoom: nextZoom,
+          timelineScroll: { x: nextScrollLeft, y: pane.scrollTop },
+        });
+        return;
+      }
+      if (wheel.deltaX === 0 && wheel.deltaY === 0) return;
+      event.preventDefault();
+      pane.scrollLeft += wheel.deltaX;
+      pane.scrollTop += wheel.deltaY;
+      setTimelineScrollLeft(pane.scrollLeft);
+    };
+    pane.addEventListener("wheel", onWheel, { passive: false });
+    return () => pane.removeEventListener("wheel", onWheel);
+  }, [store]);
+  React.useLayoutEffect(() => {
+    const pane = timelinePane.current;
+    if (!pane || pendingTimelineScrollLeft.current === null) return;
+    pane.scrollLeft = pendingTimelineScrollLeft.current;
+    setTimelineScrollLeft(pane.scrollLeft);
+    pendingTimelineScrollLeft.current = null;
+  }, [zoom, width]);
+  const timelineViewportPx = Math.max(1, timelineViewportWidth - HEADER);
+  const timelineViewStart = timelineScrollLeft / pps;
+  const timelineViewSize = timelineViewportPx / pps;
+  const timelineMinViewSize =
+    timelineViewportPx / (TIMELINE_PPS_BASE * TIMELINE_ZOOM_MAX);
+  const timelineMaxViewSize =
+    timelineViewportPx / (TIMELINE_PPS_BASE * TIMELINE_ZOOM_MIN);
+  const applyTimelineView = React.useCallback(
+    (viewStart: number, viewSize: number) => {
+      const pane = timelinePane.current;
+      if (!pane) return;
+      const viewportPx = Math.max(1, pane.clientWidth - HEADER);
+      const nextZoom = Math.min(
+        TIMELINE_ZOOM_MAX,
+        Math.max(TIMELINE_ZOOM_MIN, viewportPx / (viewSize * TIMELINE_PPS_BASE)),
+      );
+      const nextPps = TIMELINE_PPS_BASE * nextZoom;
+      const actualViewSize = viewportPx / nextPps;
+      const maxStart = Math.max(0, duration - actualViewSize);
+      const nextStart = Math.min(Math.max(0, viewStart), maxStart);
+      const scrollLeft = nextStart * nextPps;
+      if (Math.abs(nextZoom - zoom) < 0.0001) {
+        pane.scrollLeft = scrollLeft;
+        setTimelineScrollLeft(pane.scrollLeft);
+        store.updateSession({
+          timelineScroll: { x: pane.scrollLeft, y: pane.scrollTop },
+        });
+        return;
+      }
+      pendingTimelineScrollLeft.current = scrollLeft;
+      store.updateSession({
+        timelineZoom: nextZoom,
+        timelineScroll: { x: scrollLeft, y: pane.scrollTop },
+      });
+    },
+    [duration, store, zoom],
+  );
   const placeTransition = (
     trackId: TrackId,
     start: number,
@@ -961,10 +1154,22 @@ export default function Timeline() {
       const trackRows = Array.from(
         document.querySelectorAll<HTMLElement>("[data-timeline-track]"),
       );
+      const trackCount = trackRows.length;
+      const laneLeft = () => {
+        const lane =
+          pointedElement?.closest<HTMLElement>("[data-timeline-lane]") ??
+          trackRows[0]?.querySelector<HTMLElement>("[data-timeline-lane]") ??
+          null;
+        return (
+          lane?.getBoundingClientRect().left ??
+          trackRows[0]?.getBoundingClientRect().left ??
+          0
+        );
+      };
       let insertionIndex = activeHotTarget
         ? Number(activeHotTarget.dataset.newTrackIndex)
         : null;
-      if (insertionIndex === null && trackRows.length) {
+      if (insertionIndex === null && trackCount) {
         const firstBounds = trackRows[0]!.getBoundingClientRect();
         if (Math.abs(event.clientY - firstBounds.top) <= 10) insertionIndex = 0;
         else {
@@ -977,14 +1182,13 @@ export default function Timeline() {
       }
       const updateGapPreview = () => {
         const anchor = drag.items.find((item) => item.itemId === drag.anchorItemId);
-        const timelineBounds = trackRows[0]?.getBoundingClientRect();
-        if (!anchor || !timelineBounds) return;
+        if (!anchor) return;
         const movingOffsets = drag.items.flatMap((item) => {
           const relativeStart = item.start - drag.anchorStart;
           return [relativeStart, relativeStart + item.duration];
         });
         const { start: snappedStart, guide } = snapStart(
-          (event.clientX - timelineBounds.left - drag.offset) / pps,
+          (event.clientX - laneLeft() - drag.offset) / pps,
           anchor.duration,
           drag.items.map((item) => item.itemId),
           movingOffsets,
@@ -1006,7 +1210,7 @@ export default function Timeline() {
         insertionIndex !== null &&
         Number.isFinite(insertionIndex) &&
         insertionIndex > 0 &&
-        insertionIndex < trackRows.length;
+        insertionIndex < trackCount;
       if (isBetweenTracks) {
         updateGapPreview();
         if (pendingNewTrackIndex.current !== insertionIndex) {
@@ -1035,7 +1239,11 @@ export default function Timeline() {
       const row = pointedElement?.closest<HTMLElement>("[data-timeline-track]");
       const targetTrackId =
         (row?.dataset.timelineTrack as TrackId | undefined) ?? drag.targetTrackId;
-      const bounds = row?.getBoundingClientRect();
+      const lane =
+        pointedElement?.closest<HTMLElement>("[data-timeline-lane]") ??
+        row?.querySelector<HTMLElement>("[data-timeline-lane]") ??
+        null;
+      const bounds = lane?.getBoundingClientRect() ?? row?.getBoundingClientRect();
       if (!bounds) return;
       const anchor = drag.items.find((item) => item.itemId === drag.anchorItemId);
       if (!anchor) return;
@@ -1050,8 +1258,14 @@ export default function Timeline() {
         const sourceIndex = sequence.tracks.findIndex(
           (track) => track.id === item.trackId,
         );
+        const source = sequence.tracks[sourceIndex];
         const destination = sequence.tracks[sourceIndex + trackDelta];
-        return destination && !destination.locked;
+        return (
+          source &&
+          !source.locked &&
+          destination &&
+          !destination.locked
+        );
       });
       if (!destinationsAreValid) return;
       const rawStart = (event.clientX - bounds.left - drag.offset) / pps;
@@ -1198,9 +1412,9 @@ export default function Timeline() {
     side: "left" | "right",
   ) => {
     e.stopPropagation();
-    const item = sequence.tracks
-      .find((t) => t.id === trackId)
-      ?.items.find((i) => i.id === itemId);
+    const track = sequence.tracks.find((candidate) => candidate.id === trackId);
+    if (!track || track.locked) return;
+    const item = track.items.find((i) => i.id === itemId);
     if (!item) return;
     const startX = e.clientX,
       start = timeToSeconds(item.range.start),
@@ -1505,7 +1719,9 @@ export default function Timeline() {
               variant="ghost"
               aria-label="Zoom out"
               onClick={() =>
-                store.updateSession({ timelineZoom: Math.max(0.5, zoom - 0.25) })
+                store.updateSession({
+                  timelineZoom: Math.max(TIMELINE_ZOOM_MIN, zoom - 0.25),
+                })
               }
             >
               <ZoomOutIcon />
@@ -1519,7 +1735,9 @@ export default function Timeline() {
               variant="ghost"
               aria-label="Zoom in"
               onClick={() =>
-                store.updateSession({ timelineZoom: Math.min(4, zoom + 0.25) })
+                store.updateSession({
+                  timelineZoom: Math.min(TIMELINE_ZOOM_MAX, zoom + 0.25),
+                })
               }
             >
               <ZoomInIcon />
@@ -1528,10 +1746,14 @@ export default function Timeline() {
           )}
         </AppPane>
       </TooltipProvider>
+      <div className="flex h-full min-w-0 flex-1 flex-col">
       <AppPane
         ref={timelinePane}
         data-editor-pane="timeline"
-        className="z-10 block h-full min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:after:ring-0"
+        className="skx-zoom-scroll z-10 block min-h-0 min-w-0 flex-1 overflow-auto border border-transparent p-0 select-none focus:border-primary focus:after:ring-0"
+        onScroll={(event) => {
+          setTimelineScrollLeft(event.currentTarget.scrollLeft);
+        }}
         onPointerDownCapture={(event) => {
           if (!(event.target instanceof Element)) return;
           if (event.target.closest("[data-timeline-track]")) return;
@@ -1540,11 +1762,40 @@ export default function Timeline() {
           event.currentTarget.focus({ preventScroll: true });
           rememberMediaPasteFocus(event.currentTarget);
         }}
+        onFocusCapture={() => {
+          const pane = timelinePane.current;
+          if (pane) rememberMediaPasteFocus(pane);
+        }}
       >
         <div className="relative flex min-h-full min-w-max shrink-0 flex-col">
         <div className="sticky top-0 z-30 flex h-9 min-w-max border-b border-border bg-card">
-          <div className="sticky left-0 z-40 flex w-36 items-center border-r border-border bg-card px-3 text-[10px] font-semibold">
-            {sequence.name}
+          <div className="sticky left-0 z-40 flex w-36 items-center gap-0.5 overflow-hidden border-r border-border bg-card px-2 text-[10px] font-semibold">
+            {sequenceBreadcrumb ? (
+              sequenceBreadcrumb.map((crumb, crumbIndex) => (
+                <React.Fragment key={crumb.id}>
+                  {crumbIndex > 0 ? (
+                    <ChevronRightIcon
+                      size={10}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`min-w-0 truncate ${
+                      crumbIndex === sequenceBreadcrumb.length - 1
+                        ? "text-foreground"
+                        : "font-medium text-muted-foreground hover:text-foreground"
+                    }`}
+                    disabled={crumbIndex === sequenceBreadcrumb.length - 1}
+                    onClick={() => store.navigateSequenceStack(crumbIndex)}
+                  >
+                    {crumb.name}
+                  </button>
+                </React.Fragment>
+              ))
+            ) : (
+              <span className="truncate px-1">{sequence.name}</span>
+            )}
           </div>
           <div
             ref={markerRuler}
@@ -1652,57 +1903,75 @@ export default function Timeline() {
         >
           <div
             data-new-track-index={0}
-            className={`flex shrink-0 overflow-hidden border-b transition-all ${newTrackIndex === 0 ? "h-6 border-primary bg-primary/50" : "h-1 border-transparent"}`}
-            onDragEnter={(e) => {
-              e.preventDefault();
-              if (isEffectDrag(e.dataTransfer.types)) return;
-              if (!e.dataTransfer.types.includes("application/x-skx-track"))
-                setNewTrackIndex(0);
-            }}
-            onDragOver={(e) => e.preventDefault()}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node))
-                setNewTrackIndex(null);
-            }}
-            onDrop={async (e) => {
-              e.preventDefault();
-              if (isEffectDrag(e.dataTransfer.types)) return;
-              const bounds = e.currentTarget.getBoundingClientRect();
-              const sourceId = e.dataTransfer.getData(
-                "application/x-skx-track",
-              ) as TrackId;
-              if (sourceId) {
-                const source = orderedTracks.find(
-                  (candidate) => candidate.id === sourceId,
-                );
-                const first = orderedTracks[0];
-                if (source && first && source.id !== first.id)
-                  store.transaction(
-                    [
-                      {
-                        type: "track/update",
-                        sequenceId: sequence.id,
-                        trackId: source.id,
-                        patch: { order: first.order },
-                      },
-                      {
-                        type: "track/update",
-                        sequenceId: sequence.id,
-                        trackId: first.id,
-                        patch: { order: source.order },
-                      },
-                    ],
-                    { label: "Reorder tracks" },
-                  );
-                return;
-              }
-              await dropMediaOnNewTrack(e, 0, bounds);
-            }}
+            className={
+              newTrackIndex === 0
+                ? "relative z-10 flex h-6 shrink-0 overflow-hidden border-b border-primary bg-primary/50 transition-all"
+                : "relative z-10 h-0 shrink-0"
+            }
           >
+            <div
+              className={
+                newTrackIndex === 0
+                  ? "absolute inset-0"
+                  : "absolute inset-x-0 top-0 h-2"
+              }
+              onDragEnter={(e) => {
+                e.preventDefault();
+                if (isEffectDrag(e.dataTransfer.types)) return;
+                if (!e.dataTransfer.types.includes("application/x-skx-track"))
+                  setNewTrackIndex(0);
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node))
+                  setNewTrackIndex(null);
+              }}
+              onDrop={async (e) => {
+                e.preventDefault();
+                if (isEffectDrag(e.dataTransfer.types)) return;
+                const bounds = e.currentTarget.getBoundingClientRect();
+                const sourceId = e.dataTransfer.getData(
+                  "application/x-skx-track",
+                ) as TrackId;
+                if (sourceId) {
+                  const source = orderedTracks.find(
+                    (candidate) => candidate.id === sourceId,
+                  );
+                  const first = orderedTracks[0];
+                  if (source && first && source.id !== first.id)
+                    store.transaction(
+                      [
+                        {
+                          type: "track/update",
+                          sequenceId: sequence.id,
+                          trackId: source.id,
+                          patch: { order: first.order },
+                        },
+                        {
+                          type: "track/update",
+                          sequenceId: sequence.id,
+                          trackId: first.id,
+                          patch: { order: source.order },
+                        },
+                      ],
+                      { label: "Reorder tracks" },
+                    );
+                  return;
+                }
+                await dropMediaOnNewTrack(e, 0, bounds);
+              }}
+            />
             {newTrackIndex === 0 && (
-              <div className="sticky left-0 flex w-36 items-center justify-center gap-1 text-[10px] font-semibold text-primary-foreground">
+              <div className="pointer-events-none sticky left-0 flex w-36 items-center justify-center gap-1 text-[10px] font-semibold text-primary-foreground">
                 <PlusIcon size={12} /> New track
               </div>
+            )}
+            {drag && newTrackIndex === 0 && (
+              <NewTrackClipGhosts
+                drag={drag}
+                tracks={orderedTracks}
+                pixelsPerSecond={pps}
+              />
             )}
           </div>
           <DndContext
@@ -1753,6 +2022,105 @@ export default function Timeline() {
                               <p className="min-w-0 truncate text-[11px]">
                                 {track.name}
                               </p>
+                              <div className="flex items-center gap-0.5">
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={
+                                    track.visible ? "Hide track" : "Show track"
+                                  }
+                                  aria-pressed={!track.visible}
+                                  className={
+                                    track.visible
+                                      ? "text-muted-foreground"
+                                      : "text-primary"
+                                  }
+                                  onPointerDown={(event) => event.stopPropagation()}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    store.dispatch({
+                                      type: "track/update",
+                                      sequenceId: sequence.id,
+                                      trackId: track.id,
+                                      patch: { visible: !track.visible },
+                                    });
+                                  }}
+                                >
+                                  {track.visible ? (
+                                    <EyeIcon />
+                                  ) : (
+                                    <EyeOffIcon />
+                                  )}
+                                </Button>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={
+                                    track.muted ? "Unmute track" : "Mute track"
+                                  }
+                                  aria-pressed={track.muted}
+                                  className={
+                                    track.muted
+                                      ? "text-primary"
+                                      : "text-muted-foreground"
+                                  }
+                                  onPointerDown={(event) => event.stopPropagation()}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    store.dispatch({
+                                      type: "track/update",
+                                      sequenceId: sequence.id,
+                                      trackId: track.id,
+                                      patch: { muted: !track.muted },
+                                    });
+                                  }}
+                                >
+                                  {track.muted ? (
+                                    <VolumeXIcon />
+                                  ) : (
+                                    <Volume2Icon />
+                                  )}
+                                </Button>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={
+                                    track.locked ? "Unlock track" : "Lock track"
+                                  }
+                                  aria-pressed={track.locked}
+                                  className={
+                                    track.locked
+                                      ? "text-primary"
+                                      : "text-muted-foreground"
+                                  }
+                                  onPointerDown={(event) => event.stopPropagation()}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    store.dispatch({
+                                      type: "track/update",
+                                      sequenceId: sequence.id,
+                                      trackId: track.id,
+                                      patch: { locked: !track.locked },
+                                    });
+                                  }}
+                                >
+                                  {track.locked ? <LockIcon /> : <UnlockIcon />}
+                                </Button>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="Delete track"
+                                  disabled={orderedTracks.length === 1}
+                                  className="ml-auto text-muted-foreground"
+                                  onPointerDown={(event) => event.stopPropagation()}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    requestDeleteTrack(track, event.shiftKey);
+                                  }}
+                                >
+                                  <Trash2Icon />
+                                </Button>
+                              </div>
                             </div>
                             <TrackResizeHandle
                               edge="top"
@@ -1774,21 +2142,6 @@ export default function Timeline() {
                                 resetTrackHeight(event, track, "bottom")
                               }
                             />
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label="Delete track"
-                              disabled={orderedTracks.length === 1}
-                              onClick={() =>
-                                store.dispatch({
-                                  type: "track/remove",
-                                  sequenceId: sequence.id,
-                                  trackId: track.id,
-                                })
-                              }
-                            >
-                              <Trash2Icon />
-                            </Button>
                           </ContextMenuTrigger>
                           <ContextMenuContent>
                             <ContextMenuGroup>
@@ -1853,8 +2206,8 @@ export default function Timeline() {
                             <ContextMenuItem
                               variant="destructive"
                               disabled={orderedTracks.length === 1}
-                              onClick={() =>
-                                setDeleteTrack({ id: track.id, name: track.name })
+                              onClick={(event) =>
+                                requestDeleteTrack(track, event.shiftKey)
                               }
                             >
                               <Trash2Icon /> Delete track
@@ -1862,11 +2215,21 @@ export default function Timeline() {
                           </ContextMenuContent>
                         </ContextMenu>
                         <div
-                          data-timeline-track={track.id}
-                          className="relative bg-background/40"
+                          data-timeline-lane={track.id}
+                          className={`relative bg-background/40 ${
+                            track.visible ? "" : "opacity-40"
+                          } ${track.locked ? "cursor-not-allowed" : ""}`}
                           style={{ width }}
                           onDragOver={(e) => {
                             e.preventDefault();
+                            if (track.locked) {
+                              setAssetPreview(null);
+                              setTransitionPreview(null);
+                              setEffectDropTargetId(null);
+                              setActiveSnapGuide(null);
+                              e.dataTransfer.dropEffect = "none";
+                              return;
+                            }
                             // Effects target clips, not empty track time — no place ghost.
                             if (isEffectDrag(e.dataTransfer.types)) {
                               setAssetPreview(null);
@@ -1943,6 +2306,7 @@ export default function Timeline() {
                             setTransitionPreview(null);
                             setEffectDropTargetId(null);
                             setActiveSnapGuide(null);
+                            if (track.locked) return;
                             if (isEffectDrag(e.dataTransfer.types)) return;
                             if (dropTransitionAt(e, track, bounds.left)) return;
                             const id = e.dataTransfer.getData(
@@ -2011,6 +2375,7 @@ export default function Timeline() {
                               ),
                               selected = session.selectedItemIds.includes(item.id);
                             const transitionClip = item.kind === "transition";
+                            const compositionClip = item.kind === "composition";
                             const orderedItems = track.items.filter(
                               (candidate) => !isTransitionItem(candidate),
                             );
@@ -2033,6 +2398,8 @@ export default function Timeline() {
                                   render={<div />}
                                   data-timeline-item={item.id}
                                   className={`absolute overflow-hidden rounded border ${transitionClip ? "top-1/2 z-20 h-1/2 -translate-y-1/2" : "bottom-1 top-1"} ${
+                                    compositionClip ? "border-dashed" : ""
+                                  } ${
                                     effectDropTargetId === item.id
                                       ? "ring-2 ring-primary ring-offset-1 ring-offset-background"
                                       : selected
@@ -2043,7 +2410,9 @@ export default function Timeline() {
                                     left,
                                     width: w,
                                     opacity:
-                                      draggedItem && draggedDestination?.id !== track.id
+                                      draggedItem &&
+                                      (newTrackIndex !== null ||
+                                        draggedDestination?.id !== track.id)
                                         ? 0
                                         : 1,
                                     borderColor: trackSwatch(track.color, index),
@@ -2051,6 +2420,15 @@ export default function Timeline() {
                                       trackSwatch(track.color, index),
                                       transitionClip,
                                     ),
+                                  }}
+                                  onDoubleClick={(event) => {
+                                    if (
+                                      item.kind === "composition" &&
+                                      item.sequenceId
+                                    ) {
+                                      event.stopPropagation();
+                                      store.openSequence(item.sequenceId);
+                                    }
                                   }}
                                   onPointerDown={(e) => {
                                     if (e.button !== 0) return;
@@ -2077,9 +2455,11 @@ export default function Timeline() {
                                       focusedItemId: item.id,
                                       selectedKeyframeIds: [],
                                     });
+                                    if (track.locked) return;
                                     const draggedItems = sequence.tracks.flatMap(
-                                      (candidateTrack) =>
-                                        candidateTrack.items
+                                      (candidateTrack) => {
+                                        if (candidateTrack.locked) return [];
+                                        return candidateTrack.items
                                           .filter((candidate) =>
                                             selectedIds.includes(candidate.id),
                                           )
@@ -2091,8 +2471,10 @@ export default function Timeline() {
                                               candidate.range.duration,
                                             ),
                                             kind: candidate.kind,
-                                          })),
+                                          }));
+                                      },
                                     );
+                                    if (!draggedItems.length) return;
                                     const originX = e.clientX;
                                     const originY = e.clientY;
                                     const offset =
@@ -2280,6 +2662,27 @@ export default function Timeline() {
                                   <ContextMenuGroup>
                                     <ContextMenuLabel>{item.name}</ContextMenuLabel>
                                   </ContextMenuGroup>
+                                  {compositionClip && item.sequenceId ? (
+                                    <ContextMenuItem
+                                      onClick={() => {
+                                        if (item.sequenceId)
+                                          store.openSequence(item.sequenceId);
+                                      }}
+                                    >
+                                      <ClapperboardIcon /> Open sequence
+                                    </ContextMenuItem>
+                                  ) : null}
+                                  <ContextMenuItem
+                                    onClick={() =>
+                                      nestSelectionIntoNewSequence(
+                                        selected
+                                          ? session.selectedItemIds
+                                          : [item.id],
+                                      )
+                                    }
+                                  >
+                                    <ClapperboardIcon /> Add to new sequence
+                                  </ContextMenuItem>
                                   <ContextMenuItem
                                     disabled={
                                       timeToSeconds(store.getState().session.playhead) <=
@@ -2551,36 +2954,54 @@ export default function Timeline() {
                   {index < orderedTracks.length - 1 && (
                     <div
                       data-new-track-index={index + 1}
-                      className={`flex shrink-0 overflow-hidden border-b transition-all ${newTrackIndex === index + 1 ? "h-[22px] border-primary bg-primary/50" : "h-1 border-transparent"}`}
-                      onDragEnter={(e) => {
-                        e.preventDefault();
-                        if (isEffectDrag(e.dataTransfer.types)) return;
-                        if (e.dataTransfer.types.includes("application/x-skx-track"))
-                          return;
-                        if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                        newTrackTimer.current = setTimeout(
-                          () => setNewTrackIndex(index + 1),
-                          NEW_TRACK_HOVER_MS,
-                        );
-                      }}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDragLeave={() => {
-                        if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                        setNewTrackIndex(null);
-                      }}
-                      onDrop={async (e) => {
-                        e.preventDefault();
-                        if (isEffectDrag(e.dataTransfer.types)) return;
-                        const bounds = e.currentTarget.getBoundingClientRect();
-                        if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                        if (newTrackIndex !== index + 1) return;
-                        await dropMediaOnNewTrack(e, index + 1, bounds);
-                      }}
+                      className={
+                        newTrackIndex === index + 1
+                          ? "relative z-10 flex h-[22px] shrink-0 overflow-hidden border-b border-primary bg-primary/50 transition-all"
+                          : "relative z-10 h-0 shrink-0"
+                      }
                     >
+                      <div
+                        className={
+                          newTrackIndex === index + 1
+                            ? "absolute inset-0"
+                            : "absolute inset-x-0 top-0 h-3 -translate-y-1/2"
+                        }
+                        onDragEnter={(e) => {
+                          e.preventDefault();
+                          if (isEffectDrag(e.dataTransfer.types)) return;
+                          if (e.dataTransfer.types.includes("application/x-skx-track"))
+                            return;
+                          if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+                          newTrackTimer.current = setTimeout(
+                            () => setNewTrackIndex(index + 1),
+                            NEW_TRACK_HOVER_MS,
+                          );
+                        }}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDragLeave={() => {
+                          if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+                          setNewTrackIndex(null);
+                        }}
+                        onDrop={async (e) => {
+                          e.preventDefault();
+                          if (isEffectDrag(e.dataTransfer.types)) return;
+                          const bounds = e.currentTarget.getBoundingClientRect();
+                          if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
+                          if (newTrackIndex !== index + 1) return;
+                          await dropMediaOnNewTrack(e, index + 1, bounds);
+                        }}
+                      />
                       {newTrackIndex === index + 1 && (
-                        <div className="sticky left-0 flex w-36 items-center justify-center gap-1 text-[10px] font-semibold text-primary-foreground">
+                        <div className="pointer-events-none sticky left-0 flex w-36 items-center justify-center gap-1 text-[10px] font-semibold text-primary-foreground">
                           <PlusIcon size={12} /> New track
                         </div>
+                      )}
+                      {drag && newTrackIndex === index + 1 && (
+                        <NewTrackClipGhosts
+                          drag={drag}
+                          tracks={orderedTracks}
+                          pixelsPerSecond={pps}
+                        />
                       )}
                     </div>
                   )}
@@ -2590,7 +3011,7 @@ export default function Timeline() {
           </DndContext>
           <div
             data-new-track-index={orderedTracks.length}
-            className={`flex min-h-[4.5rem] flex-1 overflow-hidden border-b transition-colors ${
+            className={`relative flex min-h-[4.5rem] flex-1 overflow-hidden border-b transition-colors ${
               newTrackIndex === orderedTracks.length
                 ? "border-primary bg-primary/20"
                 : "border-transparent"
@@ -2624,9 +3045,16 @@ export default function Timeline() {
             }}
           >
             {newTrackIndex === orderedTracks.length && (
-              <div className="sticky left-0 flex h-6 w-36 items-center justify-center gap-1 self-start text-[10px] font-semibold text-primary-foreground">
+              <div className="pointer-events-none sticky left-0 flex h-6 w-36 items-center justify-center gap-1 self-start text-[10px] font-semibold text-primary-foreground">
                 <PlusIcon size={12} /> New track
               </div>
+            )}
+            {drag && newTrackIndex === orderedTracks.length && (
+              <NewTrackClipGhosts
+                drag={drag}
+                tracks={orderedTracks}
+                pixelsPerSecond={pps}
+              />
             )}
           </div>
         </div>
@@ -2636,6 +3064,17 @@ export default function Timeline() {
           ) : null}
         </div>
       </AppPane>
+      <ZoomScrollbar
+        contentSize={duration}
+        viewStart={timelineViewStart}
+        viewSize={timelineViewSize}
+        minViewSize={timelineMinViewSize}
+        maxViewSize={Math.max(timelineMaxViewSize, duration)}
+        onChange={applyTimelineView}
+        aria-label="Sequence timeline zoom and scroll"
+        className="border-t border-border"
+      />
+      </div>
       <AudioMeter />
       {markerMenu && markerMenuTarget && (
         <div
@@ -2796,12 +3235,17 @@ export default function Timeline() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete “{deleteTrack?.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>
+              Are you sure you want to delete “{deleteTrack?.name}”?
+            </AlertDialogTitle>
             <AlertDialogDescription>
               All clips on this track will also be deleted. This can be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
+            <p className="mr-auto self-center text-[10px] text-muted-foreground">
+              Hold Shift to skip this confirmation.
+            </p>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"

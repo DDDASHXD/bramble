@@ -12,3 +12,4 @@ export * from "./media";
 export * from "./jobs";
 export * from "./import-export";
 export * from "./keyframes";
+export * from "./sequences";

@@ -3,13 +3,17 @@
 import React from "react";
 import {
   collectDescendantAssetIds,
+  compositionItemsReferencing,
   createId,
   defaultTransform,
   secondsToTime,
   selectDestinationTrack,
   selectOrderedTracks,
+  selectRootSequence,
+  sequenceDuration,
   timeToSeconds,
   validateProject,
+  wouldCreateSequenceCycle,
   type AssetId,
   type AssetFolder,
   type AssetNode,
@@ -18,6 +22,7 @@ import {
   type EditorProject,
   type PenPath,
   type Sequence,
+  type SequenceAsset,
   type SequenceId,
   type ShapeGeometry,
   type TextContent,
@@ -26,6 +31,12 @@ import {
   type ProjectCommand,
   type ItemId,
 } from "@workspace/editor-core";
+import {
+  makeEmptyTracks,
+  makeSequence,
+  sequenceSettingsFromProject,
+  sequenceSettingsFromSequence,
+} from "./project-utils";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import { FfmpegClient, fetchBytes, toBlobUrl } from "@/lib/ffmpeg-client";
 import { VideoFrameSource } from "@/lib/video-frame-source";
@@ -38,6 +49,7 @@ import {
   rememberMediaPasteFocus,
 } from "@/lib/clipboard-media";
 import { clipTransitionFades, commandsForRemovingItems } from "@/lib/transitions";
+import { leftmostFitStart } from "@/lib/pack-clips";
 import { strFromU8, strToU8, unzip, zip } from "fflate";
 import {
   AlertDialog,
@@ -49,6 +61,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@workspace/ui/components/alert-dialog";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@workspace/ui/components/dialog";
+import { Button } from "@workspace/ui/components/button";
+import { Input } from "@workspace/ui/components/input";
 
 export type RuntimeAsset = {
   file: File;
@@ -114,6 +137,15 @@ type Workflow = {
   removeAsset(assetId: AssetId): void;
   removeAssets(assetIds: AssetId[]): void;
   createFolder(name: string, parentId?: AssetId | null): AssetId | null;
+  /** Create an empty sequence + browser SequenceAsset. Returns the sequence id. */
+  createSequence(parentId?: AssetId | null, name?: string): SequenceId | null;
+  /** Nest the current timeline selection into a new subsequence. */
+  nestSelectionIntoNewSequence(itemIds?: ItemId[]): SequenceId | null;
+  /** Asset id waiting for an immediate rename dialog (e.g. after New Sequence). */
+  pendingRenameAssetId: AssetId | null;
+  /** Ask the media browser to open its rename dialog for this asset. */
+  requestAssetRename(assetId: AssetId): void;
+  clearPendingRenameAsset(): void;
   moveAsset(assetId: AssetId, parentId: AssetId | null): void;
   moveAssets(assetIds: AssetId[], parentId: AssetId | null): void;
   browserClipboard: { mode: "copy" | "cut"; assetIds: AssetId[] } | null;
@@ -124,17 +156,24 @@ type Workflow = {
     getSelection: () => AssetId[];
     getPasteParent: () => AssetId | null;
     setSelection: (ids: AssetId[]) => void;
+    selectAll: () => void;
   } | null): void;
   copyBrowserAssets(assetIds?: AssetId[]): boolean;
   cutBrowserAssets(assetIds?: AssetId[]): boolean;
   pasteBrowserAssets(parentId?: AssetId | null): Promise<boolean>;
   duplicateBrowserAssets(assetIds?: AssetId[]): Promise<boolean>;
-  /** When the media browser is focused, handle Edit cut/copy/paste/duplicate. */
+  /** When the media browser is focused, handle Edit cut/copy/paste/duplicate/selectAll. */
   handleBrowserEditShortcut(
-    action: "cut" | "copy" | "paste" | "duplicate",
+    action: "cut" | "copy" | "paste" | "duplicate" | "selectAll",
   ): boolean | Promise<boolean>;
   registerCanvas(canvas: HTMLCanvasElement | null): void;
   registerFrameRenderer(renderer: ((time: number) => Promise<void>) | null): void;
+  /**
+   * Player registers sync hooks that lock the compositor to the main sequence for
+   * the whole encode (avoids racing React `exporting` / store updates).
+   */
+  registerExportSetup(setup: (() => void) | null): void;
+  registerExportTeardown(teardown: (() => void) | null): void;
   importFiles(
     files: FileList | File[],
     parentId?: AssetId | null,
@@ -194,6 +233,10 @@ type Workflow = {
   addTrack(order?: number): TrackId | undefined;
   removeSelected(): void;
   splitSelected(): void;
+  /** Open the stagger-clips dialog when two or more clips are selected. */
+  openStaggerClips(): void;
+  /** Pack selected clips left to the first gap that fits on each track. */
+  packSelectedToTrackStart(): void;
   duplicateSelected(itemIds?: ItemId[]): void;
   separateAudio(itemId?: string): Promise<void>;
   exportProject(options?: {
@@ -433,6 +476,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     (() => HTMLCanvasElement | null) | null
   >(null);
   const frameRendererRef = React.useRef<((time: number) => Promise<void>) | null>(null);
+  const exportSetupRef = React.useRef<(() => void) | null>(null);
+  const exportTeardownRef = React.useRef<(() => void) | null>(null);
   const exportAbortRef = React.useRef<AbortController | null>(null);
   const ffmpegRef = React.useRef<FfmpegClient | null>(null);
   const [settingsMatch, setSettingsMatch] = React.useState<{
@@ -445,6 +490,14 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   const [shapeToolPreset, setShapeToolPreset] = React.useState<ShapePreset | null>(
     null,
   );
+  const [pendingRenameAssetId, setPendingRenameAssetId] =
+    React.useState<AssetId | null>(null);
+  const requestAssetRename = React.useCallback((assetId: AssetId) => {
+    setPendingRenameAssetId(assetId);
+  }, []);
+  const clearPendingRenameAsset = React.useCallback(() => {
+    setPendingRenameAssetId(null);
+  }, []);
   const activeTool = useEditorSelector((state) => state.session.activeTool);
   React.useEffect(() => {
     if (activeTool !== "shape" && shapeToolPreset) setShapeToolPreset(null);
@@ -661,6 +714,22 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           }
         }
       }
+      if (asset?.kind === "sequence") {
+        commands.push({
+          type: "sequence/update",
+          sequenceId: asset.sequenceId,
+          patch: { name: nextName },
+        });
+        for (const ref of compositionItemsReferencing(project, asset.sequenceId)) {
+          commands.push({
+            type: "item/update",
+            sequenceId: ref.sequenceId,
+            trackId: ref.trackId,
+            itemId: ref.item.id,
+            patch: { name: nextName },
+          });
+        }
+      }
       const result = store.transaction(commands, { label: "Rename asset" });
       if (!result.ok) window.alert(result.error.message);
     },
@@ -685,19 +754,39 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       const removedIds = new Set(
         roots.flatMap((id) => collectDescendantAssetIds(project.assets, id)),
       );
+      const removedSequenceIds = new Set(
+        project.assets
+          .filter(
+            (asset): asset is SequenceAsset =>
+              asset.kind === "sequence" && removedIds.has(asset.id),
+          )
+          .map((asset) => asset.sequenceId),
+      );
       const commands: ProjectCommand[] = [
         ...project.sequences.flatMap((sequence) =>
           commandsForRemovingItems(
             sequence,
             sequence.tracks.flatMap((track) =>
               track.items
-                .filter((item) => item.assetId && removedIds.has(item.assetId))
+                .filter(
+                  (item) =>
+                    (item.assetId && removedIds.has(item.assetId)) ||
+                    (item.kind === "composition" &&
+                      item.sequenceId &&
+                      removedSequenceIds.has(item.sequenceId)),
+                )
                 .map((item) => ({ trackId: track.id, itemId: item.id })),
             ),
           ),
         ),
         ...roots.map(
           (assetId): ProjectCommand => ({ type: "asset/remove", assetId }),
+        ),
+        ...[...removedSequenceIds].map(
+          (sequenceId): ProjectCommand => ({
+            type: "sequence/remove",
+            sequenceId,
+          }),
         ),
       ];
       const label =
@@ -706,9 +795,25 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           : project.assets.find((asset) => asset.id === roots[0])?.kind ===
               "folder"
             ? "Delete folder"
-            : "Delete media";
+            : project.assets.find((asset) => asset.id === roots[0])?.kind ===
+                "sequence"
+              ? "Delete sequence"
+              : "Delete media";
       const result = store.transaction(commands, { label });
       if (!result.ok) return window.alert(result.error.message);
+      const session = store.getState().session;
+      if (
+        session.activeSequenceId &&
+        removedSequenceIds.has(session.activeSequenceId)
+      ) {
+        const rootId = store.getState().project?.sequences[0]?.id ?? null;
+        if (rootId) store.openSequence(rootId);
+        else
+          store.updateSession({
+            activeSequenceId: null,
+            sequenceNavStack: [],
+          });
+      }
       if (previewAssetId && removedIds.has(previewAssetId)) {
         setPreviewAssetId(null);
         if (playerTab === "preview") setPlayerTab("timeline");
@@ -724,6 +829,233 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   const removeAsset = React.useCallback(
     (assetId: AssetId) => removeAssets([assetId]),
     [removeAssets],
+  );
+
+  const nextSequenceName = React.useCallback(() => {
+    const project = store.getState().project;
+    const used = new Set(
+      (project?.sequences ?? []).map((sequence) => sequence.name),
+    );
+    let index = 1;
+    while (used.has(`Sequence ${index}`)) index += 1;
+    return `Sequence ${index}`;
+  }, [store]);
+
+  const createSequence = React.useCallback(
+    (parentId: AssetId | null = null, name?: string): SequenceId | null => {
+      const state = store.getState();
+      const project = state.project;
+      if (!project) return null;
+      if (parentId !== null) {
+        const parent = project.assets.find((asset) => asset.id === parentId);
+        if (!parent || parent.kind !== "folder") return null;
+      }
+      const nextName = name?.trim() || nextSequenceName();
+      const active = project.sequences.find(
+        (candidate) => candidate.id === state.session.activeSequenceId,
+      );
+      const settings = active
+        ? sequenceSettingsFromSequence(active)
+        : sequenceSettingsFromProject(project.settings, true);
+      // Match active/original sequence output; default new bins to transparent for nesting.
+      const sequence = makeSequence(nextName, {
+        ...settings,
+        transparentBackground: true,
+      });
+      const siblings = project.assets.filter(
+        (asset) => asset.parentId === parentId,
+      );
+      const order =
+        siblings.reduce((max, asset) => Math.max(max, asset.order), -1) + 1;
+      const asset: SequenceAsset = {
+        id: createId("AssetId"),
+        kind: "sequence",
+        parentId,
+        name: nextName,
+        order,
+        sequenceId: sequence.id,
+      };
+      const result = store.transaction(
+        [
+          { type: "sequence/add", sequence },
+          { type: "asset/add", asset },
+        ],
+        { label: "New sequence" },
+      );
+      if (!result.ok) {
+        window.alert(result.error.message);
+        return null;
+      }
+      requestAssetRename(asset.id);
+      return sequence.id;
+    },
+    [nextSequenceName, requestAssetRename, store],
+  );
+
+  const nestSelectionIntoNewSequence = React.useCallback(
+    (itemIds?: ItemId[]): SequenceId | null => {
+      const state = store.getState();
+      const project = state.project;
+      const hostId = state.session.activeSequenceId;
+      if (!project || !hostId) return null;
+      const host = project.sequences.find((sequence) => sequence.id === hostId);
+      if (!host) return null;
+
+      const selectedIds = new Set(
+        itemIds?.length ? itemIds : state.session.selectedItemIds,
+      );
+      if (!selectedIds.size) return null;
+
+      type Located = {
+        track: (typeof host.tracks)[number];
+        item: TimelineItem;
+        trackOrder: number;
+      };
+      const located: Located[] = [];
+      for (const track of host.tracks) {
+        for (const item of track.items) {
+          if (!selectedIds.has(item.id)) continue;
+          if (item.kind === "transition") continue;
+          located.push({ track, item, trackOrder: track.order });
+        }
+      }
+      if (!located.length) return null;
+
+      const minStart = Math.min(
+        ...located.map((entry) => timeToSeconds(entry.item.range.start)),
+      );
+      const maxEnd = Math.max(
+        ...located.map(
+          (entry) =>
+            timeToSeconds(entry.item.range.start) +
+            timeToSeconds(entry.item.range.duration),
+        ),
+      );
+      const span = Math.max(0.001, maxEnd - minStart);
+
+      const trackOrders = [...new Set(located.map((entry) => entry.trackOrder))].sort(
+        (a, b) => a - b,
+      );
+      const orderToIndex = new Map(
+        trackOrders.map((order, index) => [order, index]),
+      );
+
+      const nextName = nextSequenceName();
+      const nested = makeSequence(nextName, {
+        ...sequenceSettingsFromSequence(host),
+        transparentBackground: true,
+      });
+      nested.tracks = makeEmptyTracks(Math.max(2, trackOrders.length));
+      for (let index = 0; index < trackOrders.length; index += 1) {
+        const track = nested.tracks[index];
+        if (!track) continue;
+        const sourceOrder = trackOrders[index]!;
+        const sourceTrack = located.find(
+          (entry) => entry.trackOrder === sourceOrder,
+        )?.track;
+        if (sourceTrack) {
+          track.name = sourceTrack.name;
+          track.kind = sourceTrack.kind;
+          track.height = sourceTrack.height;
+          track.color = sourceTrack.color;
+        }
+      }
+
+      for (const entry of located) {
+        const targetIndex = orderToIndex.get(entry.trackOrder) ?? 0;
+        const targetTrack = nested.tracks[targetIndex];
+        if (!targetTrack) continue;
+        targetTrack.items.push({
+          ...entry.item,
+          id: createId("ItemId"),
+          range: {
+            start: secondsToTime(
+              timeToSeconds(entry.item.range.start) - minStart,
+            ),
+            duration: entry.item.range.duration,
+          },
+        });
+      }
+
+      const rootSiblings = project.assets.filter(
+        (candidate) => candidate.parentId === null,
+      );
+      const asset: SequenceAsset = {
+        id: createId("AssetId"),
+        kind: "sequence",
+        parentId: null,
+        name: nextName,
+        order:
+          rootSiblings.reduce((max, candidate) => Math.max(max, candidate.order), -1) +
+          1,
+        sequenceId: nested.id,
+      };
+
+      const compositionId = createId("ItemId");
+      const compositionTrack =
+        located[0]?.track ??
+        host.tracks.find((track) => !track.locked) ??
+        host.tracks[0];
+      if (!compositionTrack) return null;
+
+      const duration = secondsToTime(span);
+      const composition: TimelineItem = {
+        id: compositionId,
+        kind: "composition",
+        name: nextName,
+        assetId: asset.id,
+        sequenceId: nested.id,
+        range: { start: secondsToTime(minStart), duration },
+        sourceRange: { start: secondsToTime(0), duration },
+        enabled: true,
+        transform: {
+          ...defaultTransform(),
+          position: { x: host.width / 2, y: host.height / 2 },
+        },
+        opacity: 1,
+        blendMode: "source-over",
+        effects: [],
+        masks: [],
+        audio: { volume: 1, muted: false, pan: 0 },
+        playbackRate: 1,
+      };
+
+      const removeCommands = commandsForRemovingItems(
+        host,
+        located.map((entry) => ({
+          trackId: entry.track.id,
+          itemId: entry.item.id,
+        })),
+      );
+
+      const commands: ProjectCommand[] = [
+        { type: "sequence/add", sequence: nested },
+        { type: "asset/add", asset },
+        ...removeCommands,
+        {
+          type: "item/add",
+          sequenceId: host.id,
+          trackId: compositionTrack.id,
+          item: composition,
+        },
+      ];
+
+      const result = store.transaction(commands, {
+        label: "Add to new sequence",
+      });
+      if (!result.ok) {
+        window.alert(result.error.message);
+        return null;
+      }
+      store.updateSession({
+        selectedItemIds: [compositionId],
+        focusedItemId: compositionId,
+        focusedTrackId: compositionTrack.id,
+      });
+      requestAssetRename(asset.id);
+      return nested.id;
+    },
+    [nextSequenceName, requestAssetRename, store],
   );
 
   const createFolder = React.useCallback(
@@ -746,8 +1078,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         order,
       };
       const result = store.dispatch(
-        { type: "asset/add", asset: folder },
-        { label: "New folder" },
+        { type: "asset/add", asset: folder },        { label: "New folder" },
       );
       if (!result.ok) {
         window.alert(result.error.message);
@@ -819,6 +1150,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     getSelection: () => AssetId[];
     getPasteParent: () => AssetId | null;
     setSelection: (ids: AssetId[]) => void;
+    selectAll: () => void;
   } | null>(null);
 
   const registerBrowserSelection = React.useCallback(
@@ -827,6 +1159,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         getSelection: () => AssetId[];
         getPasteParent: () => AssetId | null;
         setSelection: (ids: AssetId[]) => void;
+        selectAll: () => void;
       } | null,
     ) => {
       browserSelectionRef.current = handlers;
@@ -928,6 +1261,20 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
                 parentId: nextParent,
                 name: nextName,
                 order,
+              },
+            });
+            continue;
+          }
+          if (node.kind === "sequence") {
+            commands.push({
+              type: "asset/add",
+              asset: {
+                id: newId,
+                kind: "sequence",
+                parentId: nextParent,
+                name: nextName,
+                order,
+                sequenceId: node.sequenceId,
               },
             });
             continue;
@@ -1052,8 +1399,12 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   );
 
   const handleBrowserEditShortcut = React.useCallback(
-    (action: "cut" | "copy" | "paste" | "duplicate") => {
+    (action: "cut" | "copy" | "paste" | "duplicate" | "selectAll") => {
       if (mediaPasteFocusForAction().pane !== "browser") return false;
+      if (action === "selectAll") {
+        browserSelectionRef.current?.selectAll();
+        return true;
+      }
       if (action === "cut") return cutBrowserAssets();
       if (action === "copy") return copyBrowserAssets();
       if (action === "paste") return pasteBrowserAssets();
@@ -1346,6 +1697,59 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           text: asset.text,
           shape: asset.shape,
           drawing: asset.drawing,
+        };
+        store.dispatch({
+          type: "item/add",
+          sequenceId: sequence.id,
+          trackId: target.id,
+          item,
+        });
+        store.updateSession({
+          selectedItemIds: [item.id],
+          focusedItemId: item.id,
+          focusedTrackId: target.id,
+        });
+        return;
+      }
+
+      if (asset.kind === "sequence") {
+        const nested = state.project?.sequences.find(
+          (candidate) => candidate.id === asset.sequenceId,
+        );
+        if (!nested) return;
+        if (wouldCreateSequenceCycle(state.project!, sequence.id, nested.id)) {
+          window.alert("Cannot place a sequence inside itself.");
+          return;
+        }
+        const duration = sequenceDuration(nested);
+        const durationSeconds = timeToSeconds(duration);
+        const item: TimelineItem = {
+          id: createId("ItemId"),
+          kind: "composition",
+          name: asset.name,
+          assetId,
+          sequenceId: nested.id,
+          range: {
+            start: secondsToTime(end),
+            duration:
+              durationSeconds > 0 ? duration : secondsToTime(5),
+          },
+          sourceRange: {
+            start: secondsToTime(0),
+            duration:
+              durationSeconds > 0 ? duration : secondsToTime(5),
+          },
+          enabled: true,
+          transform: {
+            ...defaultTransform(),
+            position: { x: sequence.width / 2, y: sequence.height / 2 },
+          },
+          opacity: 1,
+          blendMode: "source-over",
+          effects: [],
+          masks: [],
+          audio: { volume: 1, muted: false, pan: 0 },
+          playbackRate: 1,
         };
         store.dispatch({
           type: "item/add",
@@ -2098,9 +2502,15 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       (s) => s.id === state.session.activeSequenceId,
     );
     if (!sequence) return;
+    const at = timeToSeconds(state.session.playhead);
     const commands = sequence.tracks.flatMap((t) =>
       t.items
-        .filter((i) => state.session.selectedItemIds.includes(i.id))
+        .filter((i) => {
+          if (!state.session.selectedItemIds.includes(i.id)) return false;
+          const start = timeToSeconds(i.range.start);
+          const end = start + timeToSeconds(i.range.duration);
+          return at > start && at < end;
+        })
         .map((i) => ({
           type: "item/split" as const,
           sequenceId: sequence.id,
@@ -2110,7 +2520,118 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           rightItemId: createId("ItemId"),
         })),
     );
-    if (commands.length) store.transaction(commands, { label: "Split clips" });
+    if (commands.length)
+      store.transaction(commands, {
+        label: commands.length > 1 ? "Split clips" : "Split clip",
+      });
+  }, [store]);
+
+  const [staggerOpen, setStaggerOpen] = React.useState(false);
+  const [staggerSeconds, setStaggerSeconds] = React.useState("1");
+  const [staggerDirection, setStaggerDirection] = React.useState<
+    "forward" | "backward"
+  >("forward");
+
+  const openStaggerClips = React.useCallback(() => {
+    if (store.getState().session.selectedItemIds.length < 2) return;
+    setStaggerSeconds("1");
+    setStaggerDirection("forward");
+    setStaggerOpen(true);
+  }, [store]);
+
+  const applyStaggerClips = React.useCallback(() => {
+    const offsetSeconds = Number.parseFloat(staggerSeconds.replace(",", "."));
+    if (!Number.isFinite(offsetSeconds) || offsetSeconds <= 0) return;
+    const state = store.getState();
+    const sequence = state.project?.sequences.find(
+      (s) => s.id === state.session.activeSequenceId,
+    );
+    if (!sequence) return;
+    const selected = new Set(state.session.selectedItemIds);
+    if (selected.size < 2) return;
+    const ordered = [...sequence.tracks]
+      .sort((a, b) => a.order - b.order)
+      .flatMap((track) => {
+        if (track.locked) return [];
+        return track.items
+          .filter(
+            (item) =>
+              selected.has(item.id) &&
+              item.kind !== "transition",
+          )
+          .map((item) => ({
+            trackId: track.id,
+            itemId: item.id,
+            start: timeToSeconds(item.range.start),
+          }))
+          .sort((a, b) => a.start - b.start);
+      });
+    if (ordered.length < 2) return;
+    const sign = staggerDirection === "forward" ? 1 : -1;
+    const commands = ordered.flatMap((entry, index) => {
+      if (index === 0) return [];
+      const nextStart = Math.max(0, entry.start + sign * index * offsetSeconds);
+      if (Math.abs(nextStart - entry.start) < 1e-9) return [];
+      return [
+        {
+          type: "item/move" as const,
+          sequenceId: sequence.id,
+          fromTrackId: entry.trackId,
+          toTrackId: entry.trackId,
+          itemId: entry.itemId,
+          start: secondsToTime(nextStart),
+        },
+      ];
+    });
+    if (!commands.length) return;
+    store.transaction(commands, { label: "Stagger clips" });
+    setStaggerOpen(false);
+  }, [staggerDirection, staggerSeconds, store]);
+
+  const packSelectedToTrackStart = React.useCallback(() => {
+    const state = store.getState();
+    const sequence = state.project?.sequences.find(
+      (candidate) => candidate.id === state.session.activeSequenceId,
+    );
+    if (!sequence) return;
+    const selected = new Set(state.session.selectedItemIds);
+    if (!selected.size) return;
+    const commands: ProjectCommand[] = [];
+    for (const track of sequence.tracks) {
+      if (track.locked) continue;
+      const movers = track.items
+        .filter((item) => selected.has(item.id) && item.kind !== "transition")
+        .map((item) => ({
+          itemId: item.id,
+          start: timeToSeconds(item.range.start),
+          duration: timeToSeconds(item.range.duration),
+        }))
+        .sort((a, b) => a.start - b.start);
+      if (!movers.length) continue;
+      const moverIds = new Set(movers.map((mover) => mover.itemId));
+      const occupied = track.items
+        .filter((item) => !moverIds.has(item.id))
+        .map((item) => ({
+          start: timeToSeconds(item.range.start),
+          duration: timeToSeconds(item.range.duration),
+        }));
+      for (const mover of movers) {
+        const nextStart = leftmostFitStart(mover.duration, mover.start, occupied);
+        if (Math.abs(nextStart - mover.start) > 1e-9) {
+          commands.push({
+            type: "item/move",
+            sequenceId: sequence.id,
+            fromTrackId: track.id,
+            toTrackId: track.id,
+            itemId: mover.itemId,
+            start: secondsToTime(nextStart),
+          });
+        }
+        occupied.push({ start: nextStart, duration: mover.duration });
+      }
+    }
+    if (!commands.length) return;
+    store.transaction(commands, { label: "Move to start of track" });
   }, [store]);
 
   const duplicateSelected = React.useCallback(
@@ -2297,6 +2818,9 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         await ffmpeg.load({ coreURL, wasmURL });
         signal.throwIfAborted();
         setExportProgress(0.1);
+        // Lock compositor to Main after async FFmpeg load — React may have
+        // reconfigured for the nested edit context while we were waiting.
+        exportSetupRef.current?.();
         const frameCount = Math.max(1, Math.ceil(duration * frameRate));
         for (let frame = 0; frame < frameCount; frame += 1) {
           signal.throwIfAborted();
@@ -2440,6 +2964,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
           ffmpeg.terminate();
           ffmpegRef.current = null;
         }
+        exportTeardownRef.current?.();
         setExporting(false);
       }
     },
@@ -2457,6 +2982,96 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     [],
   );
 
+  const registerExportSetup = React.useCallback((setup: (() => void) | null) => {
+    exportSetupRef.current = setup;
+  }, []);
+
+  const registerExportTeardown = React.useCallback(
+    (teardown: (() => void) | null) => {
+      exportTeardownRef.current = teardown;
+    },
+    [],
+  );
+
+  const collectExportAudioClips = React.useCallback(
+    (
+      host: Sequence,
+      options: {
+        gain?: number;
+        muted?: boolean;
+        visited?: Set<SequenceId>;
+        rateScale?: number;
+        /** Map a time on `host` onto the export (root) timeline. */
+        mapTime?: (hostSeconds: number) => number;
+      } = {},
+    ): ExportAudioClip[] => {
+      const gain = options.gain ?? 1;
+      const muted = options.muted ?? false;
+      const visited = options.visited ?? new Set<SequenceId>();
+      const rateScale = options.rateScale ?? 1;
+      const mapTime = options.mapTime ?? ((time: number) => time);
+      if (visited.has(host.id)) return [];
+      visited.add(host.id);
+      const project = store.getState().project;
+      const clips: ExportAudioClip[] = [];
+      for (const track of host.tracks) {
+        if (track.muted) continue;
+        for (const item of track.items) {
+          if (!item.enabled) continue;
+          if (item.kind === "composition" && item.sequenceId) {
+            const nested = project?.sequences.find(
+              (candidate) => candidate.id === item.sequenceId,
+            );
+            if (!nested) continue;
+            const nestedGain = gain * Math.max(0, item.audio?.volume ?? 1);
+            const nestedMuted = muted || (item.audio?.muted ?? false);
+            if (nestedMuted) continue;
+            const itemStart = timeToSeconds(item.range.start);
+            const itemRate = Math.max(0.05, item.playbackRate ?? 1);
+            const sourceStart = timeToSeconds(
+              item.sourceRange?.start ?? secondsToTime(0),
+            );
+            clips.push(
+              ...collectExportAudioClips(nested, {
+                gain: nestedGain,
+                muted: nestedMuted,
+                visited: new Set(visited),
+                rateScale: rateScale * itemRate,
+                mapTime: (nestedSeconds) => {
+                  const local = (nestedSeconds - sourceStart) / itemRate;
+                  return mapTime(itemStart + local);
+                },
+              }),
+            );
+            continue;
+          }
+          if (!item.assetId || item.audio?.muted || muted) continue;
+          const runtime = assetsRef.current.get(item.assetId);
+          if (!runtime?.waveform) continue;
+          const fades = clipTransitionFades(track, item);
+          const start = timeToSeconds(item.range.start);
+          const end = start + timeToSeconds(item.range.duration);
+          const timelineStart = mapTime(start);
+          const timelineEnd = mapTime(end);
+          clips.push({
+            file: runtime.file,
+            timelineStart,
+            timelineDuration: Math.max(0.001, timelineEnd - timelineStart),
+            sourceStart: timeToSeconds(
+              item.sourceRange?.start ?? secondsToTime(0),
+            ),
+            playbackRate: (item.playbackRate ?? 1) * rateScale,
+            volume: Math.max(0, (item.audio?.volume ?? 1) * gain),
+            fadeIn: fades.fadeIn,
+            fadeOut: fades.fadeOut,
+          });
+        }
+      }
+      return clips;
+    },
+    [store],
+  );
+
   const exportProject = React.useCallback(
     async (options?: {
       format?: "mp4" | "gif";
@@ -2470,9 +3085,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     }) => {
       const canvas = canvasRef.current;
       const state = store.getState();
-      const sequence = state.project?.sequences.find(
-        (candidate) => candidate.id === state.session.activeSequenceId,
-      );
+      // Always encode the root/main sequence, not a nested editing context.
+      const sequence = selectRootSequence(state);
       if (!canvas || !sequence || exporting) return;
       const duration = Math.max(
         0,
@@ -2502,35 +3116,14 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
             }
           : {
               ...options,
-              audioClips: sequence.tracks.flatMap((track) =>
-                track.muted
-                  ? []
-                  : track.items.flatMap((item) => {
-                      if (!item.assetId || !item.enabled || item.audio?.muted)
-                        return [];
-                      const runtime = assetsRef.current.get(item.assetId);
-                      if (!runtime?.waveform) return [];
-                      const fades = clipTransitionFades(track, item);
-                      return [
-                        {
-                          file: runtime.file,
-                          timelineStart: timeToSeconds(item.range.start),
-                          timelineDuration: timeToSeconds(item.range.duration),
-                          sourceStart: timeToSeconds(
-                            item.sourceRange?.start ?? secondsToTime(0),
-                          ),
-                          playbackRate: item.playbackRate ?? 1,
-                          volume: Math.max(0, item.audio?.volume ?? 1),
-                          fadeIn: fades.fadeIn,
-                          fadeOut: fades.fadeOut,
-                        },
-                      ];
-                    }),
-              ),
+              audioClips: collectExportAudioClips(sequence),
             };
       const frameRate = effectiveOptions?.fps ?? sequenceFrameRate;
       store.updateSession({ playhead: secondsToTime(0), playing: false });
       try {
+        // Synchronously point the compositor at Main before any frames encode.
+        // Do not rely on React `exporting` re-renders — those race FFmpeg startup.
+        exportSetupRef.current?.();
         await encodeCanvas(
           canvas,
           duration,
@@ -2545,7 +3138,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         store.updateSession({ playing: false });
       }
     },
-    [encodeCanvas, exporting, store],
+    [collectExportAudioClips, encodeCanvas, exporting, store],
   );
 
   const exportFrame = React.useCallback(async () => {
@@ -2601,6 +3194,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         removeAsset,
         removeAssets,
         createFolder,
+        createSequence,
+        nestSelectionIntoNewSequence,
+        pendingRenameAssetId,
+        requestAssetRename,
+        clearPendingRenameAsset,
         moveAsset,
         moveAssets,
         browserClipboard,
@@ -2614,6 +3212,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         handleBrowserEditShortcut,
         registerCanvas,
         registerFrameRenderer,
+        registerExportSetup,
+        registerExportTeardown,
         importFiles,
         pasteClipboardMedia,
         readClipboardMedia,
@@ -2638,6 +3238,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         addTrack,
         removeSelected,
         splitSelected,
+        openStaggerClips,
+        packSelectedToTrackStart,
         duplicateSelected,
         separateAudio,
         exportProject,
@@ -2649,6 +3251,73 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
       }}
     >
       {children}
+      <Dialog open={staggerOpen} onOpenChange={setStaggerOpen}>
+        <DialogContent>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              applyStaggerClips();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Stagger clips</DialogTitle>
+              <DialogDescription>
+                Offset each selected clip by a fixed amount, top track first,
+                then down by line (and left-to-right on the same track).
+              </DialogDescription>
+            </DialogHeader>
+            <div className="my-4 flex flex-col gap-3">
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="text-muted-foreground">Offset (seconds)</span>
+                <Input
+                  type="number"
+                  min={0.01}
+                  step={0.01}
+                  autoFocus
+                  aria-label="Stagger offset in seconds"
+                  value={staggerSeconds}
+                  onChange={(event) => setStaggerSeconds(event.target.value)}
+                />
+              </label>
+              <fieldset className="flex flex-col gap-1.5">
+                <legend className="text-sm text-muted-foreground">Direction</legend>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={staggerDirection === "forward" ? "secondary" : "outline"}
+                    aria-pressed={staggerDirection === "forward"}
+                    onClick={() => setStaggerDirection("forward")}
+                  >
+                    Forwards
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={staggerDirection === "backward" ? "secondary" : "outline"}
+                    aria-pressed={staggerDirection === "backward"}
+                    onClick={() => setStaggerDirection("backward")}
+                  >
+                    Backwards
+                  </Button>
+                </div>
+              </fieldset>
+            </div>
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+              <Button
+                type="submit"
+                disabled={
+                  !Number.isFinite(Number.parseFloat(staggerSeconds.replace(",", "."))) ||
+                  Number.parseFloat(staggerSeconds.replace(",", ".")) <= 0
+                }
+              >
+                Stagger
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <AlertDialog
         open={settingsMatch !== null}
         onOpenChange={(open) => {

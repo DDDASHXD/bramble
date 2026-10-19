@@ -46,6 +46,8 @@ const sourceTimeFor = (item: TimelineItem, time: number) =>
  * Build an ordered draw list for one playhead time.
  * Media frames use hold-previous for scrub/play; exact mode requires ready frames.
  */
+const MAX_COMPOSITION_DEPTH = 32;
+
 export const buildSceneFrame = (input: SceneBuildInput): SceneFrame => {
   const {
     sequence,
@@ -54,10 +56,14 @@ export const buildSceneFrame = (input: SceneBuildInput): SceneFrame => {
     resolution,
     background,
     assets,
+    sequences,
+    sequenceBackgrounds,
     hideDrawingAssetId,
     sharingAssetIds,
     onFrameDecoded,
   } = input;
+  const visitedSequenceIds = input.visitedSequenceIds ?? new Set<string>();
+  const compositionDepth = input.compositionDepth ?? MAX_COMPOSITION_DEPTH;
   const commands: DrawCommand[] = [];
   let mediaComplete = true;
   const holdPrevious = mode !== "exact";
@@ -89,6 +95,54 @@ export const buildSceneFrame = (input: SceneBuildInput): SceneFrame => {
       const scaleX = item.transform.scale.x;
       const scaleY = item.transform.scale.y;
       const opacity = item.opacity;
+
+      if (
+        item.kind === "composition" &&
+        item.sequenceId &&
+        sequences &&
+        compositionDepth > 0
+      ) {
+        const nestedId = item.sequenceId;
+        if (visitedSequenceIds.has(nestedId)) continue;
+        const nestedSequence = sequences.get(nestedId);
+        if (!nestedSequence) continue;
+        const nestedTime = sourceTimeFor(item, time);
+        const nextVisited = new Set(visitedSequenceIds);
+        if (sequence.id) nextVisited.add(sequence.id);
+        nextVisited.add(nestedId);
+        const nested = buildSceneFrame({
+          sequence: nestedSequence,
+          time: nestedTime,
+          mode,
+          resolution,
+          background:
+            sequenceBackgrounds?.get(nestedId) ?? background,
+          assets,
+          sequences,
+          sequenceBackgrounds,
+          hideDrawingAssetId,
+          sharingAssetIds,
+          onFrameDecoded,
+          visitedSequenceIds: nextVisited,
+          compositionDepth: compositionDepth - 1,
+        });
+        if (!nested.mediaComplete) mediaComplete = false;
+        commands.push({
+          kind: "composition",
+          itemId: item.id,
+          nested,
+          nestedWidth: nestedSequence.width,
+          nestedHeight: nestedSequence.height,
+          centerX: center.x,
+          centerY: center.y,
+          rotation,
+          scaleX,
+          scaleY,
+          opacity,
+          effects: item.effects,
+        });
+        continue;
+      }
 
       if (item.kind === "text" && item.text) {
         const raster = rasterizeTextItem(item);

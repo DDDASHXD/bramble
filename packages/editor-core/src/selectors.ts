@@ -6,6 +6,15 @@ const EMPTY_ASSETS: AssetNode[] = [];
 const sortedProjectTree = new WeakMap<AssetNode[], AssetNode[]>();
 export const selectProject = (s: EditorState) => s.project;
 export const selectActiveSequence = (s: EditorState) => s.project?.sequences.find(q => q.id === s.session.activeSequenceId) ?? null;
+/**
+ * Canonical main sequence for the project. New projects always create Main as
+ * `sequences[0]`; nested sequences are appended after. Prefer that over the nav
+ * stack so export never follows a nested editing context.
+ */
+export const selectRootSequence = (s: EditorState) =>
+  s.project?.sequences[0] ?? null;
+/** Sequence used for export dialogs and encode (always the main sequence). */
+export const selectExportSequence = selectRootSequence;
 export const selectOrderedTracks = (s: EditorState) => [...(selectActiveSequence(s)?.tracks ?? [])].sort((a, b) => a.order - b.order);
 export const selectVisibleItems = (s: EditorState) => selectOrderedTracks(s).filter(t => t.visible).flatMap(t => t.items).filter(i => i.enabled).sort((a, b) => timeEnd(a.range) - timeEnd(b.range));
 export const selectSelection = (s: EditorState) => { const ids = new Set(s.session.selectedItemIds); return s.project?.sequences.flatMap(q => q.tracks.flatMap(t => t.items.filter(i => ids.has(i.id)))) ?? []; };
@@ -23,8 +32,15 @@ export const selectDestinationTrack = (s: EditorState) => {
   if (focused && !focused.locked) return focused;
   return sequence.tracks.find((track) => !track.locked) ?? null;
 };
+const assetKindRank = (kind: AssetNode["kind"]) => {
+  if (kind === "folder") return 0;
+  if (kind === "sequence") return 1;
+  return 2;
+};
+
 const compareAssetNodes = (a: AssetNode, b: AssetNode) => {
-  if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+  const rankDelta = assetKindRank(a.kind) - assetKindRank(b.kind);
+  if (rankDelta !== 0) return rankDelta;
   if (a.order !== b.order) return a.order - b.order;
   return a.name.localeCompare(b.name);
 };

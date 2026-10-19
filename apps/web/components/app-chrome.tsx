@@ -6,7 +6,11 @@ import {
   useEditorSelector,
   useEditorStore,
 } from "@workspace/editor-core/react";
-import { secondsToTime, timeToSeconds } from "@workspace/editor-core";
+import {
+  secondsToTime,
+  selectRootSequence,
+  timeToSeconds,
+} from "@workspace/editor-core";
 import AppMenu from "./app-menu";
 import { MediaWorkflowProvider, useMediaWorkflow } from "./media-workflow";
 import ExportProgressOverlay from "./export-progress-overlay";
@@ -33,6 +37,7 @@ export const AppProviders = ({ children }: { children: React.ReactNode }) => (
 export const AppChrome = ({ children }: { children: React.ReactNode }) => {
   const store = useEditorStore();
   const project = useEditorSelector((state) => state.project);
+  const rootSequence = useEditorSelector(selectRootSequence);
   const { createProject, exportProject } = useMediaWorkflow();
   const [overlay, setOverlay] = React.useState<OverlayKind>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
@@ -92,9 +97,19 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
           }}
         />
       )}
-      {overlay === "export" && project && (
+      {overlay === "export" && project && rootSequence && (
         <ExportSettingsOverlay
-          settings={project.settings}
+          settings={{
+            width: rootSequence.width,
+            height: rootSequence.height,
+            frameRate: rootSequence.frameRate,
+            sampleRate: rootSequence.sampleRate,
+            colorSpace: project.settings.colorSpace,
+            background: rootSequence.background ?? project.settings.background,
+            defaultDuration: project.settings.defaultDuration,
+            snapping: project.settings.snapping,
+            showRulers: project.settings.showRulers,
+          }}
           name={project.name}
           onClose={() => setOverlay(null)}
           onExport={(settings) => {
