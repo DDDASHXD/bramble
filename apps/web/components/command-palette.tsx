@@ -25,6 +25,7 @@ import { ShortcutLabel } from "./shortcut-label";
 import { usePaletteCommands } from "@/hooks/use-global-commands";
 import {
   buildPaletteEntries,
+  commandOpensItemMenu,
   isPaletteEntrySelectable,
   paletteEntryKey,
   type AppCommand,
@@ -54,7 +55,7 @@ const entryDomId = (entry: PaletteEntry) =>
 
 const backLabel = (location: PaletteLocation) => {
   if (location.kind === "group") return location.category;
-  if (location.kind === "category") return "Commands";
+  if (location.kind === "category" || location.kind === "item") return "Commands";
   return "";
 };
 
@@ -62,7 +63,7 @@ const parentLocation = (location: PaletteLocation): PaletteLocation | null => {
   if (location.kind === "group") {
     return { kind: "category", category: location.category };
   }
-  if (location.kind === "category") return { kind: "root" };
+  if (location.kind === "category" || location.kind === "item") return { kind: "root" };
   return null;
 };
 
@@ -70,12 +71,14 @@ const CommandRow = ({
   command,
   active,
   showCategory,
+  showChevron,
   onHover,
   onSelect,
 }: {
   command: AppCommand;
   active: boolean;
   showCategory: boolean;
+  showChevron: boolean;
   onHover: () => void;
   onSelect: () => void;
 }) => {
@@ -120,7 +123,7 @@ const CommandRow = ({
           <ShortcutLabel bindings={command.bindings} />
         </span>
       ) : null}
-      {command.opensCategory ? (
+      {showChevron ? (
         <ChevronRightIcon
           className={`size-3.5 shrink-0 ${
             active ? "text-accent-foreground/80" : "text-muted-foreground"
@@ -302,6 +305,8 @@ export const CommandPalette = ({
   const listRef = React.useRef<HTMLDivElement>(null);
   const shellRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const openRef = React.useRef(open);
+  openRef.current = open;
   const baselineTheme = React.useRef(theme);
   const skipThemeRestore = React.useRef(false);
   const themeMenuWasOpen = React.useRef(false);
@@ -429,6 +434,13 @@ export const CommandPalette = ({
   const runCommand = React.useCallback(
     (command: AppCommand) => {
       if (command.enabled === false) return;
+      // About replaces the list in this same palette. Closing first blurs the
+      // field, and that blur would close the palette again after it reopens.
+      if (command.id === "help.about") {
+        remember(command.id);
+        command.run();
+        return;
+      }
       onOpenChange(false);
       window.setTimeout(() => {
         command.run();
@@ -468,6 +480,17 @@ export const CommandPalette = ({
         remember(entry.command.id);
         return;
       }
+      if (entry.command.itemMenu && commandOpensItemMenu(entry.command, location)) {
+        setQuery("");
+        setLocation({
+          kind: "item",
+          subject: entry.command.itemMenu.subject,
+          id: entry.command.itemMenu.id,
+          label: entry.command.label,
+        });
+        remember(entry.command.id);
+        return;
+      }
       if (entry.command.argument) {
         setQuery("");
         setArgument({
@@ -487,7 +510,7 @@ export const CommandPalette = ({
       }
       runCommand(entry.command);
     },
-    [onOpenChange, openMenu, remember, runCommand],
+    [location, onOpenChange, openMenu, remember, runCommand],
   );
 
   const goBack = React.useCallback(() => {
@@ -555,7 +578,10 @@ export const CommandPalette = ({
           openMenu(entry);
           return;
         }
-        if (entry?.kind === "command" && entry.command.opensCategory) {
+        if (
+          entry?.kind === "command" &&
+          (entry.command.opensCategory || commandOpensItemMenu(entry.command, location))
+        ) {
           event.preventDefault();
           event.stopPropagation();
           chooseEntry(entry);
@@ -595,7 +621,7 @@ export const CommandPalette = ({
     chooseEntry,
     entries,
     goBack,
-    location.kind,
+    location,
     onOpenChange,
     open,
     openMenu,
@@ -655,13 +681,19 @@ export const CommandPalette = ({
     ? argument.placeholder
     : fieldLocked
       ? ""
-      : location.kind === "group"
-      ? `Search ${location.group}…`
-      : location.kind === "category"
-        ? location.category === "Theme"
-          ? "Search themes…"
-          : `Search ${location.category}…`
-        : "Search commands…";
+      : location.kind === "item"
+        ? "Search actions…"
+        : location.kind === "group"
+          ? `Search ${location.group}…`
+          : location.kind === "category"
+            ? location.category === "Theme"
+              ? "Search themes…"
+              : location.category === "Subsequences"
+                ? "Search subsequences…"
+                : location.category === "Media"
+                  ? "Search files…"
+                  : `Search ${location.category}…`
+            : "Search commands…";
 
   return (
     <>
@@ -764,7 +796,9 @@ export const CommandPalette = ({
               if (!open) onOpenChange(true);
             }}
             onBlur={() => {
+              if (!openRef.current) return;
               window.setTimeout(() => {
+                if (!openRef.current) return;
                 const shell = shellRef.current;
                 if (!shell) return;
                 if (shell.contains(document.activeElement)) return;
@@ -906,6 +940,10 @@ export const CommandPalette = ({
                         command={entry.command}
                         active={index === activeIndex}
                         showCategory={showCategory && !entry.command.opensCategory}
+                        showChevron={
+                          Boolean(entry.command.opensCategory) ||
+                          commandOpensItemMenu(entry.command, location)
+                        }
                         onHover={() => {
                           if (entry.command.enabled !== false) setActiveIndex(index);
                         }}

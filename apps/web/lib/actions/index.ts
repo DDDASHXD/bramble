@@ -90,6 +90,7 @@ export const actions = {
     new: sequence.newSequence,
     nestSelection: sequence.nestSelection,
     openMain: sequence.openMainSequence,
+    openList: sequence.openSubsequence,
     open: sequence.openSequence,
     close: sequence.closeSequence,
     reorder: sequence.reorderSequences,

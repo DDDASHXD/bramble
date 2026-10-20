@@ -18,7 +18,8 @@ export type ActionCategory =
   | "Tools"
   | "Playback"
   | "Help"
-  | "Theme";
+  | "Theme"
+  | "Subsequences";
 
 export type ShortcutBinding = {
   key?: string;

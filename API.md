@@ -1031,7 +1031,7 @@ workflow, and UI services (overlays, file pickers, theme, command palette). The 
 calls those; it does not replace editor-core commands.
 
 The command palette lists every action with `palette !== false`, plus one row per
-sequence and recent project. Menus, tool buttons, and context menus call the same
+imported media file, one row per subsequence, and one row per recent project. Menus, tool buttons, and context menus call the same
 functions. `usePaletteCommands` rebuilds palette rows from that catalog.
 `command-usage.ts` remaps the previous palette ids when it loads.
 
@@ -1131,8 +1131,19 @@ media browser or timeline:
 - New Folder asks for a name in the palette, then calls `createFolder`. New Sequence
   asks for a name in the palette, then calls `createSequence`. Nesting still creates
   the sequence first and opens that same name field.
-- Nest Selection into New Sequence, Open Main Sequence, and one `Open Sequence: {name}`
-  per sequence (`sequence.open.{id}`).
+- Nest Selection into New Sequence, Open Main Sequence, and Open Subsequence…
+  (`sequence.openList`). Open Subsequence… stays in the palette and lists every
+  sequence except Main, sorted by name. The field placeholder is “Search subsequences…”,
+  and typing filters that list. The active subsequence stays in the list and is marked
+  Current. Enter there calls `openSequence` (`sequence.open.{id}`). With only Main, the
+  command is disabled. Typing a subsequence name from the root search finds that row and
+  opens an action menu: Open, Rename, Delete, and Add to Timeline. Add to Timeline
+  places the sequence asset at the playhead.
+- Media lists every imported file (`kind: "media"`), sorted by name. Root search finds
+  them too (`file.{id}`). Activating a file stays in the palette and opens Preview,
+  Rename, Delete, and Add to Timeline. Add to Timeline places that file at the playhead
+  on the destination track. Rename keeps the palette open as a name field. Delete asks
+  for confirmation. Preview calls `previewAsset`.
 - Add Text, Add Square, Add Circle, Add Rectangle, Add Triangle, Add Polygon, Add Arrow,
   and Add Drawing place the item at the playhead. Text Tool, Square Tool, Circle Tool,
   and Draw Tool still arm click-to-place.
@@ -1162,14 +1173,17 @@ the last 8 commands that actually ran, newest first. Individual themes and Choos
 theme are omitted from Recent, since Choose theme already has its own root row.
 Theme names are omitted from the root search; they are listed, and searchable,
 only after Choose theme is opened. Category
-rows (File, Edit, Clip, Sequence, Tools, View, Playback, Help) open a submenu, and
-Choose theme opens the theme list grouped into Dark and Light. Inside a category,
+rows (File, Media, Edit, Clip, Sequence, Tools, View, Playback, Help) open a submenu, and
+Choose theme opens the theme list grouped into Dark and Light. Media and Open
+Subsequence list names alphabetically. Inside a category,
 commands are frequency-sorted, and a group with two or more commands becomes another
-submenu: Export, Add, Open Sequence, and Open Recent Project. Right arrow or Enter
+submenu: Export, Add, and Open Recent Project. Open Subsequence… opens its own name
+list instead of a Sequence group. Right arrow or Enter
 opens a submenu. Left arrow or Backspace, when the field is empty, goes back. Typing
 while a submenu is open filters that submenu only, including commands nested in a
 group of the open category. The root field still searches every command except
-individual themes. Choosing New
+individual themes and the per-item actions (those appear only after a file or
+subsequence row is opened). Choosing New
 Folder keeps the palette open and turns the field into “Folder name”; Enter creates
 the folder. Rename, Rename Track, Rename Marker, and New Sequence do the same, with
 the current or suggested name selected. Renaming a file, folder, sequence, graphic,
@@ -1181,7 +1195,8 @@ in the open folder). Deleting browser items, or a track that still has clips, op
 the palette as a confirm. The search field becomes the title, with an icon for the
 action (a trash can for delete). A notice row under it holds the explanation; hover
 and arrow keys skip that row. Then Cancel and a red Delete choice. Cancel starts focused. Empty tracks
-and Shift-delete skip the confirm. About Bramble replaces the list with the mark,
+and Shift-delete skip the confirm. About Bramble, including when chosen from the open
+palette, keeps the palette open and replaces the list with the mark,
 the name, and two version lines (Editor from `apps/web`, Editor Core from
 `@workspace/editor-core`). Escape closes every palette mode. Project settings, export,
 new project, stagger, keyboard shortcuts, and “Match project settings?” stay overlays.
@@ -1189,7 +1204,8 @@ new project, stagger, keyboard shortcuts, and “Match project settings?” stay
 Usage is stored in `localStorage` under `bramble:command-palette:v1` (`command-usage.ts`):
 `counts`, `recent`, and `lastUsed`. Counts increment only when a command runs. Running a
 command closes the palette first, then executes on the next tick so file pickers and
-overlays open cleanly. Shortcut badges reuse `ShortcutLabel`.
+overlays open cleanly. About Bramble is the exception: it stays open and switches the
+panel in place. Shortcut badges reuse `ShortcutLabel`.
 
 When adding a command, add one `defineAction` and call it from the button or menu.
 Set `group` when several related commands should share a palette submenu. Set `prompt`

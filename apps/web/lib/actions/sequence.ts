@@ -69,6 +69,17 @@ export const openMainSequence = defineAction({
   },
 });
 
+export const openSubsequence = defineAction({
+  id: "sequence.openList",
+  name: "Open Subsequence…",
+  description: "subsequence nest bin list",
+  category: "Sequence",
+  opensCategory: "Subsequences",
+  enabled: (ctx) => (ctx.store.getState().project?.sequences.length ?? 0) > 1,
+  run: (ctx) =>
+    ctx.ui.openCommandPalette({ kind: "category", category: "Subsequences" }),
+});
+
 export const openSequence = defineAction({
   id: "sequence.open",
   name: "Open Sequence",

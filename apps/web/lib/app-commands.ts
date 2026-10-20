@@ -13,10 +13,13 @@ export type AppCommandCategory =
   | "Tools"
   | "Playback"
   | "Help"
-  | "Theme";
+  | "Theme"
+  | "Subsequences"
+  | "Media";
 
 export const PALETTE_CATEGORIES: readonly AppCommandCategory[] = [
   "File",
+  "Media",
   "Edit",
   "Clip",
   "Sequence",
@@ -115,13 +118,32 @@ export type AppCommand = {
   themeScheme?: "dark" | "light";
   /** Short status shown on the row, such as the saved theme. */
   hint?: string;
+  /** Opens an action menu for this file or subsequence. Ignored inside Open Subsequence. */
+  itemMenu?: PaletteItemRef;
+  /** Shown only inside the action menu for this file or subsequence. */
+  itemAction?: PaletteItemRef;
   run: () => void;
+};
+
+export type PaletteItemRef = {
+  subject: "file" | "sequence";
+  id: string;
 };
 
 export type PaletteLocation =
   | { kind: "root" }
   | { kind: "category"; category: AppCommandCategory }
-  | { kind: "group"; category: AppCommandCategory; group: string };
+  | { kind: "group"; category: AppCommandCategory; group: string }
+  | { kind: "item"; subject: "file" | "sequence"; id: string; label: string };
+
+/** Root search opens the action menu. Inside Open Subsequence, a subsequence row just opens it. */
+export const commandOpensItemMenu = (command: AppCommand, location: PaletteLocation) =>
+  Boolean(command.itemMenu) &&
+  !(
+    location.kind === "category" &&
+    location.category === "Subsequences" &&
+    command.itemMenu?.subject === "sequence"
+  );
 
 export type PaletteEntry =
   | { kind: "heading"; id: string; label: string }
@@ -130,8 +152,11 @@ export type PaletteEntry =
   | { kind: "command"; command: AppCommand }
   | { kind: "choice"; choice: PaletteChoice };
 
-export const paletteCategoryLabel = (category: AppCommandCategory) =>
-  category === "Theme" ? "Choose theme" : category;
+export const paletteCategoryLabel = (category: AppCommandCategory) => {
+  if (category === "Theme") return "Choose theme";
+  if (category === "Subsequences") return "Open subsequence";
+  return category;
+};
 
 const normalize = (value: string) => value.trim().toLowerCase();
 
@@ -251,7 +276,10 @@ const enabledIn = (
   category: AppCommandCategory,
 ) =>
   commands.filter(
-    (command) => command.category === category && command.enabled !== false,
+    (command) =>
+      command.category === category &&
+      command.enabled !== false &&
+      !command.itemAction,
   );
 
 const groupMenus = (
@@ -319,6 +347,13 @@ const commandsInLocation = (
   location: PaletteLocation,
 ) =>
   commands.filter((command) => {
+    if (location.kind === "item") {
+      return (
+        command.itemAction?.subject === location.subject &&
+        command.itemAction.id === location.id
+      );
+    }
+    if (command.itemAction) return false;
     if (location.kind === "root") return !command.themePreview;
     if (command.opensCategory) return false;
     if (command.category !== location.category) return false;
@@ -346,6 +381,19 @@ export const buildPaletteEntries = (
     return commandEntries(matched);
   }
 
+  if (location.kind === "item") {
+    const visible = commands.filter(
+      (command) =>
+        command.itemAction?.subject === location.subject &&
+        command.itemAction.id === location.id &&
+        command.enabled !== false,
+    );
+    return [
+      { kind: "heading", id: `heading:item:${location.id}`, label: location.label },
+      ...commandEntries(visible),
+    ];
+  }
+
   if (location.kind === "group") {
     const visible = commands.filter(
       (command) =>
@@ -365,6 +413,16 @@ export const buildPaletteEntries = (
       return (
         themeSectionEntries(visible.filter((command) => command.themePreview)) ?? []
       );
+    }
+    if (location.category === "Subsequences" || location.category === "Media") {
+      return [
+        {
+          kind: "heading",
+          id: `heading:${location.category}`,
+          label: paletteCategoryLabel(location.category),
+        },
+        ...commandEntries([...visible].sort(byLabel)),
+      ];
     }
     const menus = groupMenus(commands, location.category, usage);
     const grouped = new Set(
@@ -416,7 +474,8 @@ export const buildPaletteEntries = (
     return command &&
       command.enabled !== false &&
       !command.themePreview &&
-      !command.opensCategory
+      !command.opensCategory &&
+      !command.itemAction
       ? [command]
       : [];
   });

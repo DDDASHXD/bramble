@@ -31,7 +31,9 @@ export const usePaletteCommands = () => {
       state.canRedo,
       state.project?.id,
       state.project?.sequences.map((item) => `${item.id}:${item.name}`).join(","),
-      state.project?.assets.length,
+      state.project?.assets
+        .map((item) => `${item.id}:${item.kind}:${item.name}`)
+        .join(","),
       state.session.activeSequenceId,
       state.session.selectedItemIds.join(","),
       state.session.selectedKeyframeIds.join(","),
