@@ -1,14 +1,31 @@
 import type { EditorProject, Sequence, TimelineItem } from "./model";
+import { normalizePaint, solidColor, type Paint } from "./paint";
 import type { MediaTime, SequenceId, TrackId } from "./types";
 import { secondsToTime, timeEnd, timeToSeconds } from "./types";
 
-/** CSS clear color for compositor fills (transparent when requested). */
+/**
+ * CSS clear color for DOM / solid-only fills (transparent when requested).
+ * Gradients fall back to the first stop color; GPU compositor should use
+ * `sequenceBackgroundPaint` instead.
+ */
 export const sequenceClearColor = (
   sequence: Pick<Sequence, "background" | "transparentBackground">,
 ): string =>
   sequence.transparentBackground
     ? "rgba(0, 0, 0, 0)"
-    : sequence.background || "#000000";
+    : solidColor(sequence.background, "#000000");
+
+/**
+ * Full paint for the sequence compositor (preserves gradients).
+ * Transparent sequences return `rgba(0, 0, 0, 0)`.
+ */
+export const sequenceBackgroundPaint = (
+  sequence: Pick<Sequence, "background" | "transparentBackground">,
+  fallback = "#000000",
+): Paint | string =>
+  sequence.transparentBackground
+    ? "rgba(0, 0, 0, 0)"
+    : normalizePaint(sequence.background, fallback);
 
 /** End time (seconds) of the last item in a sequence, or 0 when empty. */
 export const sequenceDurationSeconds = (sequence: Sequence): number =>

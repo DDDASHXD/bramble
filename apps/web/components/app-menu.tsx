@@ -30,6 +30,7 @@ import { Input } from "@workspace/ui/components/input";
 import AppPane from "./app-pane";
 import { useMediaWorkflow } from "./media-workflow";
 import type { OverlayKind } from "./editor-overlays";
+import { BrambleMark } from "./bramble-mark";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
 import {
   canFlipTimelineItem,
@@ -53,9 +54,23 @@ const themeMatchesQuery = (option: AppThemeOption, normalized: string) => {
   return haystack.includes(normalized);
 };
 
+const applyThemeClass = (value: string) => {
+  const root = document.documentElement;
+  const option = APP_THEMES.find((theme) => theme.value === value);
+  for (const theme of APP_THEMES) {
+    root.classList.remove(theme.value);
+  }
+  root.classList.add(value);
+  if (option) root.style.colorScheme = option.scheme;
+};
+
 const ThemeSubmenu = () => {
   const { theme = "classic", setTheme } = useTheme();
   const [query, setQuery] = React.useState("");
+  const selectedThemeRef = React.useRef(theme);
+  React.useEffect(() => {
+    selectedThemeRef.current = theme;
+  }, [theme]);
   const normalized = query.trim().toLowerCase();
   const darkThemes = APP_THEMES.filter(
     (option) => option.scheme === "dark" && themeMatchesQuery(option, normalized),
@@ -64,10 +79,30 @@ const ThemeSubmenu = () => {
     (option) => option.scheme === "light" && themeMatchesQuery(option, normalized),
   );
   const hasMatches = darkThemes.length > 0 || lightThemes.length > 0;
+  const restoreSelectedTheme = () => applyThemeClass(selectedThemeRef.current);
+  const previewTheme = (value: string) => {
+    applyThemeClass(value);
+  };
+  const commitTheme = (value: string) => {
+    selectedThemeRef.current = value;
+    setTheme(value);
+  };
+  const handleThemeListBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    restoreSelectedTheme();
+  };
   return (
-    <MenubarSub onOpenChange={(open) => { if (!open) setQuery(""); }}>
+    <MenubarSub
+      onOpenChange={(open) => {
+        if (!open) {
+          setQuery("");
+          restoreSelectedTheme();
+        }
+      }}
+    >
       <MenubarSubTrigger>Themes</MenubarSubTrigger>
-      <MenubarSubContent className="w-56">
+      <MenubarSubContent className="w-max min-w-56">
         <div
           className="px-1 pb-1"
           onKeyDown={(event) => {
@@ -89,12 +124,15 @@ const ThemeSubmenu = () => {
             aria-label="Search themes"
             autoComplete="off"
             autoFocus
-            className="h-7 text-xs"
+            className="h-7 w-full text-xs"
           />
         </div>
         <MenubarSeparator />
-        <MenubarRadioGroup value={theme} onValueChange={setTheme}>
-          <div className="max-h-64 overflow-y-auto">
+        <MenubarRadioGroup value={theme} onValueChange={commitTheme}>
+          <div
+            className="max-h-64 overflow-x-hidden overflow-y-auto"
+            onBlur={handleThemeListBlur}
+          >
             {hasMatches ? (
               <>
                 {darkThemes.length > 0 ? (
@@ -103,7 +141,11 @@ const ThemeSubmenu = () => {
                       Dark
                     </MenubarLabel>
                     {darkThemes.map((option) => (
-                      <MenubarRadioItem key={option.value} value={option.value}>
+                      <MenubarRadioItem
+                        key={option.value}
+                        value={option.value}
+                        onFocus={() => previewTheme(option.value)}
+                      >
                         {option.label}
                       </MenubarRadioItem>
                     ))}
@@ -118,7 +160,11 @@ const ThemeSubmenu = () => {
                       Light
                     </MenubarLabel>
                     {lightThemes.map((option) => (
-                      <MenubarRadioItem key={option.value} value={option.value}>
+                      <MenubarRadioItem
+                        key={option.value}
+                        value={option.value}
+                        onFocus={() => previewTheme(option.value)}
+                      >
                         {option.label}
                       </MenubarRadioItem>
                     ))}
@@ -655,6 +701,19 @@ export default function AppMenu({
         }}
       />
       <Menubar className="border-0">
+        <MenubarMenu>
+          <MenubarTrigger
+            aria-label="Bramble"
+            className="px-1.5 text-primary"
+          >
+            <BrambleMark className="h-5 w-auto" />
+          </MenubarTrigger>
+          <MenubarContent className="w-52">
+            <MenubarItem onClick={() => openOverlay("about")}>
+              About Bramble
+            </MenubarItem>
+          </MenubarContent>
+        </MenubarMenu>
         <MenubarMenu>
           <MenubarTrigger>File</MenubarTrigger>
           <MenubarContent className="w-64">

@@ -2,7 +2,7 @@
 
 import React from "react";
 import { XIcon, UploadCloudIcon } from "lucide-react";
-import type { ProjectSettings } from "@workspace/editor-core";
+import { solidColor, type ProjectSettings } from "@workspace/editor-core";
 import { PcButton, PcColor, PcField, PcNumber, PcText } from "./pcui-fields";
 import { defaultProjectDraft, type ProjectDraft } from "./project-utils";
 import {
@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select";
+import { BrambleMark } from "./bramble-mark";
 
 export type OverlayKind = "new" | "settings" | "export" | "shortcuts" | "about" | null;
 
@@ -116,7 +117,10 @@ const SettingsFields = ({
     <PcField label="Background">
       <PcColor
         value={draft.background}
-        onChange={(background) => setDraft({ ...draft, background })}
+        modes={["solid"]}
+        onChange={(paint) =>
+          setDraft({ ...draft, background: solidColor(paint) })
+        }
       />
     </PcField>
   </div>
@@ -368,8 +372,9 @@ export function ExportSettingsOverlay({
 export const AboutOverlay = ({ onClose }: { onClose(): void }) => (
   <Shell title="About Bramble" onClose={onClose}>
     <div className="p-8 text-center">
+      <BrambleMark className="mx-auto mb-1.5 h-24 w-auto text-muted-foreground" />
       <div className="text-3xl font-semibold text-card-foreground">Bramble</div>
-      <p className="mt-2 text-xs text-muted-foreground">
+      <p className="mt-8 text-xs text-muted-foreground">
         A focused, local-first video editor.
       </p>
       <p className="mt-6 font-mono text-[10px] text-muted-foreground">

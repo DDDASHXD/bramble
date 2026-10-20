@@ -98,6 +98,7 @@ import {
   keyframePointId,
   secondsToTime,
   selectActiveSequence,
+  sequenceDuration,
   timeToSeconds,
   type ItemId,
   type Track,
@@ -108,13 +109,16 @@ import {
   type TimelineItem,
   type MarkerId,
   type SessionState,
+  type AssetNode,
 } from "@workspace/editor-core";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import AppPane from "../app-pane";
 import { rememberMediaPasteFocus } from "@/lib/clipboard-media";
+import { buildTimelineRulerTicks } from "@/lib/timecode";
 import { useMediaWorkflow } from "../media-workflow";
 import AudioMeter from "./audio-meter";
 import SequenceTabs from "./sequence-tabs";
+import { cn } from "@workspace/ui/lib/utils";
 import {
   TRANSITION_DRAG_TYPE,
   TRANSITIONS_ENABLED,
@@ -161,6 +165,8 @@ const sessionEqualsIgnoringPlayhead = (a: SessionState, b: SessionState) =>
   a.playing === b.playing &&
   a.loopPlayback === b.loopPlayback;
 
+const RULER_HEIGHT_CLASS = "h-8";
+
 const TimelinePlayhead = ({ pixelsPerSecond }: { pixelsPerSecond: number }) => {
   const playhead = useEditorSelector((state) => state.session.playhead);
   return (
@@ -168,9 +174,14 @@ const TimelinePlayhead = ({ pixelsPerSecond }: { pixelsPerSecond: number }) => {
       className="pointer-events-none absolute inset-y-0 z-40"
       style={{ left: HEADER + timeToSeconds(playhead) * pixelsPerSecond }}
     >
-      <div className="sticky top-0 z-40 flex h-9 w-0 justify-center">
+      <div
+        className={cn(
+          "sticky top-0 z-40 flex w-0 items-end justify-center pb-px",
+          RULER_HEIGHT_CLASS,
+        )}
+      >
         <span
-          className="mt-0.5 block border-x-[7px] border-t-[12px] border-x-transparent border-t-primary drop-shadow-sm"
+          className="block border-x-[5px] border-t-[8px] border-x-transparent border-t-primary drop-shadow-sm"
           style={{ width: 0, height: 0 }}
         />
       </div>
@@ -588,6 +599,7 @@ export default function Timeline() {
   const newTrackTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const internalNewTrackIndex = React.useRef<number | null>(null);
   const pendingNewTrackIndex = React.useRef<number | null>(null);
+  const lastPointerRef = React.useRef({ x: 0, y: 0 });
   const orderedTracks = React.useMemo(
     () => [...(sequence?.tracks ?? [])].sort((a, b) => a.order - b.order),
     [sequence],
@@ -806,6 +818,9 @@ export default function Timeline() {
   );
   const zoom = Math.max(TIMELINE_ZOOM_MIN, session.timelineZoom);
   const pps = TIMELINE_PPS_BASE * zoom;
+  const sequenceFps = sequence
+    ? sequence.frameRate.numerator / Math.max(1, sequence.frameRate.denominator)
+    : 25;
   const duration =
     Math.max(
       15,
@@ -817,6 +832,7 @@ export default function Timeline() {
       ...(sequence?.markers.map((marker) => timeToSeconds(marker.time)) ?? [0]),
     ) + 2;
   const width = duration * pps;
+  const rulerTicks = buildTimelineRulerTicks(duration, pps, sequenceFps);
   React.useEffect(() => {
     const pane = timelinePane.current;
     if (!pane) return;
@@ -981,6 +997,20 @@ export default function Timeline() {
       duration: DEFAULT_TRANSITION_SECONDS,
     });
   };
+  const placementDurationForAsset = (asset: AssetNode | undefined) => {
+    if (!asset) return 5;
+    if (asset.kind === "media")
+      return timeToSeconds(asset.metadata?.duration ?? secondsToTime(5));
+    if (asset.kind === "sequence") {
+      const nested = store
+        .getState()
+        .project?.sequences.find((candidate) => candidate.id === asset.sequenceId);
+      if (!nested) return 5;
+      const seconds = timeToSeconds(sequenceDuration(nested));
+      return seconds > 0 ? seconds : 5;
+    }
+    return 5;
+  };
   const dropMediaOnNewTrack = async (
     event: React.DragEvent,
     insertionIndex: number,
@@ -993,9 +1023,7 @@ export default function Timeline() {
     const definitionId = parseTransitionDrag(event.dataTransfer);
     const clipDuration = definitionId
       ? DEFAULT_TRANSITION_SECONDS
-      : asset?.kind === "media"
-        ? timeToSeconds(asset.metadata?.duration ?? secondsToTime(5))
-        : 5;
+      : placementDurationForAsset(asset);
     const { start } = snapStart(
       Math.max(0, (event.clientX - bounds.left - HEADER) / pps),
       clipDuration,
@@ -1006,6 +1034,7 @@ export default function Timeline() {
     setActiveSnapGuide(null);
     const trackId = addTrack(insertionIndex);
     setNewTrackIndex(null);
+    internalNewTrackIndex.current = null;
     if (!trackId) return;
     if (definitionId) {
       placeTransition(trackId, start, definitionId);
@@ -1135,6 +1164,7 @@ export default function Timeline() {
   React.useEffect(() => {
     if (!drag || !sequence) return;
     const pointerMove = (event: PointerEvent) => {
+      lastPointerRef.current = { x: event.clientX, y: event.clientY };
       const pointedElement = document.elementFromPoint(
         event.clientX,
         event.clientY,
@@ -1284,14 +1314,27 @@ export default function Timeline() {
         newTrackTimer.current = null;
       }
       pendingNewTrackIndex.current = null;
-      const insertionIndex = internalNewTrackIndex.current;
+      let insertionIndex = internalNewTrackIndex.current;
+      if (insertionIndex === null) {
+        const pointed = document.elementFromPoint(
+          lastPointerRef.current.x,
+          lastPointerRef.current.y,
+        ) as HTMLElement | null;
+        const hot = pointed?.closest<HTMLElement>("[data-new-track-index]");
+        if (hot) {
+          const fromHot = Number(hot.dataset.newTrackIndex);
+          if (Number.isFinite(fromHot)) insertionIndex = fromHot;
+        }
+      }
       if (insertionIndex !== null) {
+        const activeSequenceId =
+          store.getState().session.activeSequenceId ?? sequence.id;
         const trackId = addTrack(insertionIndex);
         if (trackId) {
           store.transaction(
             drag.items.map((item) => ({
               type: "item/move" as const,
-              sequenceId: sequence.id,
+              sequenceId: activeSequenceId,
               fromTrackId: item.trackId,
               toTrackId: trackId,
               itemId: item.itemId,
@@ -1761,8 +1804,16 @@ export default function Timeline() {
           if (pane) rememberMediaPasteFocus(pane);
         }}
       >
-        <div className="relative flex min-h-full min-w-max shrink-0 flex-col">
-        <div className="sticky top-0 z-30 flex h-9 min-w-max border-b border-border bg-card">
+        <div
+          className="relative flex min-h-full shrink-0 flex-col overflow-x-clip"
+          style={{ width: HEADER + width }}
+        >
+        <div
+          className={cn(
+            "sticky top-0 z-30 flex border-b border-border bg-card",
+            RULER_HEIGHT_CLASS,
+          )}
+        >
           <div className="sticky left-0 z-40 flex w-36 items-center gap-0.5 overflow-hidden border-r border-border bg-card px-2 text-[10px] font-semibold">
             {hasSequenceTabs ? null : (
               <span className="truncate px-1">{sequence.name}</span>
@@ -1771,7 +1822,7 @@ export default function Timeline() {
           <div
             ref={markerRuler}
             data-marker-ruler
-            className="relative touch-none cursor-ew-resize"
+            className="relative overflow-x-clip touch-none cursor-ew-resize"
             style={{ width }}
             onPointerDown={(e) => {
               seek(e);
@@ -1781,14 +1832,39 @@ export default function Timeline() {
               if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e);
             }}
           >
-            {Array.from({ length: Math.ceil(duration) + 1 }, (_, i) => (
-              <span
-                key={i}
-                className="pointer-events-none absolute bottom-0 top-0 border-l border-border/60 pl-1 pt-1 font-mono text-[8px] text-muted-foreground"
-                style={{ left: i * pps }}
+            <div
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-muted-foreground/45"
+              aria-hidden
+            />
+            {rulerTicks.map((tick) => (
+              <div
+                key={`${tick.kind}-${tick.time}`}
+                className="pointer-events-none absolute bottom-0 top-0"
+                style={{ left: tick.time * pps }}
               >
-                {i % 5 === 0 ? `${i}s` : ""}
-              </span>
+                {tick.label ? (
+                  <span
+                    className={cn(
+                      "absolute top-px whitespace-nowrap font-mono text-[8px] leading-none text-muted-foreground",
+                      tick.time <= 0
+                        ? "left-0"
+                        : tick.time * pps > width - 40
+                          ? "right-0 left-auto translate-x-0"
+                          : "left-0 -translate-x-1/2",
+                    )}
+                  >
+                    {tick.label}
+                  </span>
+                ) : null}
+                <span
+                  className={cn(
+                    "absolute bottom-0 left-0 w-px bg-muted-foreground/55",
+                    tick.kind === "major" && "h-2.5 bg-muted-foreground/80",
+                    tick.kind === "minor" && "h-1.5",
+                    tick.kind === "micro" && "h-1 bg-muted-foreground/40",
+                  )}
+                />
+              </div>
             ))}
             {sequence.markers.map((marker) => {
               const markerTime = timeToSeconds(marker.time);
@@ -1798,7 +1874,7 @@ export default function Timeline() {
                   key={marker.id}
                   type="button"
                   aria-label={`${marker.name} at ${markerTime.toFixed(2)} seconds`}
-                  className="absolute top-0 z-20 flex h-full w-4 -translate-x-1/2 cursor-ew-resize items-start justify-center pt-0.5"
+                  className="absolute top-2.5 z-20 flex h-[calc(100%-0.625rem)] w-4 -translate-x-1/2 cursor-ew-resize items-start justify-center"
                   style={{ left: markerTime * pps }}
                   onContextMenu={(event) => {
                     event.preventDefault();
@@ -2202,7 +2278,7 @@ export default function Timeline() {
                         </ContextMenu>
                         <div
                           data-timeline-lane={track.id}
-                          className={`relative bg-background/40 ${
+                          className={`relative overflow-x-clip bg-background/40 ${
                             track.visible ? "" : "opacity-40"
                           } ${track.locked ? "cursor-not-allowed" : ""}`}
                           style={{ width }}
@@ -2247,17 +2323,10 @@ export default function Timeline() {
                                 ? store
                                     .getState()
                                     .project?.assets.find(
-                                      (candidate) =>
-                                        candidate.id === id &&
-                                        candidate.kind === "media",
+                                      (candidate) => candidate.id === id,
                                     )
                                 : undefined;
-                            const clipDuration =
-                              asset && asset.kind === "media"
-                                ? timeToSeconds(
-                                    asset.metadata?.duration ?? secondsToTime(5),
-                                  )
-                                : 5;
+                            const clipDuration = placementDurationForAsset(asset);
                             const { start, guide } = snapStart(
                               (e.clientX - bounds.left) / pps,
                               clipDuration,
@@ -2298,17 +2367,26 @@ export default function Timeline() {
                             const id = e.dataTransfer.getData(
                               "application/x-skx-asset",
                             );
-                            if (id && preview)
+                            const dropStart =
+                              preview?.start ??
+                              snapStart(
+                                (e.clientX - bounds.left) / pps,
+                                5,
+                                [],
+                                [0, 5],
+                                { ignoreSnap: e.altKey },
+                              ).start;
+                            if (id)
                               addAssetToTimeline(id as AssetId, {
                                 trackId: track.id,
-                                start: preview.start,
+                                start: dropStart,
                               });
                             else if (e.dataTransfer.files.length) {
                               const ids = await importFiles(e.dataTransfer.files);
                               ids.forEach((assetId, index) =>
                                 addAssetToTimeline(assetId, {
                                   trackId: track.id,
-                                  start: (preview?.start ?? 0) + index * 0.25,
+                                  start: dropStart + index * 0.25,
                                 }),
                               );
                             }
@@ -2958,22 +3036,35 @@ export default function Timeline() {
                           if (e.dataTransfer.types.includes("application/x-skx-track"))
                             return;
                           if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                          newTrackTimer.current = setTimeout(
-                            () => setNewTrackIndex(index + 1),
-                            NEW_TRACK_HOVER_MS,
-                          );
+                          newTrackTimer.current = setTimeout(() => {
+                            internalNewTrackIndex.current = index + 1;
+                            setNewTrackIndex(index + 1);
+                          }, NEW_TRACK_HOVER_MS);
                         }}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDragLeave={() => {
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "copy";
+                        }}
+                        onDragLeave={(e) => {
+                          if (e.currentTarget.contains(e.relatedTarget as Node))
+                            return;
                           if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                          setNewTrackIndex(null);
+                          if (internalNewTrackIndex.current === index + 1)
+                            internalNewTrackIndex.current = null;
+                          setNewTrackIndex((current) =>
+                            current === index + 1 ? null : current,
+                          );
                         }}
                         onDrop={async (e) => {
                           e.preventDefault();
                           if (isEffectDrag(e.dataTransfer.types)) return;
                           const bounds = e.currentTarget.getBoundingClientRect();
                           if (newTrackTimer.current) clearTimeout(newTrackTimer.current);
-                          if (newTrackIndex !== index + 1) return;
+                          // Dropping on the between-track gap is enough intent —
+                          // do not require the 250ms reveal to still be latched
+                          // (dragLeave flicker used to cancel sequence drops).
+                          internalNewTrackIndex.current = null;
+                          setNewTrackIndex(null);
                           await dropMediaOnNewTrack(e, index + 1, bounds);
                         }}
                       />

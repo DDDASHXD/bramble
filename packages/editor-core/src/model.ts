@@ -1,3 +1,4 @@
+import type { Paint } from "./paint";
 import type {
   AssetId,
   EffectId,
@@ -131,7 +132,11 @@ export interface TextStyle {
   fontFamily: string;
   fontSize: number;
   fontWeight: number;
-  color: string;
+  /**
+   * Fill paint. Prefer `{ type: "solid", color }` or a gradient;
+   * legacy documents may store a bare `#rrggbb` string — normalize with `normalizePaint`.
+   */
+  color: Paint | string;
   align: "left" | "center" | "right";
   /** Vertical packing inside a fixed text box. Ignored for auto sizing. */
   verticalAlign?: "top" | "middle" | "bottom";
@@ -228,8 +233,11 @@ export interface Sequence {
   width: number;
   height: number;
   sampleRate: number;
-  /** Fill color when `transparentBackground` is false. */
-  background: string;
+  /**
+   * Fill when `transparentBackground` is false.
+   * Prefer a `Paint`; legacy docs may store `#rrggbb` — use `normalizePaint`.
+   */
+  background: Paint | string;
   /**
    * When true, the sequence clears to transparent so nested compositions do not
    * cover the parent with an opaque plate. Missing on older docs → false.

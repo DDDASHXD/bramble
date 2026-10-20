@@ -44,6 +44,7 @@ import {
   selectFocusedItem,
   selectRootSequence,
   createId,
+  sequenceBackgroundPaint,
   sequenceClearColor,
   timeToSeconds,
   secondsToTime,
@@ -98,15 +99,8 @@ import { drawingSize } from "@/lib/drawing-path";
 import { SequenceCompositor, type CompositorAsset } from "@/lib/compositor";
 import { VideoElementPreview } from "@/lib/video-element-preview";
 import { playbackAudioBus } from "@/lib/playback-audio-bus";
+import { formatTimecode as format } from "@/lib/timecode";
 
-const format = (seconds: number, fps = 25) => {
-  const safe = Math.max(0, seconds);
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor(safe / 60) % 60;
-  const s = Math.floor(safe) % 60;
-  const f = Math.floor((safe % 1) * fps);
-  return [h, m, s, f].map((n) => String(n).padStart(2, "0")).join(":");
-};
 const activeAt = (item: TimelineItem, time: number) =>
   time >= timeToSeconds(item.range.start) &&
   time < timeToSeconds(item.range.start) + timeToSeconds(item.range.duration);
@@ -905,10 +899,13 @@ export default function Player() {
     const sequenceBackgrounds = new Map(
       projectSequences.map((entry) => [
         entry.id,
-        sequenceClearColor({
-          background: entry.background ?? projectBackground,
-          transparentBackground: entry.transparentBackground ?? false,
-        }),
+        sequenceBackgroundPaint(
+          {
+            background: entry.background ?? projectBackground,
+            transparentBackground: entry.transparentBackground ?? false,
+          },
+          projectBackground,
+        ),
       ]),
     );
     compositor.current.setConfig({
@@ -921,10 +918,13 @@ export default function Player() {
       sequences,
       sequenceBackgrounds,
       assets: compositorAssets,
-      background: sequenceClearColor({
-        background: main.background ?? projectBackground,
-        transparentBackground: main.transparentBackground ?? false,
-      }),
+      background: sequenceBackgroundPaint(
+        {
+          background: main.background ?? projectBackground,
+          transparentBackground: main.transparentBackground ?? false,
+        },
+        projectBackground,
+      ),
       resolution: 1,
       hideDrawingAssetId: null,
     });
@@ -961,10 +961,14 @@ export default function Player() {
         ? projectSequences[0] ?? rootSequence ?? compositeSequence
         : compositeSequence;
     const paintBackground = paintSequence
-      ? sequenceClearColor({
-          background: paintSequence.background ?? projectBackground,
-          transparentBackground: paintSequence.transparentBackground ?? false,
-        })
+      ? sequenceBackgroundPaint(
+          {
+            background: paintSequence.background ?? projectBackground,
+            transparentBackground:
+              paintSequence.transparentBackground ?? false,
+          },
+          projectBackground,
+        )
       : background;
     const sequences = new Map(
       projectSequences.map((entry) => [
@@ -980,10 +984,13 @@ export default function Player() {
     const sequenceBackgrounds = new Map(
       projectSequences.map((entry) => [
         entry.id,
-        sequenceClearColor({
-          background: entry.background ?? projectBackground,
-          transparentBackground: entry.transparentBackground ?? false,
-        }),
+        sequenceBackgroundPaint(
+          {
+            background: entry.background ?? projectBackground,
+            transparentBackground: entry.transparentBackground ?? false,
+          },
+          projectBackground,
+        ),
       ]),
     );
     compositor.current?.setConfig({

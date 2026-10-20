@@ -24,8 +24,10 @@ collaboration system. Bramble is a client-side, local-first editor.
 ## Repository map
 
 ```text
+branding/                      Bramble mark (ink / orange / white SVG + @4x PNG)
 apps/web/app/
   layout.tsx                   CSS, theme and metadata
+  favicon.ico / icon.svg       Orange Bramble mark (browser tab icon)
   page.tsx                     Renders AppLayout
   example/page.tsx             Component gallery with the shared app menubar
 apps/web/components/
@@ -33,6 +35,7 @@ apps/web/components/
   app-chrome.tsx               Shared providers, menubar, overlays, and command palette
   example-gallery.tsx          Interactive samples of custom UI on `/example`
   app-menu.tsx                 Menus, file inputs and global shortcuts
+  bramble-mark.tsx             Shared Bramble symbol (`currentColor` SVG)
   command-palette.tsx          Raycast-style searchable command runner (⌘⇧P)
   media-workflow.tsx           Projects, media, packages, edit actions and export
   editor-overlays.tsx          New/settings/export/shortcuts/about dialogs
@@ -53,6 +56,8 @@ apps/web/components/
   panels/sequence-properties.tsx  Sequence settings patch helper (+ legacy form)
   zoom-scrollbar.tsx           Premiere-style horizontal zoom/scroll navigator (thumb + end handles)
   font-picker.tsx              Searchable font popover with live typeface previews
+  color-picker.tsx             Premiere-layout solid/linear/radial paint panel (live + OK/Cancel)
+  number-field.tsx             Shared scrubbable `PcNumber` (re-exported from `pcui-fields`)
   pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
 apps/web/hooks/
   use-global-commands.tsx      Runnable global command list for the command palette
@@ -66,6 +71,8 @@ apps/web/lib/
   ffmpeg-client.ts             Promise client for the FFmpeg worker
   clipboard-media.ts           System-clipboard media paste helpers and focus routing (`mediaPasteFocusForAction` is SSR-safe; no `document` at module load)
   canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
+  timecode.ts                  SMPTE `HH:MM:SS:FF` formatter and timeline ruler tick plan
+  paint.ts                     Canvas `applyPaint` / CSS swatch helpers for `Paint` fills
   text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
   google-fonts.ts              Google Fonts catalog helpers and on-demand loading
   keyboard-shortcuts.ts        Shortcut registry and matching
@@ -80,9 +87,11 @@ apps/web/public/ffmpeg-worker.js  @ffmpeg/ffmpeg module worker
 packages/editor-core/src/
   types.ts                     IDs, Result/Error and time helpers
   model.ts                     Persisted editor document, including transition items
+  paint.ts                     `Paint` solid/linear/radial types + `normalizePaint` / `solidColor`
   commands.ts                  Commands and immutable transformations
   store.ts                     State, history, transactions and previews
   selectors.ts                 Derived reads
+  sequences.ts                 Sequence duration, clear color, background paint helpers
   react.tsx                    EditorProvider and hooks
   services.ts                  Service and migration contracts
   memory.ts                    In-memory adapters
@@ -96,7 +105,11 @@ packages/editor-core/src/
 
 `packages/ui` contains shared UI primitives and the global Tailwind themes. Pane tabs
 use `Tabs`/`TabsTrigger` from that package: compact `text-xs` labels, a full-width
-`bg-background` tab bar, and a borderless `bg-card` fill on the active tab only. `Progress`
+`bg-background` tab bar, and a borderless `bg-card` fill on the active tab only. Shared
+`Select` is Base UI: a bare `<SelectValue />` shows the **raw stored value** in the
+closed trigger. When value and label differ, pass `items` on `Select` and/or a
+`SelectValue` children lookup (same pattern as export format, GIF dithering, playback
+resolution, property weight/sizing, and keyframe easing). `Progress`
 fills with `--primary` and animates diagonal stripes left to right using a mix of
 `--primary` and `--primary-foreground`, so the bar follows the selected theme. Overlay
 chrome in `editor-overlays.tsx` uses `bg-card` with `text-card-foreground` for titles
@@ -106,16 +119,29 @@ themes. Dialog text fields such as project name and export file name use the sha
 `PcTextArea`, matching the same semantic tokens as `Input`. The web app
 also uses `@playcanvas/pcui` controls directly. Shared `PcNumber` fields expose a
 left-edge drag handle that scrub-adjusts the value (Shift = 10×, Option/Alt = 0.1×).
-`variant="bare"` drops the border and background so only the scrub icon and value show
-(used by the Controls panel). Mouse scrubbing requests Pointer Lock so the cursor
-disappears and horizontal movement can continue past the screen edge; releasing the
-pointer or exiting lock restores the cursor at the handle. Touch and non-lock fallbacks
-keep absolute client-X deltas. Shared `PcColor` popovers include a Sample pipette that
-uses the EyeDropper API when available, otherwise a crosshair page/canvas sampler.
+`scrubContent` replaces the default arrows with an icon or short label (e.g. color-picker
+`Opac` / `H`) while keeping the same drag behavior. `variant="bare"` drops the border
+and background so only the scrub handle and value show (used by the Controls panel).
+Mouse scrubbing requests Pointer Lock so the cursor disappears and horizontal movement
+can continue past the screen edge; releasing the pointer or exiting lock restores the
+cursor at the handle. Touch and non-lock fallbacks keep absolute client-X deltas. Shared `PcColor` opens a Premiere-style paint picker (`color-picker.tsx`) in the shared
+shadcn `Popover` portal (`z-[300]`, same as Select) so it is not clipped by panel
+`overflow-hidden` and can flip on-screen. Edits **apply live** to the bound value while
+the popover is open; **OK** keeps the live value, **Cancel** / dismiss restores the
+snapshot from when the picker opened. Number fields use the shared scrubbable `PcNumber`
+(`number-field.tsx`). Gradient stops: Backspace / Delete (when focus is not in a text
+input) removes the active stop (minimum two stops). Modes are Solid, Linear Gradient,
+and Radial Gradient (default all three); effect chroma keys, drawing stroke, and
+project-settings background pass `modes={["solid"]}`. Value is `Paint | string`
+(legacy `#rrggbb` normalized via `normalizePaint`); `onChange` always emits a `Paint`.
+The trigger swatch shows a solid color or mini CSS gradient. Sample uses the EyeDropper
+API when available, otherwise a crosshair page/canvas sampler (popover stays open while
+sampling; updates the active gradient stop when in gradient mode).
 `ThemeProvider` persists the selected
 class theme under `bramble:theme:v1`. View > Themes lists 111 class themes behind a
 search field, then grouped under labeled `Dark` and `Light` sections (separator between
-groups). Each `APP_THEMES` entry has a `scheme` of `"dark"` or `"light"`. Built-ins
+groups). The submenu uses `w-max min-w-56` so its width follows the longest visible
+label (vertical scroll only; no horizontal scrollbar). Each `APP_THEMES` entry has a `scheme` of `"dark"` or `"light"`. Built-ins
 include Classic / Classic Light, Blue Dark / Blue Light, High Contrast pairs, Catppuccin,
 Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Solarized, Everforest, One Dark / One
 Light, Kanagawa, and VS Code, plus 84 Monkeytype-inspired palettes. Numeric ids use
@@ -127,8 +153,11 @@ from `--muted`, so light themes no longer keep OS-dark scrollbars. Monkeytype-de
 tokens enforce readable contrast: foreground and muted-foreground at least 4.5:1 on
 cards (muted also ≥3.5:1 on the page background), and primary at least 3:1. Midtone
 colorful palettes are deepened so light text stays legible. Search matches labels,
-hyphenless ids, and `dark`/`light`; the query clears when the submenu closes. Classic is
-the default. Dark schemes are included in the Tailwind `dark` variant.
+hyphenless ids, and `dark`/`light`; the query clears when the submenu closes. Focusing a
+theme option (pointer or keyboard highlight) previews it by swapping the document class
+(and `color-scheme`) without persisting; focus leaving the list or closing the submenu
+restores the selected theme.
+Classic is the default. Dark schemes are included in the Tailwind `dark` variant.
 
 ## Runtime composition
 
@@ -151,7 +180,10 @@ state, the FFmpeg client, the display Canvas, and an exact-frame render callback
 `AppChrome` owns overlay state (`new` / `settings` / `export` / `shortcuts` / `about`)
 and the command palette open flag. On mount, if the store has no project, it opens the
 new-project overlay (not closable until a project exists). The menu, command palette,
-and workspace children share that overlay stack.
+and workspace children share that overlay stack. The about overlay shows the Bramble
+mark above the title in `text-muted-foreground` (`currentColor` SVG paths from the
+branding symbol). The menubar leads with a logo-only Bramble menu (`text-primary`
+`BrambleMark`) whose sole item is About Bramble; Help still includes the same action.
 
 The workspace renders the menu; browser, player, properties and timeline panes; modal
 overlays; and export progress. `/example` reuses that menu and overlay stack to
@@ -196,15 +228,37 @@ one instance updates every instance of that component. Text content is `TextCont
 `content`, `style` (`fontFamily`, `fontSize`, `fontWeight`, `color`, `align`, optional
 `verticalAlign`), `sizing` (`auto` | `fixed`), and optional `boxWidth`/`boxHeight` for
 fixed boxes. Missing `sizing` on older documents is treated as `auto`.
+`TextStyle.color`, shape `data.fill` / `data.stroke`, and `Sequence.background` are
+`Paint | string` values (see Paint below). Drawing stroke, markers, track colors, and
+effect color params stay solid `#rrggbb` strings.
+
+### Paint
+
+`packages/editor-core/src/paint.ts` defines JSON-serializable fills:
+
+- `PaintSolid` — `{ type: "solid", color: "#rrggbb" }`
+- `PaintLinear` — `{ type: "linear", angle: number, stops: PaintStop[] }` (CSS-like degrees)
+- `PaintRadial` — `{ type: "radial", stops: PaintStop[] }` (centered in bounds)
+- `PaintStop` — `{ offset: 0–1, color: "#rrggbb", opacity: 0–1 }`
+
+`normalizePaint(input, fallback)` accepts a `Paint`, a legacy `#hex` string, or partial
+objects and returns a valid `Paint`. `solidColor(paint)` picks a single RGB for WebGL
+clear / DOM chrome that cannot gradient. `sequenceClearColor` uses `solidColor` (or
+transparent); `sequenceBackgroundPaint` preserves gradients for the GPU compositor.
+Canvas/compositor apply via `apps/web/lib/paint.ts` (`applyPaint`, `paintCssBackground`,
+`rasterizePaint`). Text and shape rasterizers call `applyPaint` over the item bounds.
+Sequence backgrounds: solid clears with `gl.clearColor`; linear/radial clear transparent
+then upload a fullscreen 2D gradient before layers. Animating gradient stops as
+keyframes and midpoint easing diamonds are out of scope for v1.
 
 ### Sub-sequences
 
 `project.sequences` stays a flat list. Nesting is by reference: a parent timeline places a
 `TimelineItem` with `kind: "composition"` and `sequenceId` pointing at another sequence.
 Each `Sequence` stores independent output settings: `width`, `height`, `frameRate`,
-`sampleRate`, `background`, and `transparentBackground`. When transparent, nested
-compositions clear to alpha so only their layers cover the parent. While that sequence
-is the active edit target (Timeline player and Vector stage), a CSS
+`sampleRate`, `background` (`Paint | string`), and `transparentBackground`. When
+transparent, nested compositions clear to alpha so only their layers cover the parent.
+While that sequence is the active edit target (Timeline player and Vector stage), a CSS
 `transparency-checkers` grid paints behind the display canvas so the frame is visible;
 it is not drawn into compositor pixels, nested composition layers, or export. The Properties tree
 shows these fields for the active sequence (nothing selected) and as a Nested sequence
@@ -259,7 +313,8 @@ numeric invariants. Archive input is therefore only partially validated.
   guide lines (`canvasGuides`), canvas view (`canvasZoom` / `canvasFit` / `canvasPan`), gesture preview,
   selected keyframe IDs, playback state and resolution;
 - `runtime`: hydration/dirty/capabilities/storage/engine/jobs/errors/notifications;
-- `preferences`: shortcuts, layout, `browserView` (`grid` | `tree`), and recents; and
+- `preferences`: shortcuts, layout, `browserView` (`grid` | `tree`, default `tree`), and
+  recents; and
 - `canUndo`/`canRedo`.
 
 Only project commands are undoable. `updateSession`, `updateRuntime`, and
@@ -414,9 +469,9 @@ shows the current folder’s children (folders first) with a breadcrumb trail fr
 root; double-click a folder to open it, or drop assets/OS files onto a folder card,
 breadcrumb segment, or the current folder surface to move/import there. Tree view lists
 the full hierarchy with expand / collapse; drop onto a folder row or the Media root row
-to move. View mode is `preferences.browserView` (`grid` | `tree`), toggled from the pane
-header alongside New folder and Import; those icon buttons use the same shadcn tooltips as
-the timeline tool rail (`side="bottom"`). New folders use `asset/add` with
+to move. View mode is `preferences.browserView` (`grid` | `tree`, default `tree`),
+toggled from the pane header alongside New folder and Import; those icon buttons use the
+same shadcn tooltips as the timeline tool rail (`side="bottom"`). New folders use `asset/add` with
 `kind: "folder"` via `MediaWorkflowProvider.createFolder`; moves use `asset/move` via
 `moveAsset` / `moveAssets`. Import/drop and the import button place media into the
 current folder (grid) or root when the target is Media.
@@ -473,19 +528,23 @@ Transitions grid is hidden. Existing transition items and legacy `transitionIn` 
 
 ### Timeline
 
-Renders ordered mixed-media tracks/items and sequence markers on a seconds ruler and
-handles playhead scrubbing, selection, multi-move, source-bounded trimming,
-Shift-stretching, snapping, track drops, zoom, track creation, split/delete, text/shape
-insertion, and pointer/pen tool activation. The sticky ruler header shows the active
-sequence name, or a clickable breadcrumb when nested sequences are open. Composition
-clips use a dashed border; double-click opens the nested sequence. Clip context menus
-include **Add to new sequence** (nests the selection) and **Open sequence** for
-composition clips. Escape while the timeline pane is focused pops one sequence level
-after clearing any selection. Layout is a left tool rail, the scrollable
+Renders ordered mixed-media tracks/items and sequence markers on a Premiere-style
+timecode ruler and handles playhead scrubbing, selection, multi-move, source-bounded
+trimming, Shift-stretching, snapping, track drops, zoom, track creation, split/delete,
+text/shape insertion, and pointer/pen tool activation. The sticky ruler (`h-8`) shows
+SMPTE labels (`00:00:00:00` via `formatTimecode` / sequence fps) centered on major ticks
+along the top, zoom-adaptive sparse major / minor / micro ticks along the bottom
+(`buildTimelineRulerTicks` in `lib/timecode.ts`; roomy min pixel gaps so ticks do not
+comb), and a muted baseline under the ticks. The sticky ruler header also
+shows the active sequence name, or a clickable breadcrumb when nested sequences are
+open. Composition clips use a dashed border; double-click opens the nested sequence.
+Clip context menus include **Add to new sequence** (nests the selection) and **Open
+sequence** for composition clips. Escape while the timeline pane is focused pops one
+sequence level after clearing any selection. Layout is a left tool rail, the scrollable
 track pane, and a full-height stereo audio meter on the right. The current-time
-indicator is a blue downward triangle on the sticky ruler with a 1px vertical line
-through the tracks. It stays above clips and ignores pointer hits so ruler and clip
-gestures stay reliable.
+indicator is a primary-colored downward triangle seated on the ruler baseline (below
+the timecode labels) with a 1px vertical line through the tracks. It stays above clips
+and ignores pointer hits so ruler and clip gestures stay reliable.
 Playhead seeks quantize to the active sequence frame rate; with snapping enabled they
 also magnet to markers and clip edges. Markers are small colored flags on the ruler
 only. Clicking a flag without dragging seeks to it; dragging past a few pixels moves
@@ -529,8 +588,12 @@ clamped between 40px and 160px) instead of shrinking to fill the pane. When the 
 exceed the timeline viewport, the pane scrolls vertically; the time ruler stays sticky
 at the top. Track headers use a sticky left `w-36` column. The playhead line is positioned against the full-height track
 stack (`HEADER` + time × pps) so it continues through every track while scrolled, with
-the triangle sticky on the ruler. Both use the theme `primary` color (same token as the
-Controls playhead). A Premiere-style zoom scrollbar (`zoom-scrollbar.tsx`) sits under the
+the triangle sticky at the bottom of the ruler (under the labels). Both use the theme
+`primary` color (same token as the
+Controls playhead). Timeline content width is locked to `HEADER + duration × pps` with
+`overflow-x-clip` so centered ruler labels / abspos chrome cannot widen scrollable
+overflow past the zoom scrollbar’s `contentSize` (which tracks duration only). A
+Premiere-style zoom scrollbar (`zoom-scrollbar.tsx`) sits under the
 track pane (not under the audio meter): drag the thumb to scroll horizontally; drag
 either end circle to resize the visible time window (updates `session.timelineZoom` and
 scroll, clamped 0.5–4×). Clicking the track jumps the window. Native scrollbar chrome is
@@ -548,11 +611,16 @@ the last track immediately creates a new bottom track (highest `order`, composit
 existing tracks) and places the clip at the horizontal drop time. Holding a drag for
 250 ms near a track boundary reveals a compact primary-colored `New track` insertion
 target (inactive insertion slots collapse to zero height so track rows share borders);
-dropping creates the track at that order. New tracks are inserted by their
-visible index, and browser-media drops preserve the horizontal drop time rather than
-placing clips at zero. The same between-track 250 ms hold applies when clips are
-already being pointer-dragged in the timeline: the `New track` target appears only after
-the delay, and releasing before that keeps the move on the last valid existing track.
+dropping on that gap creates the track at that order (including sequence/composition
+assets from the media browser — same path as media/graphics). Between-track HTML5
+`dragLeave` ignores moves that stay inside the gap hit target so the reveal is not
+cancelled when the strip expands; drop no longer requires the reveal latch to still be
+set. New tracks are inserted by their visible index, and browser drops preserve the
+horizontal drop time rather than placing clips at zero (sequence assets use nested
+`sequenceDuration` for snap length). The same between-track 250 ms hold applies when
+clips (including composition items) are already being pointer-dragged in the timeline:
+the `New track` target appears after the delay; releasing over a `data-new-track-index`
+gap still inserts even if the hover latch was cleared.
 Insertion index comes from one `data-timeline-track` row per track (lanes use
 `data-timeline-lane` for time X so the ghost does not jump by the sticky header width).
 While the insertion target is shown, source clips hide and compact name ghosts preview
@@ -676,7 +744,10 @@ weight/sizing selects, text align / vertical align / canvas Alignment / Flip but
 groups, mute, separate audio, and sequence name/size/rate/background fields. Font family
 uses a searchable popover listing system fonts plus the bundled Google Fonts catalog
 (~1950 families in `data/google-fonts.json`); weight options filter to cuts available for
-the selected family. Opacity is presented 0–100 (stored 0–1); volume 0–200% (stored 0–2).
+the selected family. Weight/sizing and easing Selects follow the shared Select label
+rule (`items` + `SelectValue` lookup) so the closed trigger shows names (Bold,
+Automatic) rather than stored values (`700`, `auto`). Opacity is presented 0–100
+(stored 0–1); volume 0–200% (stored 0–2).
 Audio-only clips omit transform/crop/alignment. Alignment uses each item's scaled,
 rotated bounds against the active sequence canvas. Flip Horizontal / Vertical (`⇧H` /
 `⇧V`) negate `transform.scale.x` / `.y` (and matching scale keyframes). Changes use
@@ -690,14 +761,20 @@ sequence settings when nothing is selected. If a path is already animated, editi
 upserts a keyframe at the playhead; unanimated paths stay static.
 
 **Controls** (`mode="animated"`): same tree plus stopwatch / diamonds on animatable
-leaves and a clip-scoped keyframe timeline on the right. At 1× zoom the clip duration
-fills the panel width; the same Premiere-style zoom scrollbar under that timeline pans
-and zooms the keyframe lanes (local zoom 1–32×, reset when the focused clip changes).
-The keyframe column uses `w-0 min-w-0 flex-1` plus content `overflow-hidden` so the
-lane/ruler width cannot expand the panel past the scrollbar. Native scrollbars are
-hidden (`.skx-zoom-scroll`). Wheel matches the sequence timeline:
-horizontal deltas pan time, vertical deltas scroll lanes, and Cmd/Ctrl+scroll or pinch
-zooms toward the pointer.
+leaves and a clip-scoped keyframe timeline on the right. The clip timeline ruler matches
+the sequence timeline (`h-8` / 32px): SMPTE `00:00:00:00` via `formatTimecode`, sparse
+major/minor/micro ticks from `buildTimelineRulerTicks`, labels centered on majors, and
+the playhead triangle on the baseline under the labels. The ruler is `sticky top-0`
+inside the keyframe scroller (content no longer uses `overflow-hidden`, which blocked
+sticky); the property-tree spacer is sticky too, and vertical scroll is synced between
+tree and lanes so rows stay aligned while the ruler stays visible. At 1× zoom the clip
+duration fills the panel width; the same Premiere-style zoom scrollbar under that
+timeline pans and zooms the keyframe lanes (local zoom 1–32×, reset when the focused
+clip changes). The keyframe column uses `w-0 min-w-0 flex-1` plus content width locking
+so the lane/ruler width cannot expand the panel past the scrollbar. Native scrollbars
+are hidden (`.skx-zoom-scroll`). Wheel matches the sequence timeline: horizontal deltas
+pan time, vertical deltas scroll lanes (and the property tree), and Cmd/Ctrl+scroll or
+pinch zooms toward the pointer.
 Empty selection shows “Select a clip…”. Toggling the stopwatch on seeds a keyframe at the
 playhead (`enablePathAnimation`); toggling off bakes the playhead value and clears that
 path (`disablePathAnimation`). Only stopwatch-on properties record further edits.
@@ -724,25 +801,30 @@ preview path. Chroma Key exposes key color, tolerance, softness, and spill
 suppression. Grain is animated with a time uniform; Glow thresholds bright areas,
 separable-blurs them, and composites back.
 
-`PcColor` includes a Sample (pipette) control: browsers with the EyeDropper API pick
-from the full page including the canvas; otherwise a crosshair fallback samples the
-topmost canvas pixel or computed CSS color under the pointer.
+Effect color parameters use `PcColor` with `modes={["solid"]}` so chroma keys and
+similar stay single hex values. Content fills (text, shape, sequence background) allow
+gradients; see Paint above.
 
 ### Player/compositor
 
 Painting is owned by `SequenceCompositor` (`apps/web/lib/compositor/`), not by React.
 The player mounts a display `<canvas>`, constructs the compositor, and calls
 `setConfig` / `setPlayhead(time, mode)` when the sequence, assets, resolution, or
-playhead change. Modes are `scrub` | `play` | `exact`. The compositor:
+playhead change. Modes are `scrub` | `play` | `exact`. Config `background` /
+`sequenceBackgrounds` accept `Paint | string` (transparent CSS for clear sequences).
+The compositor:
 
 1. Builds an ordered draw list (`scene-builder.ts`) from visible tracks/items.
-2. Paints video via `VideoElementPreview` on scrub/play; exact/export uses
+2. Clears with the sequence paint (solid `gl.clearColor`, or transparent + fullscreen
+   gradient raster for linear/radial).
+3. Paints video via `VideoElementPreview` on scrub/play; exact/export uses
    `VideoFrameSource` / `AnimatedImageFrameSource`.
-3. Rasterizes text/shape/drawing layers to textures (`layer-raster.ts`).
-4. Runs GPU effect passes, composites layers into a presentation FBO, and blits to
+4. Rasterizes text/shape/drawing layers to textures (`layer-raster.ts`) with
+   `applyPaint` for fills/strokes.
+5. Runs GPU effect passes, composites layers into a presentation FBO, and blits to
    an offscreen WebGL2 canvas then to the display 2d canvas. Transparent sequences keep
    alpha in that blit; the player canvas CSS checkerboard is display-only.
-5. Keeps a **last-good presentation buffer** (`presenter.ts`) only for empty cold
+6. Keeps a **last-good presentation buffer** (`presenter.ts`) only for empty cold
    paints; any painted media (including drifted video-element frames) is adopted.
 
 Text is laid out by `text-layout.ts`: `auto` sizing measures the content box from font

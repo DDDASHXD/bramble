@@ -1,5 +1,10 @@
-import type { TimelineItem } from "@workspace/editor-core";
-import { timeToSeconds } from "@workspace/editor-core";
+import type { Paint, TimelineItem } from "@workspace/editor-core";
+import {
+  isSolidPaint,
+  normalizePaint,
+  timeToSeconds,
+} from "@workspace/editor-core";
+import { isTransparentBackgroundCss, rasterizePaint } from "@/lib/paint";
 import { EffectPipeline } from "./effect-pipeline";
 import type {
   CompositorAsset,
@@ -50,9 +55,9 @@ export type SequenceCompositorConfig = {
       }>;
     }
   >;
-  sequenceBackgrounds?: Map<string, string>;
+  sequenceBackgrounds?: Map<string, Paint | string>;
   assets: Map<string, CompositorAsset>;
-  background: string;
+  background: Paint | string;
   resolution: number;
   hideDrawingAssetId?: string | null;
 };
@@ -452,9 +457,17 @@ export class SequenceCompositor {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, presentation.framebuffer);
     gl.viewport(0, 0, scene.width, scene.height);
-    const bg = parseCssColor(scene.background);
-    gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.clearWithBackground(
+      gl,
+      layer,
+      sourceTexture,
+      scene.background,
+      scene.width,
+      scene.height,
+      seqW,
+      seqH,
+      presentation,
+    );
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(
       gl.SRC_ALPHA,
@@ -505,6 +518,58 @@ export class SequenceCompositor {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);
     ctx.drawImage(this.glCanvas as CanvasImageSource, 0, 0, width, height);
+  }
+
+  /**
+   * Solid paints clear via `gl.clearColor`. Gradients clear transparent then
+   * upload a fullscreen 2D raster of the paint before layers draw.
+   */
+  private clearWithBackground(
+    gl: WebGL2RenderingContext,
+    layer: LayerProgram,
+    sourceTexture: WebGLTexture,
+    background: Paint | string,
+    pixelWidth: number,
+    pixelHeight: number,
+    seqW: number,
+    seqH: number,
+    target: FramebufferTarget,
+  ) {
+    if (
+      typeof background === "string" &&
+      isTransparentBackgroundCss(background)
+    ) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    const paint = normalizePaint(background, "#000000");
+    if (isSolidPaint(paint)) {
+      const bg = parseCssColor(paint.color);
+      gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const raster = rasterizePaint(paint, pixelWidth, pixelHeight);
+    if (!raster) return;
+    uploadTexture(gl, sourceTexture, raster, false);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.viewport(0, 0, target.width, target.height);
+    gl.disable(gl.BLEND);
+    gl.useProgram(layer.program);
+    gl.bindVertexArray(layer.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+    gl.uniform1i(layer.locations.image, 0);
+    gl.uniform2f(layer.locations.resolution, seqW, seqH);
+    gl.uniform2f(layer.locations.center, seqW / 2, seqH / 2);
+    gl.uniform2f(layer.locations.size, seqW, seqH);
+    gl.uniform1f(layer.locations.rotation, 0);
+    gl.uniform2f(layer.locations.scale, 1, 1);
+    gl.uniform1f(layer.locations.opacity, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
   private drawCommand(
@@ -630,9 +695,17 @@ export class SequenceCompositor {
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, nestTarget.framebuffer);
     gl.viewport(0, 0, nestTarget.width, nestTarget.height);
-    const bg = parseCssColor(nested.background);
-    gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.clearWithBackground(
+      gl,
+      layer,
+      sourceTexture,
+      nested.background,
+      nestTarget.width,
+      nestTarget.height,
+      command.nestedWidth,
+      command.nestedHeight,
+      nestTarget,
+    );
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(
       gl.SRC_ALPHA,

@@ -184,7 +184,7 @@ const defaults = (): Omit<EditorState, "project"> => ({
   preferences: {
     shortcuts: {},
     panelLayout: { browser: 0.24, properties: 0.23, upper: 0.66 },
-    browserView: "grid",
+    browserView: "tree",
     recentProjectIds: [],
     autoTransition: false,
   },

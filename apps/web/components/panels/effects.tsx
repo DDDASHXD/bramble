@@ -32,8 +32,12 @@ import {
   stripEffectKeyframes,
   timeToSeconds,
   upsertKeyframeAtTime,
+  isPaintObject,
+  normalizePaint,
+  solidColor,
   type JsonValue,
   type KeyframeEasing,
+  type Paint,
   type ProjectCommand,
   type Sequence,
   type TimelineItem,
@@ -81,12 +85,14 @@ import {
   normalizeWheelDelta,
   zoomFactorFromWheelDelta,
 } from "@/lib/wheel";
+import { buildTimelineRulerTicks, formatTimecode } from "@/lib/timecode";
+import { cn } from "@workspace/ui/lib/utils";
 
 const ROW_HEIGHT = 28;
 const TREE_WIDTH = 260;
 const VALUE_WIDTH_ANIMATED = 88;
 const VALUE_WIDTH_STATIC = 96;
-const RULER_HEIGHT = 28;
+const RULER_HEIGHT = 32;
 const MARQUEE_THRESHOLD = 3;
 const TEXT_AREA_HEIGHT = 72;
 const TRANSITIONS_HEIGHT = 160;
@@ -188,15 +194,6 @@ export type EffectsPanelMode = "static" | "animated";
 
 const EFFECT_PARAM_PATH = /^effects:([^:]+):(.+)$/;
 const SEQUENCE_PATH = /^sequence\.(.+)$/;
-
-const formatClipTime = (seconds: number) => {
-  const clamped = Math.max(0, seconds);
-  const minutes = Math.floor(clamped / 60);
-  const rest = clamped - minutes * 60;
-  const whole = Math.floor(rest);
-  const frames = Math.floor((rest - whole) * 100);
-  return `${String(minutes).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${String(frames).padStart(2, "0")}`;
-};
 
 const rowHeight = (node: EffectNode) =>
   node.kind === "property" ? (node.height ?? ROW_HEIGHT) : ROW_HEIGHT;
@@ -954,7 +951,11 @@ const sequencePatchForPath = (
     };
   if (key === "sampleRate")
     return { sampleRate: Math.round(value as number) };
-  if (key === "background") return { background: String(value) };
+  if (key === "background") {
+    if (typeof value === "string" || isPaintObject(value))
+      return { background: normalizePaint(value as Paint | string) };
+    return { background: normalizePaint("#000000") };
+  }
   if (key === "transparentBackground")
     return { transparentBackground: Boolean(value) };
   return null;
@@ -1008,9 +1009,11 @@ export const EffectsPanel = ({
   const [keyframeZoom, setKeyframeZoom] = React.useState(KEYFRAME_ZOOM_MIN);
   const [keyframeScrollLeft, setKeyframeScrollLeft] = React.useState(0);
   const timelineRef = React.useRef<HTMLDivElement>(null);
+  const treeScrollRef = React.useRef<HTMLDivElement>(null);
   const keyframeScrollRef = React.useRef<HTMLDivElement>(null);
   const keyframeContentRef = React.useRef<HTMLDivElement>(null);
   const pendingKeyframeScrollLeft = React.useRef<number | null>(null);
+  const syncingVerticalScroll = React.useRef(false);
   const lanesRef = React.useRef<HTMLDivElement>(null);
   const [drag, setDrag] = React.useState<{
     keys: string[];
@@ -1106,6 +1109,28 @@ export const EffectsPanel = ({
   const keyframeViewSize = timelineWidth / pps;
   const keyframeMinViewSize = duration / KEYFRAME_ZOOM_MAX;
   const keyframeMaxViewSize = duration;
+  const sequenceFps = sequence
+    ? sequence.frameRate.numerator / Math.max(1, sequence.frameRate.denominator)
+    : 25;
+  const formatClipTime = (seconds: number) =>
+    formatTimecode(seconds, sequenceFps);
+  const syncVerticalScroll = React.useCallback(
+    (source: "tree" | "keyframe", scrollTop: number) => {
+      if (syncingVerticalScroll.current) return;
+      syncingVerticalScroll.current = true;
+      if (source === "tree") {
+        const pane = keyframeScrollRef.current;
+        if (pane) pane.scrollTop = scrollTop;
+      } else {
+        const pane = treeScrollRef.current;
+        if (pane) pane.scrollTop = scrollTop;
+      }
+      requestAnimationFrame(() => {
+        syncingVerticalScroll.current = false;
+      });
+    },
+    [],
+  );
 
   React.useLayoutEffect(() => {
     const pane = keyframeScrollRef.current;
@@ -1151,6 +1176,8 @@ export const EffectsPanel = ({
       pane.scrollLeft += wheel.deltaX;
       pane.scrollTop += wheel.deltaY;
       setKeyframeScrollLeft(pane.scrollLeft);
+      if (treeScrollRef.current)
+        treeScrollRef.current.scrollTop = pane.scrollTop;
     };
     pane.addEventListener("wheel", onWheel, { passive: false });
     return () => pane.removeEventListener("wheel", onWheel);
@@ -1673,11 +1700,22 @@ export const EffectsPanel = ({
     };
   })();
 
-  const tickCount = Math.max(2, Math.min(24, Math.floor(contentWidth / 64)));
-  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => {
-    const time = (index / tickCount) * duration;
-    return { time, left: (index / tickCount) * contentWidth };
-  });
+  const rulerTicks = (() => {
+    const ticks = buildTimelineRulerTicks(duration, pps, sequenceFps);
+    const last = ticks[ticks.length - 1];
+    const frame = 1 / Math.max(1, sequenceFps);
+    if (!last || Math.abs(last.time - duration) > frame * 0.51) {
+      ticks.push({
+        time: duration,
+        kind: "major",
+        label: formatTimecode(duration, sequenceFps),
+      });
+    } else if (last.kind !== "major") {
+      last.kind = "major";
+      last.label = formatTimecode(last.time, sequenceFps);
+    }
+    return ticks;
+  })();
 
   const removeAppliedEffect = (effectId: string) => {
     if (!item) return;
@@ -1978,10 +2016,16 @@ export const EffectsPanel = ({
       return (
         <Select
           value={stringValue}
+          items={options}
           onValueChange={(value) => value && setPropertyValue(node, value)}
         >
           <SelectTrigger size="sm" className="h-6 w-full min-w-0 text-[10px]">
-            <SelectValue />
+            <SelectValue>
+              {(value) =>
+                options.find((option) => option.value === value)?.label ??
+                (value == null ? null : String(value))
+              }
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {options.map((option) => (
@@ -1993,12 +2037,29 @@ export const EffectsPanel = ({
         </Select>
       );
     }
-    if (node.control === "color" && typeof displayValue === "string") {
+    if (node.control === "color") {
+      const paintCapable =
+        node.path === "text.style.color" ||
+        node.path === "shape.data.fill" ||
+        node.path === "shape.data.stroke" ||
+        node.path === "sequence.background";
+      const rawPaint =
+        typeof displayValue === "string" || isPaintObject(displayValue)
+          ? (displayValue as Paint | string)
+          : "#000000";
       return (
         <div className="min-w-0 flex-1 [&_.pcui-element]:m-0 [&_.pcui-element]:w-full">
           <PcColor
-            value={displayValue}
-            onChange={(color) => setPropertyValue(node, color)}
+            value={rawPaint}
+            modes={paintCapable ? undefined : ["solid"]}
+            onChange={(paint) =>
+              setPropertyValue(
+                node,
+                paintCapable
+                  ? (normalizePaint(paint) as unknown as JsonValue)
+                  : solidColor(paint),
+              )
+            }
           />
         </div>
       );
@@ -2075,14 +2136,22 @@ export const EffectsPanel = ({
             <span className="text-[10px] text-muted-foreground">Easing</span>
             <Select
               value={selectedEasings.length === 1 ? selectedEasings[0] : null}
+              items={EASINGS}
               onValueChange={(value) =>
                 value && setSelectedEasing(value as KeyframeEasing)
               }
             >
               <SelectTrigger size="sm" className="h-7 w-32 text-[11px]">
-                <SelectValue
-                  placeholder={selectedEasings.length > 1 ? "Mixed" : "Easing"}
-                />
+                <SelectValue>
+                  {(value) =>
+                    value
+                      ? (EASINGS.find((easing) => easing.value === value)?.label ??
+                        String(value))
+                      : selectedEasings.length > 1
+                        ? "Mixed"
+                        : "Easing"
+                  }
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {EASINGS.map((easing) => (
@@ -2097,13 +2166,20 @@ export const EffectsPanel = ({
       </div>
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div
+          ref={treeScrollRef}
           className={`min-h-0 overflow-y-auto ${animated ? "shrink-0 border-r border-border" : "min-w-0 flex-1"}`}
           style={animated ? { width: TREE_WIDTH } : undefined}
+          onScroll={
+            animated
+              ? (event) =>
+                  syncVerticalScroll("tree", event.currentTarget.scrollTop)
+              : undefined
+          }
         >
           {animated ? (
             <div
               style={{ height: RULER_HEIGHT }}
-              className="border-b border-border"
+              className="sticky top-0 z-20 border-b border-border bg-card"
             />
           ) : null}
           {rows.map(({ node, depth }) => {
@@ -2296,15 +2372,16 @@ export const EffectsPanel = ({
               className="skx-zoom-scroll relative min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto"
               onScroll={(event) => {
                 setKeyframeScrollLeft(event.currentTarget.scrollLeft);
+                syncVerticalScroll("keyframe", event.currentTarget.scrollTop);
               }}
             >
               <div
                 ref={keyframeContentRef}
-                className="relative min-h-full overflow-hidden"
+                className="relative min-h-full overflow-x-clip"
                 style={{ width: contentWidth }}
               >
                 <div
-                  className="sticky top-0 z-20 overflow-hidden border-b border-border bg-muted/20"
+                  className="sticky top-0 z-30 overflow-x-clip border-b border-border bg-card"
                   style={{ height: RULER_HEIGHT }}
                   onPointerDown={(event) => {
                     if (event.button !== 0) return;
@@ -2320,32 +2397,52 @@ export const EffectsPanel = ({
                     window.addEventListener("pointerup", stop, { once: true });
                   }}
                 >
-                  {ticks.map((tick, index) => (
+                  <div
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-muted-foreground/45"
+                    aria-hidden
+                  />
+                  {rulerTicks.map((tick) => (
                     <div
-                      key={tick.time}
-                      className="absolute top-0 h-full border-l border-border/70"
-                      style={{ left: tick.left }}
+                      key={`${tick.kind}-${tick.time}`}
+                      className="pointer-events-none absolute bottom-0 top-0"
+                      style={{ left: tick.time * pps }}
                     >
+                      {tick.label ? (
+                        <span
+                          className={cn(
+                            "absolute top-px whitespace-nowrap font-mono text-[8px] leading-none text-muted-foreground",
+                            tick.time === 0
+                              ? "left-0"
+                              : tick.time >= duration - 1 / sequenceFps
+                                ? "right-0 left-auto"
+                                : "left-0 -translate-x-1/2",
+                          )}
+                        >
+                          {tick.label}
+                        </span>
+                      ) : null}
                       <span
-                        className={`absolute top-3 text-[9px] text-muted-foreground ${
-                          index === ticks.length - 1
-                            ? "right-0.5 left-auto"
-                            : "left-0.5"
-                        }`}
-                      >
-                        {formatClipTime(tick.time)}
-                      </span>
+                        className={cn(
+                          "absolute bottom-0 left-0 w-px bg-muted-foreground/55",
+                          tick.kind === "major" && "h-2.5 bg-muted-foreground/80",
+                          tick.kind === "minor" && "h-1.5",
+                          tick.kind === "micro" && "h-1 bg-muted-foreground/40",
+                        )}
+                      />
                     </div>
                   ))}
                   {playheadInClip && (
                     <div
-                      className="pointer-events-none absolute top-0 z-30 w-px bg-primary"
-                      style={{
-                        left: playheadLocal * pps,
-                        height: RULER_HEIGHT,
-                      }}
+                      className="pointer-events-none absolute inset-y-0 z-30 w-0"
+                      style={{ left: playheadLocal * pps }}
                     >
-                      <div className="absolute top-0 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-primary" />
+                      <div className="absolute inset-y-0 left-0 w-px -translate-x-1/2 bg-primary" />
+                      <div className="absolute bottom-px left-0 flex w-0 -translate-x-1/2 justify-center">
+                        <span
+                          className="block border-x-[5px] border-t-[8px] border-x-transparent border-t-primary drop-shadow-sm"
+                          style={{ width: 0, height: 0 }}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2482,9 +2579,7 @@ export const EffectsPanel = ({
                     <div
                       className="pointer-events-none absolute inset-y-0 z-20 w-px bg-primary"
                       style={{ left: playheadLocal * pps }}
-                    >
-                      <div className="absolute -top-1 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-primary" />
-                    </div>
+                    />
                   )}
                 </div>
               </div>

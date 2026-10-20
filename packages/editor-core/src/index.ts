@@ -1,5 +1,6 @@
 export * from "./types";
 export * from "./model";
+export * from "./paint";
 export * from "./commands";
 export * from "./events";
 export * from "./store";

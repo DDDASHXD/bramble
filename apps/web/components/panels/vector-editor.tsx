@@ -14,6 +14,7 @@ import {
   selectActiveSequence,
   selectFocusedItem,
   sequenceClearColor,
+  solidColor,
   timeToSeconds,
   type BrushKind,
   type GraphicAsset,
@@ -812,7 +813,9 @@ export const VectorEditor = () => {
 
             <PcColor
               value={color}
-              onChange={(next) => {
+              modes={["solid"]}
+              onChange={(paint) => {
+                const next = solidColor(paint);
                 setColor(next);
                 applyStyle({ color: next });
               }}

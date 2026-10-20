@@ -4,12 +4,14 @@ import React from "react";
 import { XIcon } from "lucide-react";
 import {
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   PointerSensor,
   closestCenter,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
   type Modifier,
 } from "@dnd-kit/core";
 import {
@@ -32,6 +34,25 @@ const restrictTabToHorizontalAxis: Modifier = ({ transform }) => ({
   y: 0,
 });
 
+const SequenceTabChrome = ({
+  name,
+  dragging = false,
+}: {
+  name: string;
+  dragging?: boolean;
+}) => (
+  <span
+    className={`inline-flex h-7 max-w-48 items-center gap-1 px-3 text-xs font-medium whitespace-nowrap ${
+      dragging
+        ? "rounded-sm rounded-b-none bg-card text-foreground shadow-sm"
+        : ""
+    }`}
+  >
+    <span className="min-w-0 truncate">{name}</span>
+    <XIcon className="size-3 shrink-0 opacity-70" />
+  </span>
+);
+
 const SortableSequenceTab = ({
   id,
   name,
@@ -48,7 +69,12 @@ const SortableSequenceTab = ({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({
+    id,
+    // Layout animations after reorder are what leave a permanent vertical gap
+    // when the pointer finishes well below the tab strip.
+    animateLayoutChanges: () => false,
+  });
   const lockedTransform = transform ? { ...transform, y: 0 } : null;
 
   return (
@@ -56,12 +82,14 @@ const SortableSequenceTab = ({
       ref={setNodeRef}
       value={id}
       style={{
-        transform: CSS.Transform.toString(lockedTransform),
-        transition,
+        // Keep the source slot in-flow; the overlay is the moving ghost.
+        transform: isDragging
+          ? undefined
+          : CSS.Transform.toString(lockedTransform),
+        transition: isDragging ? undefined : transition,
+        opacity: isDragging ? 0.35 : undefined,
       }}
-      className={`group/tab max-w-48 gap-1 pr-1 ${
-        isDragging ? "z-10 opacity-90" : ""
-      }`}
+      className="group/tab max-w-48 gap-1 pr-1"
       {...attributes}
       {...listeners}
     >
@@ -96,6 +124,9 @@ const SequenceTabs = () => {
     (state) => state.session.sequenceOpenTabs,
   );
   const project = useEditorSelector((state) => state.project);
+  const [activeDragId, setActiveDragId] = React.useState<SequenceId | null>(
+    null,
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -113,16 +144,33 @@ const SequenceTabs = () => {
       );
   }, [openTabIds, project]);
 
+  const activeDragName = React.useMemo(() => {
+    if (!activeDragId || !project) return null;
+    return (
+      project.sequences.find((sequence) => sequence.id === activeDragId)
+        ?.name ?? null
+    );
+  }, [activeDragId, project]);
+
+  const clearDrag = React.useCallback(() => {
+    setActiveDragId(null);
+  }, []);
+
+  const onDragStart = React.useCallback((event: DragStartEvent) => {
+    setActiveDragId(event.active.id as SequenceId);
+  }, []);
+
   const onDragEnd = React.useCallback(
     (event: DragEndEvent) => {
       const { active, over } = event;
+      clearDrag();
       if (!over || active.id === over.id) return;
       const from = openTabIds.indexOf(active.id as SequenceId);
       const to = openTabIds.indexOf(over.id as SequenceId);
       if (from < 0 || to < 0) return;
       store.reorderSequenceTabs(arrayMove(openTabIds, from, to));
     },
-    [openTabIds, store],
+    [clearDrag, openTabIds, store],
   );
 
   if (!rootSequence || openTabs.length === 0 || !activeSequenceId) return null;
@@ -132,24 +180,27 @@ const SequenceTabs = () => {
     : rootSequence.id;
 
   return (
-    <Tabs
-      value={activeValue}
-      onValueChange={(value) => {
-        if (typeof value === "string") store.openSequence(value as SequenceId);
-      }}
-      className="w-full shrink-0"
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      modifiers={[restrictTabToHorizontalAxis]}
+      autoScroll={false}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragCancel={clearDrag}
     >
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        modifiers={[restrictTabToHorizontalAxis]}
-        onDragEnd={onDragEnd}
+      <Tabs
+        value={activeValue}
+        onValueChange={(value) => {
+          if (typeof value === "string") store.openSequence(value as SequenceId);
+        }}
+        className="h-7 w-full shrink-0 overflow-hidden"
       >
         <SortableContext
           items={openTabIds}
           strategy={horizontalListSortingStrategy}
         >
-          <TabsList className="min-h-7 overflow-x-auto">
+          <TabsList className="h-7 min-h-7 max-h-7 overflow-x-auto overflow-y-hidden">
             <TabsTrigger value={rootSequence.id} className="max-w-48">
               <span className="min-w-0 truncate">{rootSequence.name}</span>
             </TabsTrigger>
@@ -163,8 +214,13 @@ const SequenceTabs = () => {
             ))}
           </TabsList>
         </SortableContext>
-      </DndContext>
-    </Tabs>
+      </Tabs>
+      <DragOverlay dropAnimation={null} modifiers={[restrictTabToHorizontalAxis]}>
+        {activeDragName ? (
+          <SequenceTabChrome name={activeDragName} dragging />
+        ) : null}
+      </DragOverlay>
+    </DndContext>
   );
 };
 

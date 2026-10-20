@@ -1,5 +1,6 @@
-import type { TimelineItem } from "@workspace/editor-core";
+import type { Paint, TimelineItem } from "@workspace/editor-core";
 import { drawingSize, strokePenPath } from "@/lib/drawing-path";
+import { applyPaint } from "@/lib/paint";
 import { drawTextContent, textItemSize } from "@/lib/text-layout";
 
 const cache = new Map<string, { signature: string; canvas: HTMLCanvasElement }>();
@@ -43,8 +44,8 @@ export const rasterizeShapeItem = (item: TimelineItem): HTMLCanvasElement | null
   const data = item.shape.data as {
     width?: number;
     height?: number;
-    fill?: string;
-    stroke?: string;
+    fill?: Paint | string;
+    stroke?: Paint | string;
     strokeWidth?: number;
     sides?: number;
     arrowEnd?: boolean;
@@ -93,12 +94,13 @@ export const rasterizeShapeItem = (item: TimelineItem): HTMLCanvasElement | null
       ctx.lineTo(endX - headLength, headHeight);
     }
   } else ctx.rect(-width / 2, -height / 2, width, height);
+  const bounds = { x: -width / 2, y: -height / 2, w: width, h: height };
   if (item.shape.kind !== "line") {
-    ctx.fillStyle = data.fill ?? "#ffffff";
+    applyPaint(ctx, data.fill ?? "#ffffff", bounds);
     ctx.fill();
   }
   if (item.shape.kind === "line" || (data.strokeWidth ?? 0) > 0) {
-    ctx.strokeStyle = data.stroke ?? "#000000";
+    applyPaint(ctx, data.stroke ?? "#000000", bounds, "stroke");
     ctx.lineWidth = data.strokeWidth ?? 0;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";

@@ -1,5 +1,6 @@
 import type { TextContent, TimelineItem } from "@workspace/editor-core";
 import { canvasFont } from "@/lib/google-fonts";
+import { applyPaint } from "@/lib/paint";
 
 const LINE_HEIGHT = 1.2;
 
@@ -37,7 +38,6 @@ export const applyTextFont = (
   style: TextContent["style"],
 ) => {
   ctx.font = canvasFont(style.fontWeight, style.fontSize, style.fontFamily);
-  ctx.fillStyle = style.color;
   ctx.textAlign = style.align;
   ctx.textBaseline = "middle";
 };
@@ -137,6 +137,12 @@ export const drawTextContent = (
   const normalized = normalizeTextContent(text)!;
   const { width, height, lines } = measureTextBox(normalized);
   applyTextFont(ctx, normalized.style);
+  applyPaint(ctx, normalized.style.color, {
+    x: -width / 2,
+    y: -height / 2,
+    w: width,
+    h: height,
+  });
   const lineHeight = textLineHeight(normalized.style.fontSize);
   const blockHeight = lines.length * lineHeight;
   const vertical = normalized.style.verticalAlign ?? "top";

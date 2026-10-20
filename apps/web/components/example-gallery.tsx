@@ -67,6 +67,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip";
+import type { Paint } from "@workspace/editor-core";
 import AppPane from "./app-pane";
 import IconButton from "./icon-button";
 import { PcColor, PcField, PcNumber, PcText, PcTextArea } from "./pcui-fields";
@@ -107,7 +108,9 @@ export const ExampleGallery = () => {
   const [fileName, setFileName] = React.useState("export");
   const [caption, setCaption] = React.useState("Sample text clip");
   const [width, setWidth] = React.useState(1920);
-  const [background, setBackground] = React.useState("#20292b");
+  const [background, setBackground] = React.useState<Paint | string>(
+    "#20292b",
+  );
   const [format, setFormat] = React.useState("mp4");
   const [progress, setProgress] = React.useState(23);
   const [tab, setTab] = React.useState("timeline");
@@ -198,6 +201,9 @@ export const ExampleGallery = () => {
             <PcField label="Background">
               <PcColor value={background} onChange={setBackground} />
             </PcField>
+            <p className="px-2 text-[10px] text-muted-foreground">
+              Edits apply live; OK keeps them, Cancel restores the pre-open paint.
+            </p>
           </div>
         </Section>
 

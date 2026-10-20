@@ -9,6 +9,7 @@ import {
 import {
   secondsToTime,
   selectRootSequence,
+  solidColor,
   timeToSeconds,
 } from "@workspace/editor-core";
 import AppMenu from "./app-menu";
@@ -105,7 +106,9 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
             frameRate: rootSequence.frameRate,
             sampleRate: rootSequence.sampleRate,
             colorSpace: project.settings.colorSpace,
-            background: rootSequence.background ?? project.settings.background,
+            background: solidColor(
+              rootSequence.background ?? project.settings.background,
+            ),
             defaultDuration: project.settings.defaultDuration,
             snapping: project.settings.snapping,
             showRulers: project.settings.showRulers,

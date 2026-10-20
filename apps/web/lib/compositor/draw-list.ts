@@ -1,4 +1,4 @@
-import type { EffectInstance, TimelineItem } from "@workspace/editor-core";
+import type { EffectInstance, Paint, TimelineItem } from "@workspace/editor-core";
 
 export type PlayheadMode = "scrub" | "play" | "exact";
 
@@ -70,7 +70,8 @@ export type SceneFrame = {
   mode: PlayheadMode;
   width: number;
   height: number;
-  background: string;
+  /** Sequence clear fill. Prefer `Paint`; legacy `#hex` or `rgba(0,0,0,0)` for transparent. */
+  background: Paint | string;
   resolution: number;
   commands: DrawCommand[];
   /** True when every media layer had at least a held/exact bitmap. */
@@ -131,12 +132,12 @@ export type SceneBuildInput = {
   time: number;
   mode: PlayheadMode;
   resolution: number;
-  background: string;
+  background: Paint | string;
   assets: Map<string, CompositorAsset>;
   /** All project sequences for nested composition lookup. */
   sequences?: Map<string, SceneSequence>;
   /** Sequence backgrounds keyed by sequence id (falls back to `background`). */
-  sequenceBackgrounds?: Map<string, string>;
+  sequenceBackgrounds?: Map<string, Paint | string>;
   hideDrawingAssetId?: string | null;
   /** When true, overlapping same-asset clips always request exact frames. */
   sharingAssetIds?: Set<string>;
