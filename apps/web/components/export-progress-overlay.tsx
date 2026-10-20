@@ -3,10 +3,11 @@
 import * as React from "react";
 import { Button } from "@workspace/ui/components/button";
 import { Progress } from "@workspace/ui/components/progress";
+import { actions } from "@/lib/actions";
 import { useMediaWorkflow } from "./media-workflow";
 
 export default function ExportProgressOverlay() {
-  const { exporting, exportProgress, exportStatus, cancelExport } = useMediaWorkflow();
+  const { exporting, exportProgress, exportStatus } = useMediaWorkflow();
   const percent = Math.max(0, Math.min(100, Math.round(exportProgress * 100)));
 
   if (!exporting) return null;
@@ -31,7 +32,14 @@ export default function ExportProgressOverlay() {
           <p className="text-[10px] text-muted-foreground">
             Keep this tab open until the download begins.
           </p>
-          <Button type="button" variant="secondary" size="sm" onClick={cancelExport}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              actions.project.cancelExport();
+            }}
+          >
             Cancel
           </Button>
         </div>

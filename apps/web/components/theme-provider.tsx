@@ -126,6 +126,17 @@ export const APP_THEMES: readonly AppThemeOption[] = [
   { value: "wavez", label: "Wavez", scheme: "dark" },
 ] as const;
 
+export const applyThemeClass = (value: string) => {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const option = APP_THEMES.find((theme) => theme.value === value);
+  for (const theme of APP_THEMES) {
+    root.classList.remove(theme.value);
+  }
+  root.classList.add(value);
+  if (option) root.style.colorScheme = option.scheme;
+};
+
 function ThemeProvider({
   children,
   ...props

@@ -13,10 +13,10 @@ import {
   timeToSeconds,
 } from "@workspace/editor-core";
 import AppMenu from "./app-menu";
+import { ActionHost } from "./action-host";
 import { MediaWorkflowProvider, useMediaWorkflow } from "./media-workflow";
 import ExportProgressOverlay from "./export-progress-overlay";
 import {
-  AboutOverlay,
   ExportSettingsOverlay,
   KeyboardShortcutsOverlay,
   NewProjectOverlay,
@@ -24,6 +24,7 @@ import {
   type OverlayKind,
 } from "./editor-overlays";
 import { CommandPalette } from "./command-palette";
+import type { PaletteLocation, PaletteSession } from "@/lib/app-commands";
 import { makeProject } from "./project-utils";
 
 export const AppProviders = ({ children }: { children: React.ReactNode }) => (
@@ -42,6 +43,27 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
   const { createProject, exportProject } = useMediaWorkflow();
   const [overlay, setOverlay] = React.useState<OverlayKind>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
+  const [paletteRequest, setPaletteRequest] = React.useState(0);
+  const [paletteSession, setPaletteSession] = React.useState<PaletteSession>({
+    kind: "search",
+  });
+  const presentPalette = (session: PaletteSession) => {
+    setPaletteSession(session);
+    setPaletteRequest((id) => id + 1);
+    setCommandPaletteOpen(true);
+  };
+  const openCommandPalette = (location: PaletteLocation = { kind: "root" }) => {
+    presentPalette({ kind: "search", location });
+  };
+  const onPaletteOpenChange = (next: boolean) => {
+    setCommandPaletteOpen(next);
+    if (!next) setPaletteSession({ kind: "search" });
+  };
+  const toggleCommandPalette = () => {
+    setPaletteSession({ kind: "search" });
+    setPaletteRequest((id) => id + 1);
+    setCommandPaletteOpen((current) => !current);
+  };
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -51,17 +73,26 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
   }, [store]);
 
   return (
+    <ActionHost
+      openOverlay={setOverlay}
+      overlayOpen={overlay !== null}
+      commandPaletteOpen={commandPaletteOpen}
+      toggleCommandPalette={toggleCommandPalette}
+      openCommandPalette={openCommandPalette}
+      prompt={(request) => presentPalette({ kind: "prompt", ...request })}
+      confirm={(request) => presentPalette({ kind: "confirm", ...request })}
+      openAbout={() => presentPalette({ kind: "about" })}
+    >
     <div className="flex h-screen min-h-0 flex-col gap-0.5 overflow-hidden overscroll-none">
-      <AppMenu
-        openOverlay={setOverlay}
-        openCommandPalette={() => setCommandPaletteOpen(true)}
-      />
+      <AppMenu>
+        <CommandPalette
+          open={commandPaletteOpen}
+          onOpenChange={onPaletteOpenChange}
+          openRequest={paletteRequest}
+          session={paletteSession}
+        />
+      </AppMenu>
       {children}
-      <CommandPalette
-        open={commandPaletteOpen}
-        onOpenChange={setCommandPaletteOpen}
-        openOverlay={setOverlay}
-      />
       {overlay === "new" && (
         <NewProjectOverlay
           onClose={project ? () => setOverlay(null) : undefined}
@@ -124,7 +155,7 @@ export const AppChrome = ({ children }: { children: React.ReactNode }) => {
       {overlay === "shortcuts" && (
         <KeyboardShortcutsOverlay onClose={() => setOverlay(null)} />
       )}
-      {overlay === "about" && <AboutOverlay onClose={() => setOverlay(null)} />}
     </div>
+    </ActionHost>
   );
 };

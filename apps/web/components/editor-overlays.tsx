@@ -5,10 +5,11 @@ import { XIcon, UploadCloudIcon } from "lucide-react";
 import { solidColor, type ProjectSettings } from "@workspace/editor-core";
 import { PcButton, PcColor, PcField, PcNumber, PcText } from "./pcui-fields";
 import { defaultProjectDraft, type ProjectDraft } from "./project-utils";
+import { listActions } from "@/lib/actions/define";
 import {
-  keyboardShortcuts,
-  shortcutCategories,
-} from "@/lib/keyboard-shortcuts";
+  shortcutOverlayCategories,
+  shortcutOverlayCategory,
+} from "@/lib/actions/shortcuts";
 import { ShortcutLabel } from "./shortcut-label";
 import {
   Select,
@@ -17,9 +18,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select";
-import { BrambleMark } from "./bramble-mark";
 
-export type OverlayKind = "new" | "settings" | "export" | "shortcuts" | "about" | null;
+export type OverlayKind = "new" | "settings" | "export" | "shortcuts" | null;
 
 const Shell = ({
   title,
@@ -369,47 +369,30 @@ export function ExportSettingsOverlay({
   );
 }
 
-export const AboutOverlay = ({ onClose }: { onClose(): void }) => (
-  <Shell title="About Bramble" onClose={onClose}>
-    <div className="p-8 text-center">
-      <BrambleMark className="mx-auto mb-1.5 h-24 w-auto text-muted-foreground" />
-      <div className="text-3xl font-semibold text-card-foreground">Bramble</div>
-      <p className="mt-8 text-xs text-muted-foreground">
-        A focused, local-first video editor.
-      </p>
-      <p className="mt-6 font-mono text-[10px] text-muted-foreground">
-        Bramble 0.1.0 · Editor Core 1
-      </p>
-    </div>
-  </Shell>
-);
-
 const ShortcutCategoryList = ({
   category,
 }: {
-  category: (typeof shortcutCategories)[number];
+  category: (typeof shortcutOverlayCategories)[number];
 }) => (
   <section>
     <h3 className="mb-2 text-xs font-semibold text-foreground">{category}</h3>
     <div className="divide-y divide-border/60 border-y border-border/60">
-      {keyboardShortcuts
-        .filter((shortcut) => shortcut.category === category)
-        .map((shortcut) => (
+      {listActions()
+        .filter((action) => shortcutOverlayCategory(action) === category)
+        .map((action) => (
           <div
-            key={shortcut.id}
+            key={action.id}
             className="flex min-h-8 items-center justify-between gap-4 py-1.5 text-[11px]"
           >
-            <span className="text-muted-foreground">{shortcut.label}</span>
-            <kbd className="shrink-0 rounded border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-foreground shadow-sm">
-              <ShortcutLabel id={shortcut.id} />
-            </kbd>
+            <span className="text-muted-foreground">{action.name}</span>
+            <ShortcutLabel action={action} />
           </div>
         ))}
     </div>
   </section>
 );
 
-const shortcutColumns: readonly (readonly (typeof shortcutCategories)[number][])[] =
+const shortcutColumns: readonly (readonly (typeof shortcutOverlayCategories)[number][])[] =
   [
     ["File", "Edit", "View"],
     ["Tools", "Playback", "Sequence"],

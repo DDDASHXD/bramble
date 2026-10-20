@@ -131,7 +131,7 @@ export const ExampleGallery = () => {
           </h1>
           <p className="max-w-2xl text-xs leading-5 text-muted-foreground">
             Interactive samples of the shared primitives and editor-specific
-            controls. Switch palettes from View, Themes. The menubar above is
+            controls. Switch palettes from View, Choose Theme. The menubar above is
             the same one used in the editor.
           </p>
           <Link
@@ -429,7 +429,7 @@ export const ExampleGallery = () => {
 
         <Section
           title="Theme tokens"
-          description="Semantic surfaces from the selected class theme. Change View, Themes to see these update."
+          description="Semantic surfaces from the selected class theme. Change View, Choose Theme to see these update."
         >
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
             {TOKEN_SWATCHES.map((token) => (

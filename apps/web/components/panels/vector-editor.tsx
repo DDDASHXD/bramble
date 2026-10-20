@@ -414,20 +414,20 @@ export const VectorEditor = () => {
         event.target instanceof HTMLSelectElement
       )
         return;
-      if (event.key === "Escape") {
-        if (bezier) {
-          event.preventDefault();
-          setBezier(null);
-        }
+      if (event.key === "Escape" && bezier) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setBezier(null);
         return;
       }
       if ((event.key === "Enter" || event.key === "Return") && bezier) {
         event.preventDefault();
+        event.stopImmediatePropagation();
         finishBezier(false);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [bezier, finishBezier]);
 
   const beginBrush = (event: React.PointerEvent<HTMLCanvasElement>) => {

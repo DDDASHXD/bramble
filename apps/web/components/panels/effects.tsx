@@ -53,6 +53,7 @@ import {
 } from "@workspace/ui/components/select";
 import { PcColor, PcNumber, PcText, PcTextArea } from "../pcui-fields";
 import { FontPicker } from "../font-picker";
+import { actions } from "@/lib/actions";
 import { useShortcutLabel } from "../shortcut-label";
 import { useMediaWorkflow } from "../media-workflow";
 import { fontEntryFor } from "@/lib/google-fonts";
@@ -1021,8 +1022,8 @@ export const EffectsPanel = ({
   } | null>(null);
   const [marquee, setMarquee] = React.useState<KeyframeMarquee | null>(null);
   const [effectDropActive, setEffectDropActive] = React.useState(false);
-  const flipHorizontalShortcut = useShortcutLabel("clip.flipHorizontal");
-  const flipVerticalShortcut = useShortcutLabel("clip.flipVertical");
+  const flipHorizontalShortcut = useShortcutLabel(actions.timeline.clips.flipHorizontal);
+  const flipVerticalShortcut = useShortcutLabel(actions.timeline.clips.flipVertical);
   const animated = mode === "animated";
 
   React.useEffect(() => {
@@ -1372,8 +1373,7 @@ export const EffectsPanel = ({
     axis: "horizontal" | "vertical",
     alignment: "start" | "center" | "end",
   ) => {
-    if (!item || !sequence || !displayedItem) return;
-    const transform = displayedItem.transform;
+    if (!item || !displayedItem) return;
     const shapeData = displayedItem.shape?.data as
       | { width?: number; height?: number }
       | undefined;
@@ -1399,38 +1399,25 @@ export const EffectsPanel = ({
             : focusedAsset?.kind === "media"
               ? (focusedAsset.metadata?.height ?? 225)
               : 225;
-    const rotation = (transform.rotation * Math.PI) / 180;
-    const scaledWidth = clipWidth * Math.abs(transform.scale.x);
-    const scaledHeight = clipHeight * Math.abs(transform.scale.y);
-    const boundsWidth =
-      scaledWidth * Math.abs(Math.cos(rotation)) +
-      scaledHeight * Math.abs(Math.sin(rotation));
-    const boundsHeight =
-      scaledWidth * Math.abs(Math.sin(rotation)) +
-      scaledHeight * Math.abs(Math.cos(rotation));
-    const extent = axis === "horizontal" ? boundsWidth : boundsHeight;
-    const canvasExtent =
-      axis === "horizontal" ? sequence.width : sequence.height;
-    const value =
-      alignment === "start"
-        ? extent / 2
-        : alignment === "center"
-          ? canvasExtent / 2
-          : canvasExtent - extent / 2;
-    patch({
-      transform: {
-        ...transform,
-        position: {
-          ...transform.position,
-          [axis === "horizontal" ? "x" : "y"]: value,
-        },
-      },
-    });
+    const align =
+      axis === "horizontal"
+        ? alignment === "start"
+          ? actions.timeline.clips.alignLeft
+          : alignment === "center"
+            ? actions.timeline.clips.alignCenter
+            : actions.timeline.clips.alignRight
+        : alignment === "start"
+          ? actions.timeline.clips.alignTop
+          : alignment === "center"
+            ? actions.timeline.clips.alignMiddle
+            : actions.timeline.clips.alignBottom;
+    align({ width: clipWidth, height: clipHeight }, item.id);
   };
 
   const flipClip = (axis: FlipAxis) => {
     if (!item) return;
-    patch(flippedScalePatch(item, axis));
+    if (axis === "x") actions.timeline.clips.flipHorizontal([item.id]);
+    else actions.timeline.clips.flipVertical([item.id]);
   };
 
   const setSelectedEasing = (easing: KeyframeEasing) => {
@@ -1781,16 +1768,9 @@ export const EffectsPanel = ({
           variant={muted ? "secondary" : "ghost"}
           className="size-5"
           aria-label={muted ? "Unmute clip" : "Mute clip"}
-          onClick={() =>
-            item &&
-            patch({
-              audio: {
-                volume: item.audio?.volume ?? 1,
-                muted: !muted,
-                pan: item.audio?.pan ?? 0,
-              },
-            })
-          }
+          onClick={() => {
+            if (item) actions.timeline.clips.mute([item.id]);
+          }}
         >
           {muted ? (
             <VolumeXIcon className="size-3" />

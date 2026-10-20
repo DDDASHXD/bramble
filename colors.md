@@ -3,7 +3,8 @@
 The app exposes 111 class-based themes. Classic remains the fallback in `:root`; the
 selected theme is persisted under `bramble:theme:v1`. All active CSS variables live in
 `packages/ui/src/styles/globals.css`. `--background` is the page canvas and shows through
-as the gap between panels (`bg-card`). View > Themes groups entries into Dark and Light
+as the gap between panels (`bg-card`). View > Choose Theme… opens the command palette
+on that list, grouped into Dark and Light
 by each theme’s `scheme`. Monkeytype-inspired themes adjust surfaces and text so
 foreground/muted text stay readable on panels. Native scrollbars follow `--muted` /
 `--muted-foreground` via `scrollbar-color` and WebKit scrollbar rules in the base layer.

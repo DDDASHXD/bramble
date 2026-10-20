@@ -21,28 +21,11 @@ import {
   Trash2Icon,
   TypeIcon,
 } from "lucide-react";
+import { actions } from "@/lib/actions";
+import { requireActionHost } from "@/lib/actions/host";
+import { newFolderPreview, previewForAsset } from "@/lib/asset-preview";
 import { ShortcutLabel } from "../shortcut-label";
 import { Button } from "@workspace/ui/components/button";
-import { Input } from "@workspace/ui/components/input";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@workspace/ui/components/alert-dialog";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -145,27 +128,12 @@ export default function Browser() {
   );
   const [marquee, setMarquee] = React.useState<MarqueeState | null>(null);
   const marqueeRef = React.useRef<MarqueeState | null>(null);
-  const [renameTarget, setRenameTarget] = React.useState<AssetNode | null>(null);
-  const [renameName, setRenameName] = React.useState("");
-  const [deleteIds, setDeleteIds] = React.useState<AssetId[] | null>(null);
-  const [newFolderOpen, setNewFolderOpen] = React.useState(false);
-  const [newFolderName, setNewFolderName] = React.useState("Untitled Folder");
-  const [newFolderParentId, setNewFolderParentId] = React.useState<AssetId | null>(
-    null,
-  );
-  const selectNewFolderNameOnFocus = React.useRef(false);
-  const selectRenameNameOnFocus = React.useRef(false);
-
   const nodes = useEditorSelector(selectProjectTree);
   const browserView = useEditorSelector(selectBrowserView);
   const {
     importFiles,
     previewAsset,
     openVectorEditor,
-    renameAsset,
-    removeAssets,
-    createFolder,
-    createSequence,
     moveAssets,
     addAssetToTimeline,
     registerBrowserSelection,
@@ -183,20 +151,29 @@ export default function Browser() {
     if (!pendingRenameAssetId) return;
     const asset = nodes.find((node) => node.id === pendingRenameAssetId);
     if (!asset) return;
-    setRenameTarget(asset);
-    setRenameName(asset.name);
-    selectRenameNameOnFocus.current = true;
     setSelectedIds(new Set([asset.id]));
     setSelectionAnchorId(asset.id);
     clearPendingRenameAsset();
+    const kind = asset.kind === "folder" ? "folder" : asset.kind === "sequence" ? "sequence" : "media";
+    requireActionHost().ui.prompt({
+      title: `Rename ${kind}`,
+      placeholder:
+        kind === "folder" ? "Folder name" : kind === "sequence" ? "Sequence name" : "Media name",
+      value: asset.name,
+      select: true,
+      preview: previewForAsset(asset),
+      submit: (name) => {
+        actions.files.rename(name, asset.id);
+      },
+    });
   }, [clearPendingRenameAsset, nodes, pendingRenameAssetId]);
 
   const openGraphic = React.useCallback(
     (node: GraphicAsset) => {
-      if (node.graphicKind === "drawing") openVectorEditor(node.id);
-      else addAssetToTimeline(node.id);
+      if (node.graphicKind === "drawing") actions.files.editDrawing(node.id);
+      else actions.files.addToTimeline(node.id);
     },
-    [addAssetToTimeline, openVectorEditor],
+    [],
   );
 
   const openSequenceAsset = React.useCallback(
@@ -242,6 +219,22 @@ export default function Browser() {
         setSelectedIds(new Set(ids));
         setSelectionAnchorId(ids[0] ?? null);
       },
+      prepareDelete: (ids) => {
+        if (
+          activeFolderId &&
+          ids.some(
+            (id) =>
+              id === activeFolderId ||
+              selectAssetPath(nodes, activeFolderId).some((node) => node.id === id),
+          )
+        ) {
+          const first = ids[0];
+          const parent = nodes.find((node) => node.id === first)?.parentId ?? null;
+          setCurrentFolderId(parent);
+        }
+        setSelectedIds(new Set());
+        setSelectionAnchorId(null);
+      },
     });
     return () => registerBrowserSelection(null);
   }, [
@@ -276,29 +269,52 @@ export default function Browser() {
   }, [nodes]);
 
   const setBrowserView = (view: "grid" | "tree") => {
-    store.updatePreferences({ browserView: view });
+    if (view === "grid") actions.view.browserGrid();
+    else actions.view.browserTree();
+  };
+
+  const promptRename = (asset: AssetNode) => {
+    const kind =
+      asset.kind === "folder" ? "folder" : asset.kind === "sequence" ? "sequence" : "media";
+    requireActionHost().ui.prompt({
+      title: `Rename ${kind}`,
+      placeholder:
+        kind === "folder"
+          ? "Folder name"
+          : kind === "sequence"
+            ? "Sequence name"
+            : "Media name",
+      value: asset.name,
+      select: true,
+      preview: previewForAsset(asset),
+      submit: (name) => {
+        actions.files.rename(name, asset.id);
+      },
+    });
   };
 
   const openNewFolderDialog = (parentId: AssetId | null) => {
-    setNewFolderParentId(parentId);
-    setNewFolderName("Untitled Folder");
-    selectNewFolderNameOnFocus.current = true;
-    setNewFolderOpen(true);
-  };
-
-  const submitNewFolder = () => {
-    const id = createFolder(newFolderName, newFolderParentId);
-    setNewFolderOpen(false);
-    if (!id) return;
-    setExpandedFolderIds((current) => {
-      const next = new Set(current);
-      if (newFolderParentId) next.add(newFolderParentId);
-      next.add(id);
-      return next;
+    requireActionHost().ui.prompt({
+      title: "New folder",
+      placeholder: "Folder name",
+      value: "Untitled Folder",
+      select: true,
+      icon: "folder-plus",
+      preview: newFolderPreview(),
+      submit: (name) => {
+        const id = actions.files.createFolder(name, parentId);
+        if (!id) return;
+        setExpandedFolderIds((current) => {
+          const next = new Set(current);
+          if (parentId) next.add(parentId);
+          next.add(id);
+          return next;
+        });
+        setSelectedIds(new Set([id]));
+        setSelectionAnchorId(id);
+        if (browserView === "grid") setCurrentFolderId(parentId);
+      },
     });
-    setSelectedIds(new Set([id]));
-    setSelectionAnchorId(id);
-    if (browserView === "grid") setCurrentFolderId(newFolderParentId);
   };
 
   const selectWithModifiers = (
@@ -363,7 +379,7 @@ export default function Browser() {
     event.preventDefault();
     event.stopPropagation();
     if (targetParentId !== null && !canDropOnto(targetParentId)) return true;
-    moveAssets(idsBeingDragged(assetId), targetParentId);
+    actions.files.move(idsBeingDragged(assetId), targetParentId);
     return true;
   };
 
@@ -371,7 +387,7 @@ export default function Browser() {
     if (!event.dataTransfer.files.length) return false;
     event.preventDefault();
     event.stopPropagation();
-    void importFiles(event.dataTransfer.files, parentId);
+    void actions.files.import(event.dataTransfer.files, parentId);
     return true;
   };
 
@@ -401,10 +417,10 @@ export default function Browser() {
 
   const requestDelete = (node: AssetNode) => {
     if (selectedIds.has(node.id) && selectedIds.size > 1) {
-      setDeleteIds([...selectedIds]);
+      actions.files.delete([...selectedIds]);
       return;
     }
-    setDeleteIds([node.id]);
+    actions.files.delete([node.id]);
   };
 
   const ensureContextSelection = (assetId: AssetId) => {
@@ -428,38 +444,46 @@ export default function Browser() {
       <>
         <ContextMenuItem
           disabled={!hasSelection}
-          onClick={() => cutBrowserAssets(selectionForAction(assetId))}
+          onClick={() => {
+            actions.edit.cut(selectionForAction(assetId));
+          }}
         >
           <ScissorsIcon /> Cut
           <ContextMenuShortcut>
-            <ShortcutLabel id="edit.cut" />
+            <ShortcutLabel action={actions.edit.cut} />
           </ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           disabled={!hasSelection}
-          onClick={() => copyBrowserAssets(selectionForAction(assetId))}
+          onClick={() => {
+            actions.edit.copy(selectionForAction(assetId));
+          }}
         >
           <CopyIcon /> Copy
           <ContextMenuShortcut>
-            <ShortcutLabel id="edit.copy" />
+            <ShortcutLabel action={actions.edit.copy} />
           </ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           disabled={!canPasteBrowser}
-          onClick={() => void pasteBrowserAssets(activeFolderId)}
+          onClick={() => {
+            void actions.edit.paste({ parentId: activeFolderId });
+          }}
         >
           <ClipboardPasteIcon /> Paste
           <ContextMenuShortcut>
-            <ShortcutLabel id="edit.paste" />
+            <ShortcutLabel action={actions.edit.paste} />
           </ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           disabled={!hasSelection}
-          onClick={() => void duplicateBrowserAssets(selectionForAction(assetId))}
+          onClick={() => {
+            void actions.files.duplicate(selectionForAction(assetId));
+          }}
         >
           <CopyIcon /> Duplicate
           <ContextMenuShortcut>
-            <ShortcutLabel id="edit.duplicate" />
+            <ShortcutLabel action={actions.edit.duplicate} />
           </ContextMenuShortcut>
         </ContextMenuItem>
       </>
@@ -584,11 +608,6 @@ export default function Browser() {
     return { left, top, width, height };
   })();
 
-  const deleteTargets =
-    deleteIds
-      ?.map((id) => nodes.find((node) => node.id === id))
-      .filter((node): node is AssetNode => Boolean(node)) ?? [];
-
   const renderMediaCard = (asset: MediaAsset) => {
     const runtime = assets.get(asset.id);
     const preview =
@@ -611,7 +630,7 @@ export default function Browser() {
         onContextMenu={() => ensureContextSelection(asset.id)}
         onDragStart={(e) => beginAssetDrag(e, asset.id)}
         onDragEnd={endAssetDrag}
-        onDoubleClick={() => previewAsset(asset.id)}
+        onDoubleClick={() => actions.files.preview(asset.id)}
         className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
       >
         <div className="flex aspect-video items-center justify-center overflow-hidden bg-black/25">
@@ -641,26 +660,24 @@ export default function Browser() {
       <ContextMenu key={asset.id}>
         <ContextMenuTrigger render={card} />
         <ContextMenuContent>
-          <ContextMenuItem onClick={() => previewAsset(asset.id)}>
+          <ContextMenuItem onClick={() => actions.files.preview(asset.id)}>
             <EyeIcon /> Preview
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
-              setRenameTarget(asset);
-              setRenameName(asset.name);
+              promptRename(asset);
             }}
           >
             <PencilIcon /> Rename
           </ContextMenuItem>
           <ContextMenuItem
-            onClick={() =>
-              moveAssets(
+            onClick={() => {
+              actions.files.move(
                 selectedIds.has(asset.id) && selectedIds.size > 1
                   ? [...selectedIds]
                   : [asset.id],
-                null,
-              )
-            }
+              );
+            }}
           >
             <FolderUpIcon /> Move to Media
           </ContextMenuItem>
@@ -768,20 +785,19 @@ export default function Browser() {
           <ContextMenuItem onClick={() => openNewFolderDialog(folder.id)}>
             <FolderPlusIcon /> New folder inside
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => createSequence(folder.id)}>
+          <ContextMenuItem onClick={() => actions.sequence.new(undefined, folder.id)}>
             <ClapperboardIcon /> New Sequence
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
-              setRenameTarget(folder);
-              setRenameName(folder.name);
+              promptRename(folder);
             }}
           >
             <PencilIcon /> Rename
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() =>
-              moveAssets(
+              actions.files.move(
                 selectedIds.has(folder.id) && selectedIds.size > 1
                   ? [...selectedIds]
                   : [folder.id],
@@ -916,20 +932,19 @@ export default function Browser() {
                 <ContextMenuItem onClick={() => openNewFolderDialog(node.id)}>
                   <FolderPlusIcon /> New folder inside
                 </ContextMenuItem>
-                <ContextMenuItem onClick={() => createSequence(node.id)}>
+                <ContextMenuItem onClick={() => actions.sequence.new(undefined, node.id)}>
                   <ClapperboardIcon /> New Sequence
                 </ContextMenuItem>
                 <ContextMenuItem
                   onClick={() => {
-                    setRenameTarget(node);
-                    setRenameName(node.name);
+                    promptRename(node);
                   }}
                 >
                   <PencilIcon /> Rename
                 </ContextMenuItem>
                 <ContextMenuItem
                   onClick={() =>
-                    moveAssets(
+                    actions.files.move(
                       selectedIds.has(node.id) && selectedIds.size > 1
                         ? [...selectedIds]
                         : [node.id],
@@ -986,7 +1001,7 @@ export default function Browser() {
           onDoubleClick={() => {
             if (isGraphic) openGraphic(node);
             else if (isSequence) openSequenceAsset(node);
-            else previewAsset(node.id);
+            else actions.files.preview(node.id);
           }}
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
             selected ? "bg-primary/15 ring-1 ring-primary" : ""
@@ -1013,11 +1028,11 @@ export default function Browser() {
             {isGraphic ? (
               <>
                 {node.graphicKind === "drawing" ? (
-                  <ContextMenuItem onClick={() => openVectorEditor(node.id)}>
+                  <ContextMenuItem onClick={() => actions.files.editDrawing(node.id)}>
                     <PencilIcon /> Edit drawing
                   </ContextMenuItem>
                 ) : null}
-                <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
+                <ContextMenuItem onClick={() => actions.files.addToTimeline(node.id)}>
                   <Icon /> Add to timeline
                 </ContextMenuItem>
               </>
@@ -1026,26 +1041,25 @@ export default function Browser() {
                 <ContextMenuItem onClick={() => openSequenceAsset(node)}>
                   <ClapperboardIcon /> Open sequence
                 </ContextMenuItem>
-                <ContextMenuItem onClick={() => addAssetToTimeline(node.id)}>
+                <ContextMenuItem onClick={() => actions.files.addToTimeline(node.id)}>
                   <ClapperboardIcon /> Add to timeline
                 </ContextMenuItem>
               </>
             ) : (
-              <ContextMenuItem onClick={() => previewAsset(node.id)}>
+              <ContextMenuItem onClick={() => actions.files.preview(node.id)}>
                 <EyeIcon /> Preview
               </ContextMenuItem>
             )}
             <ContextMenuItem
               onClick={() => {
-                setRenameTarget(node);
-                setRenameName(node.name);
+                promptRename(node);
               }}
             >
               <PencilIcon /> Rename
             </ContextMenuItem>
             <ContextMenuItem
               onClick={() =>
-                moveAssets(
+                actions.files.move(
                   selectedIds.has(node.id) && selectedIds.size > 1
                     ? [...selectedIds]
                     : [node.id],
@@ -1112,22 +1126,21 @@ export default function Browser() {
         <ContextMenuTrigger render={card} />
         <ContextMenuContent>
           {graphic.graphicKind === "drawing" ? (
-            <ContextMenuItem onClick={() => openVectorEditor(graphic.id)}>
+            <ContextMenuItem onClick={() => actions.files.editDrawing(graphic.id)}>
               <PencilIcon /> Edit drawing
             </ContextMenuItem>
           ) : null}
-          <ContextMenuItem onClick={() => addAssetToTimeline(graphic.id)}>
+          <ContextMenuItem onClick={() => actions.files.addToTimeline(graphic.id)}>
             <Icon /> Add to timeline
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
-              setRenameTarget(graphic);
-              setRenameName(graphic.name);
+              promptRename(graphic);
             }}
           >
             <PencilIcon /> Rename
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => moveAssets([graphic.id], null)}>
+          <ContextMenuItem onClick={() => actions.files.move([graphic.id], null)}>
             <FolderUpIcon /> Move to Media
           </ContextMenuItem>
           <ContextMenuSeparator />
@@ -1187,20 +1200,19 @@ export default function Browser() {
           <ContextMenuItem onClick={() => openSequenceAsset(sequenceAsset)}>
             <ClapperboardIcon /> Open sequence
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => addAssetToTimeline(sequenceAsset.id)}>
+          <ContextMenuItem onClick={() => actions.files.addToTimeline(sequenceAsset.id)}>
             <ClapperboardIcon /> Add to timeline
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
-              setRenameTarget(sequenceAsset);
-              setRenameName(sequenceAsset.name);
+              promptRename(sequenceAsset);
             }}
           >
             <PencilIcon /> Rename
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() =>
-              moveAssets(
+              actions.files.move(
                 selectedIds.has(sequenceAsset.id) && selectedIds.size > 1
                   ? [...selectedIds]
                   : [sequenceAsset.id],
@@ -1350,7 +1362,7 @@ export default function Browser() {
         type="file"
         accept="video/*,audio/*,image/*,.svg"
         onChange={(e) => {
-          if (e.target.files) void importFiles(e.target.files, activeFolderId);
+          if (e.target.files) void actions.files.import(e.target.files, activeFolderId);
           e.target.value = "";
         }}
       />
@@ -1541,7 +1553,7 @@ export default function Browser() {
           </ContextMenuItem>
           <ContextMenuItem
             onClick={() => {
-              createSequence(activeFolderId);
+              actions.sequence.new(undefined, activeFolderId);
             }}
           >
             <ClapperboardIcon /> New Sequence
@@ -1556,7 +1568,7 @@ export default function Browser() {
               <ContextMenuSeparator />
               <ContextMenuItem
                 variant="destructive"
-                onClick={() => setDeleteIds([...selectedIds])}
+                onClick={() => actions.files.delete([...selectedIds])}
               >
                 <Trash2Icon /> Delete {selectedIds.size} selected
               </ContextMenuItem>
@@ -1578,162 +1590,6 @@ export default function Browser() {
           ) : null}
         </ContextMenuContent>
       </ContextMenu>
-      <Dialog
-        open={newFolderOpen}
-        onOpenChange={(open) => {
-          if (!open) setNewFolderOpen(false);
-        }}
-      >
-        <DialogContent>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              submitNewFolder();
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>New folder</DialogTitle>
-              <DialogDescription>
-                Create a folder in the media browser.
-              </DialogDescription>
-            </DialogHeader>
-            <Input
-              className="my-4"
-              autoFocus
-              aria-label="Folder name"
-              value={newFolderName}
-              onChange={(event) => setNewFolderName(event.target.value)}
-              onFocus={(event) => {
-                if (!selectNewFolderNameOnFocus.current) return;
-                selectNewFolderNameOnFocus.current = false;
-                event.currentTarget.select();
-              }}
-            />
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-              <Button type="submit" disabled={!newFolderName.trim()}>
-                Create
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={renameTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setRenameTarget(null);
-        }}
-      >
-        <DialogContent>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!renameTarget || !renameName.trim()) return;
-              renameAsset(renameTarget.id, renameName);
-              setRenameTarget(null);
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>
-                Rename{" "}
-                {renameTarget?.kind === "folder"
-                  ? "folder"
-                  : renameTarget?.kind === "sequence"
-                    ? "sequence"
-                    : "media"}
-              </DialogTitle>
-              <DialogDescription>
-                Choose a new name for this{" "}
-                {renameTarget?.kind === "folder"
-                  ? "folder"
-                  : renameTarget?.kind === "sequence"
-                    ? "sequence"
-                    : "media clip"}
-                .
-              </DialogDescription>
-            </DialogHeader>
-            <Input
-              className="my-4"
-              autoFocus
-              aria-label={
-                renameTarget?.kind === "folder"
-                  ? "Folder name"
-                  : renameTarget?.kind === "sequence"
-                    ? "Sequence name"
-                    : "Media name"
-              }
-              value={renameName}
-              onChange={(event) => setRenameName(event.target.value)}
-              onFocus={(event) => {
-                if (!selectRenameNameOnFocus.current) return;
-                selectRenameNameOnFocus.current = false;
-                event.currentTarget.select();
-              }}
-            />
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-              <Button type="submit" disabled={!renameName.trim()}>
-                Rename
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <AlertDialog
-        open={deleteIds !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteIds(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {deleteTargets.length > 1
-                ? `Delete ${deleteTargets.length} items?`
-                : `Delete “${deleteTargets[0]?.name ?? "item"}”?`}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteTargets.some((target) => target.kind === "folder")
-                ? "Folders and everything inside them will be deleted. Timeline items that use nested media, graphics, or sequences will also be deleted. This can be undone."
-                : deleteTargets.some((target) => target.kind === "sequence")
-                  ? "The sequence and every composition clip that references it will also be deleted. This can be undone."
-                  : deleteTargets.some((target) => target.kind === "graphic")
-                    ? "Every timeline instance of this graphic component will also be deleted. This can be undone."
-                    : "Clips using this media will also be deleted. This can be undone."}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                if (!deleteIds?.length) return;
-                if (
-                  activeFolderId &&
-                  deleteIds.some(
-                    (id) =>
-                      id === activeFolderId ||
-                      selectAssetPath(nodes, activeFolderId).some(
-                        (node) => node.id === id,
-                      ),
-                  )
-                ) {
-                  const first = deleteIds[0];
-                  const parent =
-                    nodes.find((node) => node.id === first)?.parentId ?? null;
-                  setCurrentFolderId(parent);
-                }
-                removeAssets(deleteIds);
-                setSelectedIds(new Set());
-                setSelectionAnchorId(null);
-                setDeleteIds(null);
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </AppPane>
   );
 }

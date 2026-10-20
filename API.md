@@ -34,7 +34,8 @@ apps/web/components/
   app-layout.tsx               Editor panes, resizing, and AppChrome usage
   app-chrome.tsx               Shared providers, menubar, overlays, and command palette
   example-gallery.tsx          Interactive samples of custom UI on `/example`
-  app-menu.tsx                 Menus, file inputs and global shortcuts
+  app-menu.tsx                 Menus; each item calls an action
+  action-host.tsx              Binds the action host and the shortcut listener
   bramble-mark.tsx             Shared Bramble symbol (`currentColor` SVG)
   command-palette.tsx          Raycast-style searchable command runner (⌘⇧P)
   media-workflow.tsx           Projects, media, packages, edit actions and export
@@ -60,7 +61,7 @@ apps/web/components/
   number-field.tsx             Shared scrubbable `PcNumber` (re-exported from `pcui-fields`)
   pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
 apps/web/hooks/
-  use-global-commands.tsx      Runnable global command list for the command palette
+  use-global-commands.tsx      Palette rows derived from the action catalog
 apps/web/lib/
   compositor/                  GPU SequenceCompositor (WebGL2), scene builder, presenter, effect pipeline
   effects/                     Per-file video effect definitions, registry, drag MIME, legacy canvas filters
@@ -75,7 +76,7 @@ apps/web/lib/
   paint.ts                     Canvas `applyPaint` / CSS swatch helpers for `Paint` fills
   text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
   google-fonts.ts              Google Fonts catalog helpers and on-demand loading
-  keyboard-shortcuts.ts        Shortcut registry and matching
+  actions/                     Action catalog, shortcut engine, and palette projection
   pack-clips.ts                Leftmost-fit placement for packing clips to track start
   wheel.ts                     Shared wheel/pinch delta normalization and zoom factor
   app-commands.ts              Command palette types and fuzzy filter
@@ -138,10 +139,9 @@ The trigger swatch shows a solid color or mini CSS gradient. Sample uses the Eye
 API when available, otherwise a crosshair page/canvas sampler (popover stays open while
 sampling; updates the active gradient stop when in gradient mode).
 `ThemeProvider` persists the selected
-class theme under `bramble:theme:v1`. View > Themes lists 111 class themes behind a
-search field, then grouped under labeled `Dark` and `Light` sections (separator between
-groups). The submenu uses `w-max min-w-56` so its width follows the longest visible
-label (vertical scroll only; no horizontal scrollbar). Each `APP_THEMES` entry has a `scheme` of `"dark"` or `"light"`. Built-ins
+class theme under `bramble:theme:v1`. View > Choose Theme… opens the command palette
+on Choose theme, which lists the 111 class themes grouped under Dark and Light.
+Each `APP_THEMES` entry has a `scheme` of `"dark"` or `"light"`. Built-ins
 include Classic / Classic Light, Blue Dark / Blue Light, High Contrast pairs, Catppuccin,
 Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Solarized, Everforest, One Dark / One
 Light, Kanagawa, and VS Code, plus 84 Monkeytype-inspired palettes. Numeric ids use
@@ -152,11 +152,8 @@ shows through as the gap between `bg-card` panels. Scrollbars use theme tokens g
 from `--muted`, so light themes no longer keep OS-dark scrollbars. Monkeytype-derived
 tokens enforce readable contrast: foreground and muted-foreground at least 4.5:1 on
 cards (muted also ≥3.5:1 on the page background), and primary at least 3:1. Midtone
-colorful palettes are deepened so light text stays legible. Search matches labels,
-hyphenless ids, and `dark`/`light`; the query clears when the submenu closes. Focusing a
-theme option (pointer or keyboard highlight) previews it by swapping the document class
-(and `color-scheme`) without persisting; focus leaving the list or closing the submenu
-restores the selected theme.
+colorful palettes are deepened so light text stays legible. Highlighting a theme in
+the palette previews it; Enter saves it. See the command palette section.
 Classic is the default. Dark schemes are included in the Tailwind `dark` variant.
 
 ## Runtime composition
@@ -177,12 +174,12 @@ that must not enter the project: `File`s, object URLs, decoders, thumbnails, exp
 state, the FFmpeg client, the display Canvas, and an exact-frame render callback
 (`SequenceCompositor.renderExact`).
 
-`AppChrome` owns overlay state (`new` / `settings` / `export` / `shortcuts` / `about`)
+`AppChrome` owns overlay state (`new` / `settings` / `export` / `shortcuts`)
 and the command palette open flag. On mount, if the store has no project, it opens the
 new-project overlay (not closable until a project exists). The menu, command palette,
-and workspace children share that overlay stack. The about overlay shows the Bramble
-mark above the title in `text-muted-foreground` (`currentColor` SVG paths from the
-branding symbol). The menubar leads with a logo-only Bramble menu (`text-primary`
+and workspace children share that overlay stack. About Bramble opens in the command
+palette (mark, name, editor version, and editor-core version) instead of an overlay.
+The menubar leads with a logo-only Bramble menu (`text-primary`
 `BrambleMark`) whose sole item is About Bramble; Help still includes the same action.
 
 The workspace renders the menu; browser, player, properties and timeline panes; modal
@@ -269,11 +266,12 @@ selection handles size composition items from the nested sequence’s `width` ×
 (not a media runtime asset).
 
 `SequenceAsset` (`kind: "sequence"`, `sequenceId`) appears in the media browser. Creating
-**New Sequence** (browser context menu) adds both a sequence and a `SequenceAsset` in the
-current folder, then opens the rename dialog with the default name selected.
+**New Sequence** (browser context menu) asks for a name in the command palette, then adds
+both a sequence and a `SequenceAsset` in the current folder.
 **Add to new sequence** on a timeline selection nests the selected clips
 into a new empty sequence (relative timing preserved), removes them from the host,
-replaces them with one composition clip, and likewise opens the rename dialog. Dragging a sequence asset onto the timeline
+replaces them with one composition clip, and opens the palette name field for that
+sequence. Dragging a sequence asset onto the timeline
 places a composition item; placing a sequence inside itself (directly or via nesting) is
 rejected by `wouldCreateSequenceCycle`. Deleting a `SequenceAsset` removes the linked
 sequence and every composition item that referenced it.
@@ -507,11 +505,11 @@ selection). Cut/copy/paste/duplicate also use the shared Edit shortcuts (`⌘X` 
 `⌘V` / `⌘D`) when the browser pane is focused: copy stores the selection, cut stores it
 for a move on paste, paste duplicates into the current folder (or moves on cut), and
 duplicate immediately clones selected roots (folders include their contents; media files
-are re-stored under new IDs; graphics become independent components). New folder opens an
-editable dialog with “Untitled Folder” focused and fully selected so typing replaces it.
-Renaming uses an editable application dialog (sequence rename also updates the linked
-`Sequence` and composition clip names). Deletion uses an application alert dialog;
-`removeAssets`
+are re-stored under new IDs; graphics become independent components). New folder opens
+the command palette with “Untitled Folder” selected so typing replaces it.
+Renaming opens that same field (sequence rename also updates the linked
+`Sequence` and composition clip names). Deletion opens a palette confirm (Cancel, then
+a red Delete) before `removeAssets`
 deletes roots in one transaction (folder delete is recursive) and removes every timeline
 item that references any removed asset id, plus linked sequences / composition clips for
 `SequenceAsset`s. Graphic assets need no packaged binary files.
@@ -575,10 +573,10 @@ deletion; the last track cannot be deleted. Hide removes the track from the play
 composite (lanes dim in the timeline). Mute silences the track in playback and export
 audio. Lock blocks dragging clips onto or off the track (and trims / media drops on it);
 `item/add`, `item/remove`, and `item/move` already reject locked tracks in the core.
-Deleting a track that still has clips opens an application alert-dialog confirmation
-(“Are you sure…?”); empty tracks delete immediately, and holding Shift skips the dialog
+Deleting a track that still has clips opens a command-palette confirm
+(“Are you sure…?”, Cancel, then a red Delete); empty tracks delete immediately, and holding Shift skips the confirm
 from either the header trash button or the context-menu item. Right-clicking a track
-header opens a context menu for renaming in an editable application dialog, choosing a
+header opens a context menu for renaming in the palette name field, choosing a
 persisted track color, moving it up or down, or deleting it (same confirmation rules).
 The optional `Track.color` value tints the track's clips and appears as a short
 rounded vertical accent bar on the left of the track header (content-height only,
@@ -818,7 +816,11 @@ The compositor:
 2. Clears with the sequence paint (solid `gl.clearColor`, or transparent + fullscreen
    gradient raster for linear/radial).
 3. Paints video via `VideoElementPreview` on scrub/play; exact/export uses
-   `VideoFrameSource` / `AnimatedImageFrameSource`.
+   `VideoFrameSource` / `AnimatedImageFrameSource`. Still images are sampled from
+   their decoded bitmap. SVG stills are rasterized again at the layer's current
+   pixel size (`svg-raster.ts`), including transform scale and playback resolution,
+   so scaling one up stays sharp instead of stretching the intrinsic bitmap.
+   Export waits for that raster before `renderExact` reads the frame.
 4. Rasterizes text/shape/drawing layers to textures (`layer-raster.ts`) with
    `applyPaint` for fills/strokes.
 5. Runs GPU effect passes, composites layers into a presentation FBO, and blits to
@@ -1017,16 +1019,44 @@ MP4 exports include a mixed AAC audio track when audible audio/video clips are p
 GIF exports remain visual-only. Core engine contracts that mention more formats are not
 the app implementation.
 
+## Actions
+
+Discrete commands live in `apps/web/lib/actions/`. `defineAction` registers an action
+with an id, name, optional description (palette search only), optional shortcut, and
+`run`. The callable is also on the `actions` namespace, so UI code calls
+`actions.files.import()`, `actions.player.toggle()`, or
+`actions.timeline.clips.delete(clipId)`. Omitting an id uses the current selection or
+focused track. `ActionHost` (inside `AppChrome`) installs the editor store, the media
+workflow, and UI services (overlays, file pickers, theme, command palette). The action
+calls those; it does not replace editor-core commands.
+
+The command palette lists every action with `palette !== false`, plus one row per
+sequence and recent project. Menus, tool buttons, and context menus call the same
+functions. `usePaletteCommands` rebuilds palette rows from that catalog.
+`command-usage.ts` remaps the previous palette ids when it loads.
+
+One capture-phase listener matches keydowns to actions. The effective chord is a
+user override from `localStorage` key `bramble:shortcut-overrides:v1`
+(`setShortcutOverride(id, bindings | null)`) or the action default. `null` unbinds it.
+There is no shortcut settings screen yet. Paste stays on the clipboard event and calls
+`actions.edit.paste`; its chord is shown but the key listener does not also run it.
+The listener skips editable fields, open overlays, an open command palette (except the
+palette chord itself), and an open marker menu. New project stays ⌥⌘N / Ctrl+Alt+N
+because the browser never delivers plain ⌘N / Ctrl+N.
+
+Pointer drags, trim handles, clip moves, property sliders, and vector strokes stay
+gestures. The vector editor keeps Escape and Enter for an in-progress pen curve.
+
 ## Menus and shortcuts
 
-`keyboard-shortcuts.ts` is the shared registry. Primary bindings use ⌘ on Apple
-platforms and Ctrl on Windows/Linux for both matching and labels (`shortcutLabel` /
-`ShortcutLabel`). Matching treats Cmd or Ctrl as primary; the Windows key alone is
-ignored. Bindings may also require Alt/Option. App menu shortcuts listen in the
-keydown capture phase and call `preventDefault` so overridable browser chords
-(Save, Open, Select All, …) hit the editor first. Chords the browser never delivers
-to the page are avoided: New project is ⌥⌘N / Ctrl+Alt+N because plain ⌘N / Ctrl+N is
-reserved for a new browser window and never reaches the page. The Keyboard shortcuts overlay uses two independent stacks (File/Edit/View |
+Primary bindings use a command mark on
+Apple platforms and Ctrl on Windows/Linux for both matching and labels. `ShortcutLabel`
+draws each key in its own cap. Command and shift are inline SVGs at the same size as
+the key text. Arrow keys use Lucide arrow icons (the icon set in this app; Lucide has
+Command and Option and no Shift, Hugeicons has command and option and no shift). Matching treats Cmd or Ctrl as primary; the Windows key alone is
+ignored. Bindings may also require Alt/Option. The shortcut listener calls
+`preventDefault` so overridable browser chords
+(Save, Open, Select All, …) hit the editor first. The Keyboard shortcuts overlay uses two independent stacks (File/Edit/View |
 Tools/Playback/Sequence) so Sequence packs under Playback without a gap from the taller
 Edit column. `AppMenu`
 handles project/media actions,
@@ -1034,8 +1064,9 @@ the recent-project submenu, undo/redo, clipboard, duplicate/select all, split,
 stagger clips, move to start of track, horizontal/vertical flip, tracks, and zoom. **Select All** (`⌘A` /
 Ctrl+A) is focus-aware: with the media browser focused it selects every visible
 browser item; otherwise (timeline focused, or last paste-focus on the timeline) it
-selects every clip in the active sequence. Player/timeline add playback/navigation/delete
-handlers. Edit clipboard for timeline clips is
+selects every clip in the active sequence. Delete removes selected keyframes first,
+then browser items when the media browser was last focused, otherwise selected clips.
+Edit clipboard for timeline clips is
 `MediaWorkflowProvider.timelineClipboard` (in-memory, not the system clipboard), shared by
 the menubar and the command palette. Paste prefers system-clipboard media when present
 (see Browser / import above), otherwise pastes copied clips with new IDs onto the focused
@@ -1074,27 +1105,96 @@ audio controls. The source video clip is muted so playback is not doubled; its e
 audio is not stripped or remuxed. Timeline changes commit as one undoable transaction.
 There is no merge-audio action.
 
-When changing a shortcut, update the registry, handlers and menu/overlay display. Check
-for duplicate handling across menu, player, and timeline listeners.
+When changing a shortcut, change it on the action. Menus, the palette, and the
+shortcuts overlay read that chord.
 
 ### Command palette
 
-`command.palette` (⌘⇧P / Ctrl+Shift+P) opens a Raycast-style modal owned by `AppChrome`
-(`command-palette.tsx`). It listens in the keydown capture phase so the chord works even
-when a text field is focused, and Escape / backdrop click closes it. Help > Command
-Palette… opens the same UI.
+`command.palette` (⌘⇧P / Ctrl+Shift+P) opens the command palette from the search field
+centered in the menubar (`command-palette.tsx`, rendered inside `AppMenu`). Closed, that
+field stays in the bar, 20px tall so it sits inside the 32px menubar. The icon,
+placeholder, and shortcut share one color, and the shortcut has no separate
+badge. The whole field uses the text cursor, and clicking any part of it focuses
+the search and opens the palette. There is no shadow while it is closed. Focusing it, clicking it, or pressing the
+shortcut expands the same field into the palette: the type and search icon ease to their
+open size, the shortcut scales down, blurs, and fades out, the field grows taller,
+widens, picks up a shadow, and the command list drops down from it. Closing plays that
+in reverse. Escape, the shortcut again, or a click outside closes
+it and the field shrinks back. The page behind it stays undimmed and unblurred. Help >
+Command Palette… and View > Choose Theme… open the same field. It sits in the menubar
+pane at `z-[300]`, above editor overlays (`z-[200]`).
 
-`use-global-commands.tsx` builds the runnable list: File / Edit / Clip / Sequence / Tools /
-View / Playback / Help actions mirroring the menubar, plus every theme as
-`Theme: …`. `app-commands.ts` fuzzy-filters by label, category, keywords, and id.
-Empty query lists enabled commands only; a search query can still surface disabled ones
-(grayed, not runnable). Arrow keys move the highlight, Enter runs the active command,
-and shortcut badges reuse `ShortcutLabel`. Running a command closes the palette first,
-then executes on the next tick so file pickers and overlays open cleanly. The palette
-sits at `z-[300]` above editor overlays (`z-[200]`).
+The palette list is the action catalog. It mirrors the menubar (File, Edit,
+Clip, Sequence, Tools, View, Playback, Help) and adds actions that otherwise live on the
+media browser or timeline:
 
-When adding a global action, register it in `use-global-commands.tsx` (and the menubar /
-shortcut registry when it also has a chord or menu item).
+- New Folder asks for a name in the palette, then calls `createFolder`. New Sequence
+  asks for a name in the palette, then calls `createSequence`. Nesting still creates
+  the sequence first and opens that same name field.
+- Nest Selection into New Sequence, Open Main Sequence, and one `Open Sequence: {name}`
+  per sequence (`sequence.open.{id}`).
+- Add Text, Add Square, Add Circle, Add Rectangle, Add Triangle, Add Polygon, Add Arrow,
+  and Add Drawing place the item at the playhead. Text Tool, Square Tool, Circle Tool,
+  and Draw Tool still arm click-to-place.
+- Stagger Clips, Mute / Unmute Clip, Remove Transition, and Open Nested Sequence.
+- Media Browser Grid and Media Browser Tree.
+- One `Open Recent Project: {name}` per recent project (`project.recent.{id}`).
+- Choose theme (`theme.choose`) is a command. Searching “choose” or “theme” finds
+  that command and not the individual themes. Opening it (from search, the root
+  row, or View > Choose Theme…) shows the theme list. Themes are grouped Dark,
+  then Light, each alphabetical, with a label and a separator between the groups.
+  The current theme stays in the list and is marked Current. Highlighting or
+  focusing a theme previews it on the page (`applyThemeClass`) without saving.
+  Searching inside Choose theme filters that list and keeps the preview on the
+  highlighted theme. Going back or closing restores the saved theme. Enter on a
+  theme saves it.
+
+`app-commands.ts` ranks matches by label, category, group, keywords, and id. A direct
+match stays in bands (exact, prefix, then weaker contains). Otherwise a command matches
+when the query letters appear in order, so “plback” finds Playback and “exprt” finds
+Export. Tighter matches rank higher: fewer skipped letters, a match at the start of the
+name, and a run of consecutive letters. Equal matches then sort by use count, then
+last used, then label. Disabled commands stay grayed, are not counted, and sort below
+enabled ones. An empty query hides them; a search can still show them.
+
+With an empty query the palette browses instead of listing every command. Recent shows
+the last 8 commands that actually ran, newest first. Individual themes and Choose
+theme are omitted from Recent, since Choose theme already has its own root row.
+Theme names are omitted from the root search; they are listed, and searchable,
+only after Choose theme is opened. Category
+rows (File, Edit, Clip, Sequence, Tools, View, Playback, Help) open a submenu, and
+Choose theme opens the theme list grouped into Dark and Light. Inside a category,
+commands are frequency-sorted, and a group with two or more commands becomes another
+submenu: Export, Add, Open Sequence, and Open Recent Project. Right arrow or Enter
+opens a submenu. Left arrow or Backspace, when the field is empty, goes back. Typing
+while a submenu is open filters that submenu only, including commands nested in a
+group of the open category. The root field still searches every command except
+individual themes. Choosing New
+Folder keeps the palette open and turns the field into “Folder name”; Enter creates
+the folder. Rename, Rename Track, Rename Marker, and New Sequence do the same, with
+the current or suggested name selected. Renaming a file, folder, sequence, graphic,
+track, or marker also shows a preview row: the item icon, the name being typed, and
+the type on the right. The field icon matches that item (a pencil if none is set).
+New Folder uses a folder-plus icon and the same folder preview row, and New Sequence uses a sequence icon. The browser’s New Folder, Rename, and New
+Sequence buttons open that field directly (so a new folder or sequence can be created
+in the open folder). Deleting browser items, or a track that still has clips, opens
+the palette as a confirm. The search field becomes the title, with an icon for the
+action (a trash can for delete). A notice row under it holds the explanation; hover
+and arrow keys skip that row. Then Cancel and a red Delete choice. Cancel starts focused. Empty tracks
+and Shift-delete skip the confirm. About Bramble replaces the list with the mark,
+the name, and two version lines (Editor from `apps/web`, Editor Core from
+`@workspace/editor-core`). Escape closes every palette mode. Project settings, export,
+new project, stagger, keyboard shortcuts, and “Match project settings?” stay overlays.
+
+Usage is stored in `localStorage` under `bramble:command-palette:v1` (`command-usage.ts`):
+`counts`, `recent`, and `lastUsed`. Counts increment only when a command runs. Running a
+command closes the palette first, then executes on the next tick so file pickers and
+overlays open cleanly. Shortcut badges reuse `ShortcutLabel`.
+
+When adding a command, add one `defineAction` and call it from the button or menu.
+Set `group` when several related commands should share a palette submenu. Set `prompt`
+when the command needs a typed value before it runs. Set `shortcut` for a default chord.
+A future settings UI writes overrides through `setShortcutOverride`.
 
 ## Core facilities not wired into the app
 

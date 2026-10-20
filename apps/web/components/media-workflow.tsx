@@ -110,7 +110,7 @@ type ExportAudioClip = {
 };
 export type PlayerTab = "timeline" | "preview" | "vector";
 
-type Workflow = {
+export type Workflow = {
   assets: Map<string, RuntimeAsset>;
   previewAssetId: AssetId | null;
   vectorAssetId: AssetId | null;
@@ -141,9 +141,9 @@ type Workflow = {
   createSequence(parentId?: AssetId | null, name?: string): SequenceId | null;
   /** Nest the current timeline selection into a new subsequence. */
   nestSelectionIntoNewSequence(itemIds?: ItemId[]): SequenceId | null;
-  /** Asset id waiting for an immediate rename dialog (e.g. after New Sequence). */
+  /** Asset id waiting for a palette rename prompt (for example after nesting). */
   pendingRenameAssetId: AssetId | null;
-  /** Ask the media browser to open its rename dialog for this asset. */
+  /** Ask the media browser to open a palette rename prompt for this asset. */
   requestAssetRename(assetId: AssetId): void;
   clearPendingRenameAsset(): void;
   moveAsset(assetId: AssetId, parentId: AssetId | null): void;
@@ -157,7 +157,11 @@ type Workflow = {
     getPasteParent: () => AssetId | null;
     setSelection: (ids: AssetId[]) => void;
     selectAll: () => void;
+    /** Runs before assets are removed, so the browser can leave a deleted folder. */
+    prepareDelete?: (ids: AssetId[]) => void;
   } | null): void;
+  browserSelection(): AssetId[];
+  prepareAssetDelete(assetIds: AssetId[]): void;
   copyBrowserAssets(assetIds?: AssetId[]): boolean;
   cutBrowserAssets(assetIds?: AssetId[]): boolean;
   pasteBrowserAssets(parentId?: AssetId | null): Promise<boolean>;
@@ -892,7 +896,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         window.alert(result.error.message);
         return null;
       }
-      requestAssetRename(asset.id);
+      if (!name?.trim()) requestAssetRename(asset.id);
       return sequence.id;
     },
     [nextSequenceName, requestAssetRename, store],
@@ -1157,7 +1161,13 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     getPasteParent: () => AssetId | null;
     setSelection: (ids: AssetId[]) => void;
     selectAll: () => void;
+    prepareDelete?: (ids: AssetId[]) => void;
   } | null>(null);
+
+  const browserSelection = React.useCallback(
+    () => browserSelectionRef.current?.getSelection() ?? [],
+    [],
+  );
 
   const registerBrowserSelection = React.useCallback(
     (
@@ -1166,12 +1176,17 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         getPasteParent: () => AssetId | null;
         setSelection: (ids: AssetId[]) => void;
         selectAll: () => void;
+        prepareDelete?: (ids: AssetId[]) => void;
       } | null,
     ) => {
       browserSelectionRef.current = handlers;
     },
     [],
   );
+
+  const prepareAssetDelete = React.useCallback((assetIds: AssetId[]) => {
+    browserSelectionRef.current?.prepareDelete?.(assetIds);
+  }, []);
 
   const browserSelectionRoots = React.useCallback(
     (assetIds: AssetId[]) => {
@@ -3211,6 +3226,8 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         timelineClipboard,
         setTimelineClipboard,
         registerBrowserSelection,
+        browserSelection,
+        prepareAssetDelete,
         copyBrowserAssets,
         cutBrowserAssets,
         pasteBrowserAssets,

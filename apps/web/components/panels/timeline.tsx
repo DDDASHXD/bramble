@@ -1,9 +1,8 @@
 "use client";
 import React from "react";
-import {
-  matchesShortcut,
-  type ShortcutId,
-} from "@/lib/keyboard-shortcuts";
+import { actions } from "@/lib/actions";
+import { requireActionHost } from "@/lib/actions/host";
+import type { Action } from "@/lib/actions/types";
 import { ShortcutLabel } from "../shortcut-label";
 import {
   PlusIcon,
@@ -36,26 +35,6 @@ import {
   UnlockIcon,
 } from "lucide-react";
 import { Button } from "@workspace/ui/components/button";
-import { Input } from "@workspace/ui/components/input";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@workspace/ui/components/alert-dialog";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -561,20 +540,6 @@ export default function Timeline() {
   const [effectDropTargetId, setEffectDropTargetId] =
     React.useState<ItemId | null>(null);
   const [newTrackIndex, setNewTrackIndex] = React.useState<number | null>(null);
-  const [renameTrack, setRenameTrack] = React.useState<{
-    id: TrackId;
-    name: string;
-  } | null>(null);
-  const [renameName, setRenameName] = React.useState("");
-  const [deleteTrack, setDeleteTrack] = React.useState<{
-    id: TrackId;
-    name: string;
-  } | null>(null);
-  const [renameMarker, setRenameMarker] = React.useState<{
-    id: MarkerId;
-    name: string;
-  } | null>(null);
-  const [markerName, setMarkerName] = React.useState("");
   const [markerMenu, setMarkerMenu] = React.useState<{
     id: MarkerId;
     x: number;
@@ -611,48 +576,18 @@ export default function Timeline() {
         setMarkerMenu(null);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMarkerMenu(null);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setMarkerMenu(null);
     };
     window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", escape);
+    window.addEventListener("keydown", escape, true);
     return () => {
       window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", escape);
+      window.removeEventListener("keydown", escape, true);
     };
   }, [markerMenu]);
-  const deleteSelectedKeyframes = React.useCallback(() => {
-    if (!sequence || !selectedKeyframes.length) return false;
-    const selected = new Set(selectedKeyframes);
-    const commands: ProjectCommand[] = [];
-    for (const track of sequence.tracks)
-      for (const item of track.items) {
-        let changed = false;
-        const entries = Object.entries(item.keyframes ?? {}).flatMap(
-          ([path, frames]) => {
-            const remaining = frames.filter((frame) => {
-              const key = keyframePointId(item.id, path, frame.time);
-              if (!selected.has(key)) return true;
-              changed = true;
-              return false;
-            });
-            return remaining.length ? [[path, remaining] as const] : [];
-          },
-        );
-        if (changed)
-          commands.push({
-            type: "item/update",
-            sequenceId: sequence.id,
-            trackId: track.id,
-            itemId: item.id,
-            patch: {
-              keyframes: entries.length ? Object.fromEntries(entries) : undefined,
-            },
-          });
-      }
-    if (commands.length) store.transaction(commands, { label: "Delete keyframes" });
-    setSelectedKeyframes([]);
-    return commands.length > 0;
-  }, [selectedKeyframes, sequence, setSelectedKeyframes, store]);
   const refreshAutoTransitions = React.useCallback(() => {
     const current = store.getState();
     const active = current.project?.sequences.find(
@@ -738,15 +673,10 @@ export default function Timeline() {
   const requestDeleteTrack = React.useCallback(
     (track: Track, shiftHeld: boolean) => {
       if (!sequence || orderedTracks.length === 1) return;
-      if (shiftHeld || track.items.length === 0) {
-        store.dispatch({
-          type: "track/remove",
-          sequenceId: sequence.id,
-          trackId: track.id,
-        });
-        return;
-      }
-      setDeleteTrack({ id: track.id, name: track.name });
+      actions.timeline.tracks.delete(
+        track.id,
+        shiftHeld || track.items.length === 0,
+      );
     },
     [orderedTracks.length, sequence, store],
   );
@@ -1075,48 +1005,6 @@ export default function Timeline() {
     document.addEventListener("contextmenu", openMarkerMenu, true);
     return () => document.removeEventListener("contextmenu", openMarkerMenu, true);
   }, [pps, sequence]);
-  React.useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
-      )
-        return;
-      if (matchesShortcut(e, "edit.delete")) {
-        if (selectedKeyframes.length) deleteSelectedKeyframes();
-        else removeSelected();
-        e.preventDefault();
-      }
-      if (matchesShortcut(e, "edit.clearSelection")) {
-        setSelectedKeyframes([]);
-        const tool = store.getState().session.activeTool;
-        store.updateSession({
-          selectedItemIds: [],
-          focusedItemId: null,
-          ...(tool === "shape" || tool === "text"
-            ? { activeTool: "select" as const }
-            : {}),
-        });
-      }
-      if (matchesShortcut(e, "tool.pointer"))
-        store.updateSession({ activeTool: "select" });
-      if (matchesShortcut(e, "tool.text")) armTextTool();
-      if (matchesShortcut(e, "tool.square")) armShapeTool("square");
-      if (matchesShortcut(e, "tool.circle")) armShapeTool("circle");
-      if (matchesShortcut(e, "tool.draw")) armPenTool();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [
-    armPenTool,
-    armShapeTool,
-    armTextTool,
-    deleteSelectedKeyframes,
-    removeSelected,
-    selectedKeyframes.length,
-    setSelectedKeyframes,
-    store,
-  ]);
 
   const snapStart = React.useCallback(
     (
@@ -1587,17 +1475,13 @@ export default function Timeline() {
   const toolButton = (
     label: string,
     button: React.ReactElement,
-    shortcut?: ShortcutId,
+    shortcut?: Action<any, any>,
   ) => (
     <Tooltip>
       <TooltipTrigger render={button} />
       <TooltipContent side="right" className="flex items-center gap-2">
         <span>{label}</span>
-        {shortcut && (
-          <kbd className="font-mono text-[10px] opacity-70">
-            <ShortcutLabel id={shortcut} />
-          </kbd>
-        )}
+        {shortcut ? <ShortcutLabel action={shortcut} /> : null}
       </TooltipContent>
     </Tooltip>
   );
@@ -1611,11 +1495,13 @@ export default function Timeline() {
               size="icon-sm"
               variant={session.activeTool === "select" ? "secondary" : "ghost"}
               aria-label="Pointer"
-              onClick={() => store.updateSession({ activeTool: "select" })}
+              onClick={() => {
+                actions.tools.pointer();
+              }}
             >
               <MousePointer2Icon />
             </Button>,
-            "tool.pointer",
+            actions.tools.pointer,
           )}
           <div className="h-px w-full bg-border" />
           {toolButton(
@@ -1626,13 +1512,13 @@ export default function Timeline() {
               aria-label="Text tool"
               onClick={() =>
                 session.activeTool === "text"
-                  ? store.updateSession({ activeTool: "select" })
-                  : armTextTool()
+                  ? actions.tools.pointer()
+                  : actions.tools.text()
               }
             >
               <TypeIcon />
             </Button>,
-            "tool.text",
+            actions.tools.text,
           )}
           <div className="relative">
             {toolButton(
@@ -1652,12 +1538,12 @@ export default function Timeline() {
               <div className="absolute left-9 top-0 z-50 flex gap-1 rounded border border-border bg-card p-1 shadow-xl">
                 {(
                   [
-                    ["circle", "Circle", CircleIcon, "tool.circle"],
-                    ["square", "Square", SquareIcon, "tool.square"],
-                    ["rectangle", "Rectangle", RectangleHorizontalIcon, undefined],
-                    ["triangle", "Triangle", TriangleIcon, undefined],
-                    ["polygon", "Polygon", PentagonIcon, undefined],
-                    ["arrow", "Arrow", ArrowRightIcon, undefined],
+                    ["circle", "Circle", CircleIcon, actions.tools.circle],
+                    ["square", "Square", SquareIcon, actions.tools.square],
+                    ["rectangle", "Rectangle", RectangleHorizontalIcon, actions.tools.rectangle],
+                    ["triangle", "Triangle", TriangleIcon, actions.tools.triangle],
+                    ["polygon", "Polygon", PentagonIcon, actions.tools.polygon],
+                    ["arrow", "Arrow", ArrowRightIcon, actions.tools.arrow],
                   ] as const
                 ).map(([preset, label, Icon, shortcut]) => (
                   <React.Fragment key={preset}>
@@ -1672,7 +1558,7 @@ export default function Timeline() {
                         }
                         aria-label={label}
                         onClick={() => {
-                          armShapeTool(preset);
+                          actions.tools[preset]();
                           setShapeMenu(false);
                         }}
                       >
@@ -1693,13 +1579,13 @@ export default function Timeline() {
               aria-label="Draw"
               onClick={() =>
                 session.activeTool === "pen"
-                  ? store.updateSession({ activeTool: "select" })
-                  : armPenTool()
+                  ? actions.tools.pointer()
+                  : actions.tools.draw()
               }
             >
               <PencilIcon />
             </Button>,
-            "tool.draw",
+            actions.tools.draw,
           )}
           <div className="h-px w-full bg-border" />
           {toolButton(
@@ -1708,11 +1594,13 @@ export default function Timeline() {
               size="icon-sm"
               variant="ghost"
               aria-label="Split at playhead"
-              onClick={splitSelected}
+              onClick={() => {
+                actions.timeline.clips.split();
+              }}
             >
               <ScissorsIcon />
             </Button>,
-            "clip.split",
+            actions.timeline.clips.split,
           )}
           {toolButton(
             selectedKeyframes.length ? "Delete selected keyframes" : "Delete selected",
@@ -1725,13 +1613,12 @@ export default function Timeline() {
                   : "Delete selected"
               }
               onClick={() => {
-                if (selectedKeyframes.length) deleteSelectedKeyframes();
-                else removeSelected();
+                actions.edit.delete();
               }}
             >
               <Trash2Icon />
             </Button>,
-            "edit.delete",
+            actions.edit.delete,
           )}
           {toolButton(
             "Add track",
@@ -1739,11 +1626,13 @@ export default function Timeline() {
               size="icon-sm"
               variant="ghost"
               aria-label="Add track"
-              onClick={() => addTrack()}
+              onClick={() => {
+                actions.timeline.tracks.add();
+              }}
             >
               <PlusIcon />
             </Button>,
-            "track.addVideo",
+            actions.timeline.tracks.add,
           )}
           <div className="flex-1" />
           {toolButton(
@@ -1752,15 +1641,13 @@ export default function Timeline() {
               size="icon-sm"
               variant="ghost"
               aria-label="Zoom out"
-              onClick={() =>
-                store.updateSession({
-                  timelineZoom: Math.max(TIMELINE_ZOOM_MIN, zoom - 0.25),
-                })
-              }
+              onClick={() => {
+                actions.view.sequenceZoomOut();
+              }}
             >
               <ZoomOutIcon />
             </Button>,
-            "view.zoomOut",
+            actions.view.sequenceZoomOut,
           )}
           {toolButton(
             "Zoom in",
@@ -1768,15 +1655,13 @@ export default function Timeline() {
               size="icon-sm"
               variant="ghost"
               aria-label="Zoom in"
-              onClick={() =>
-                store.updateSession({
-                  timelineZoom: Math.min(TIMELINE_ZOOM_MAX, zoom + 0.25),
-                })
-              }
+              onClick={() => {
+                actions.view.sequenceZoomIn();
+              }}
             >
               <ZoomInIcon />
             </Button>,
-            "view.zoomIn",
+            actions.view.sequenceZoomIn,
           )}
         </AppPane>
       </TooltipProvider>
@@ -2089,12 +1974,7 @@ export default function Timeline() {
                                     }
                                     onClick={(event) => {
                                       event.stopPropagation();
-                                      store.dispatch({
-                                        type: "track/update",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        patch: { visible: !track.visible },
-                                      });
+                                      actions.timeline.tracks.toggleVisible(track.id);
                                     }}
                                   >
                                     {track.visible ? (
@@ -2120,12 +2000,7 @@ export default function Timeline() {
                                     }
                                     onClick={(event) => {
                                       event.stopPropagation();
-                                      store.dispatch({
-                                        type: "track/update",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        patch: { muted: !track.muted },
-                                      });
+                                      actions.timeline.tracks.toggleMute(track.id);
                                     }}
                                   >
                                     {track.muted ? (
@@ -2151,12 +2026,7 @@ export default function Timeline() {
                                     }
                                     onClick={(event) => {
                                       event.stopPropagation();
-                                      store.dispatch({
-                                        type: "track/update",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        patch: { locked: !track.locked },
-                                      });
+                                      actions.timeline.tracks.toggleLock(track.id);
                                     }}
                                   >
                                     {track.locked ? (
@@ -2211,8 +2081,16 @@ export default function Timeline() {
                             </ContextMenuGroup>
                             <ContextMenuItem
                               onClick={() => {
-                                setRenameTrack({ id: track.id, name: track.name });
-                                setRenameName(track.name);
+                                requireActionHost().ui.prompt({
+                                  title: "Rename track",
+                                  placeholder: "Track name",
+                                  value: track.name,
+                                  select: true,
+                                  preview: { icon: "track", name: track.name, type: "Track" },
+                                  submit: (name) => {
+                                    actions.timeline.tracks.rename(name, track.id);
+                                  },
+                                });
                               }}
                             >
                               <RenameIcon /> Rename
@@ -2238,14 +2116,9 @@ export default function Timeline() {
                                       aria-label={`Set track color ${color}`}
                                       className="size-7 rounded border border-white/20 hover:ring-2 hover:ring-ring"
                                       style={{ backgroundColor: color }}
-                                      onClick={() =>
-                                        store.dispatch({
-                                          type: "track/update",
-                                          sequenceId: sequence.id,
-                                          trackId: track.id,
-                                          patch: { color },
-                                        })
-                                      }
+                                      onClick={() => {
+                                        actions.timeline.tracks.setColor(color, track.id);
+                                      }}
                                     />
                                   ))}
                                 </div>
@@ -2254,13 +2127,17 @@ export default function Timeline() {
                             <ContextMenuSeparator />
                             <ContextMenuItem
                               disabled={index === 0}
-                              onClick={() => moveTrack(track.id, -1)}
+                              onClick={() => {
+                                actions.timeline.tracks.move(-1, track.id);
+                              }}
                             >
                               <ArrowUpIcon /> Move up
                             </ContextMenuItem>
                             <ContextMenuItem
                               disabled={index === orderedTracks.length - 1}
-                              onClick={() => moveTrack(track.id, 1)}
+                              onClick={() => {
+                                actions.timeline.tracks.move(1, track.id);
+                              }}
                             >
                               <ArrowDownIcon /> Move down
                             </ContextMenuItem>
@@ -2730,20 +2607,18 @@ export default function Timeline() {
                                     <ContextMenuItem
                                       onClick={() => {
                                         if (item.sequenceId)
-                                          store.openSequence(item.sequenceId);
+                                          actions.timeline.clips.openNested(item.sequenceId);
                                       }}
                                     >
                                       <ClapperboardIcon /> Open sequence
                                     </ContextMenuItem>
                                   ) : null}
                                   <ContextMenuItem
-                                    onClick={() =>
-                                      nestSelectionIntoNewSequence(
-                                        selected
-                                          ? session.selectedItemIds
-                                          : [item.id],
-                                      )
-                                    }
+                                      onClick={() => {
+                                      actions.sequence.nestSelection(
+                                        selected ? session.selectedItemIds : [item.id],
+                                      );
+                                    }}
                                   >
                                     <ClapperboardIcon /> Add to new sequence
                                   </ContextMenuItem>
@@ -2755,55 +2630,33 @@ export default function Timeline() {
                                         timeToSeconds(item.range.start) +
                                           timeToSeconds(item.range.duration)
                                     }
-                                    onClick={() =>
-                                      store.dispatch({
-                                        type: "item/split",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        itemId: item.id,
-                                        at: store.getState().session.playhead,
-                                        rightItemId: createId("ItemId"),
-                                      })
-                                    }
+                                    onClick={() => {
+                                      actions.timeline.clips.split(item.id);
+                                    }}
                                   >
                                     <ScissorsIcon /> Split at playhead
                                   </ContextMenuItem>
                                   <ContextMenuItem
-                                    onClick={() => duplicateSelected([item.id])}
+                                    onClick={() => {
+                                      actions.edit.duplicate([item.id]);
+                                    }}
                                   >
                                     <CopyIcon /> Duplicate
                                   </ContextMenuItem>
                                   <ContextMenuSeparator />
                                   <ContextMenuItem
-                                    onClick={() =>
-                                      store.dispatch({
-                                        type: "item/update",
-                                        sequenceId: sequence.id,
-                                        trackId: track.id,
-                                        itemId: item.id,
-                                        patch: { enabled: !item.enabled },
-                                      })
-                                    }
+                                    onClick={() => {
+                                      actions.timeline.clips.toggleEnabled([item.id]);
+                                    }}
                                   >
                                     {item.enabled ? <EyeOffIcon /> : <EyeIcon />}
                                     {item.enabled ? "Disable" : "Enable"}
                                   </ContextMenuItem>
                                   {item.audio && (
                                     <ContextMenuItem
-                                      onClick={() =>
-                                        store.dispatch({
-                                          type: "item/update",
-                                          sequenceId: sequence.id,
-                                          trackId: track.id,
-                                          itemId: item.id,
-                                          patch: {
-                                            audio: {
-                                              ...item.audio!,
-                                              muted: !item.audio!.muted,
-                                            },
-                                          },
-                                        })
-                                      }
+                                      onClick={() => {
+                                        actions.timeline.clips.mute([item.id]);
+                                      }}
                                     >
                                       {item.audio.muted ? (
                                         <Volume2Icon />
@@ -2825,15 +2678,9 @@ export default function Timeline() {
                                       ) &&
                                     assets.get(item.assetId)?.waveform && (
                                       <ContextMenuItem
-                                        onClick={() =>
-                                          separateAudio(item.id).catch((error) =>
-                                            window.alert(
-                                              error instanceof Error
-                                                ? error.message
-                                                : "Could not separate audio.",
-                                            ),
-                                          )
-                                        }
+                                        onClick={() => {
+                                          actions.timeline.clips.separateAudio(item.id);
+                                        }}
                                       >
                                         <AudioLinesIcon /> Separate audio
                                       </ContextMenuItem>
@@ -2841,45 +2688,9 @@ export default function Timeline() {
                                   {!transitionClip &&
                                   (item.transitionIn || item.transitionOut) ? (
                                     <ContextMenuItem
-                                      onClick={() =>
-                                        store.transaction(
-                                          [
-                                            {
-                                              type: "item/update",
-                                              sequenceId: sequence.id,
-                                              trackId: track.id,
-                                              itemId: item.id,
-                                              patch: {
-                                                transitionIn: undefined,
-                                                transitionOut: undefined,
-                                              },
-                                            },
-                                            ...(previousItem && pairedIn
-                                              ? [
-                                                  {
-                                                    type: "item/update" as const,
-                                                    sequenceId: sequence.id,
-                                                    trackId: track.id,
-                                                    itemId: previousItem.id,
-                                                    patch: { transitionOut: undefined },
-                                                  },
-                                                ]
-                                              : []),
-                                            ...(nextItem && pairedOut
-                                              ? [
-                                                  {
-                                                    type: "item/update" as const,
-                                                    sequenceId: sequence.id,
-                                                    trackId: track.id,
-                                                    itemId: nextItem.id,
-                                                    patch: { transitionIn: undefined },
-                                                  },
-                                                ]
-                                              : []),
-                                          ],
-                                          { label: "Remove transition" },
-                                        )
-                                      }
+                                      onClick={() => {
+                                        actions.timeline.clips.removeTransition([item.id]);
+                                      }}
                                     >
                                       <BlendIcon /> Remove transition
                                     </ContextMenuItem>
@@ -2888,32 +2699,7 @@ export default function Timeline() {
                                   <ContextMenuItem
                                     variant="destructive"
                                     onClick={() => {
-                                      const commands = commandsForRemovingItems(
-                                        sequence,
-                                        [{ trackId: track.id, itemId: item.id }],
-                                      );
-                                      const removed = new Set(
-                                        commands.flatMap((command) =>
-                                          command.type === "item/remove"
-                                            ? [command.itemId]
-                                            : [],
-                                        ),
-                                      );
-                                      store.transaction(commands, {
-                                        label: transitionClip
-                                          ? "Delete transition"
-                                          : "Delete clip",
-                                      });
-                                      store.updateSession({
-                                        selectedItemIds: session.selectedItemIds.filter(
-                                          (id) => !removed.has(id),
-                                        ),
-                                        focusedItemId:
-                                          session.focusedItemId &&
-                                          removed.has(session.focusedItemId)
-                                            ? null
-                                            : session.focusedItemId,
-                                      });
+                                      actions.timeline.clips.delete([item.id]);
                                     }}
                                   >
                                     <Trash2Icon />{" "}
@@ -3174,12 +2960,18 @@ export default function Timeline() {
             role="menuitem"
             className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-sm hover:bg-accent hover:text-accent-foreground"
             onClick={() => {
-              setMarkerName(markerMenuTarget.name);
-              setRenameMarker({
-                id: markerMenuTarget.id,
-                name: markerMenuTarget.name,
-              });
+              const marker = markerMenuTarget;
               setMarkerMenu(null);
+              requireActionHost().ui.prompt({
+                title: "Rename marker",
+                placeholder: "Marker name",
+                value: marker.name,
+                select: true,
+                preview: { icon: "marker", name: marker.name, type: "Marker" },
+                submit: (name) => {
+                  actions.timeline.markers.rename(name, marker.id);
+                },
+              });
             }}
           >
             <RenameIcon className="size-4" /> Rename marker…
@@ -3197,12 +2989,7 @@ export default function Timeline() {
                 className="size-7 rounded border border-white/20 hover:ring-2 hover:ring-ring aria-pressed:ring-2 aria-pressed:ring-ring"
                 style={{ backgroundColor: color }}
                 onClick={() => {
-                  store.dispatch({
-                    type: "marker/update",
-                    sequenceId: sequence.id,
-                    markerId: markerMenuTarget.id,
-                    patch: { color },
-                  });
+                  actions.timeline.markers.setColor(color, markerMenuTarget.id);
                   setMarkerMenu(null);
                 }}
               />
@@ -3214,11 +3001,7 @@ export default function Timeline() {
             role="menuitem"
             className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-sm text-destructive hover:bg-destructive/10"
             onClick={() => {
-              store.dispatch({
-                type: "marker/remove",
-                sequenceId: sequence.id,
-                markerId: markerMenuTarget.id,
-              });
+              actions.timeline.markers.delete(markerMenuTarget.id);
               setMarkerMenu(null);
             }}
           >
@@ -3226,121 +3009,6 @@ export default function Timeline() {
           </button>
         </div>
       )}
-      <Dialog
-        open={renameMarker !== null}
-        onOpenChange={(open) => !open && setRenameMarker(null)}
-      >
-        <DialogContent>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!renameMarker || !markerName.trim()) return;
-              store.dispatch({
-                type: "marker/update",
-                sequenceId: sequence.id,
-                markerId: renameMarker.id,
-                patch: { name: markerName.trim() },
-              });
-              setRenameMarker(null);
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>Rename marker</DialogTitle>
-              <DialogDescription>
-                Choose a name for “{renameMarker?.name}”.
-              </DialogDescription>
-            </DialogHeader>
-            <Input
-              className="my-4"
-              autoFocus
-              aria-label="Marker name"
-              value={markerName}
-              onChange={(event) => setMarkerName(event.target.value)}
-            />
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-              <Button type="submit" disabled={!markerName.trim()}>
-                Rename
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={renameTrack !== null}
-        onOpenChange={(open) => !open && setRenameTrack(null)}
-      >
-        <DialogContent>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!sequence || !renameTrack || !renameName.trim()) return;
-              store.dispatch({
-                type: "track/update",
-                sequenceId: sequence.id,
-                trackId: renameTrack.id,
-                patch: { name: renameName.trim() },
-              });
-              setRenameTrack(null);
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>Rename track</DialogTitle>
-              <DialogDescription>
-                Choose a new name for this timeline track.
-              </DialogDescription>
-            </DialogHeader>
-            <Input
-              className="my-4"
-              autoFocus
-              aria-label="Track name"
-              value={renameName}
-              onChange={(event) => setRenameName(event.target.value)}
-            />
-            <DialogFooter>
-              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-              <Button type="submit" disabled={!renameName.trim()}>
-                Rename
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <AlertDialog
-        open={deleteTrack !== null}
-        onOpenChange={(open) => !open && setDeleteTrack(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Are you sure you want to delete “{deleteTrack?.name}”?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              All clips on this track will also be deleted. This can be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <p className="mr-auto self-center text-[10px] text-muted-foreground">
-              Hold Shift to skip this confirmation.
-            </p>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                if (sequence && deleteTrack)
-                  store.dispatch({
-                    type: "track/remove",
-                    sequenceId: sequence.id,
-                    trackId: deleteTrack.id,
-                  });
-                setDeleteTrack(null);
-              }}
-            >
-              Delete track
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

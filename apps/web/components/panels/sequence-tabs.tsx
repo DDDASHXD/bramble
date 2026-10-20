@@ -23,6 +23,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Tabs, TabsList, TabsTrigger } from "@workspace/ui/components/tabs";
+import { actions } from "@/lib/actions";
 import {
   selectRootSequence,
   type SequenceId,
@@ -168,7 +169,7 @@ const SequenceTabs = () => {
       const from = openTabIds.indexOf(active.id as SequenceId);
       const to = openTabIds.indexOf(over.id as SequenceId);
       if (from < 0 || to < 0) return;
-      store.reorderSequenceTabs(arrayMove(openTabIds, from, to));
+      actions.sequence.reorder(arrayMove(openTabIds, from, to));
     },
     [clearDrag, openTabIds, store],
   );
@@ -192,7 +193,7 @@ const SequenceTabs = () => {
       <Tabs
         value={activeValue}
         onValueChange={(value) => {
-          if (typeof value === "string") store.openSequence(value as SequenceId);
+          if (typeof value === "string") actions.sequence.open(value as SequenceId);
         }}
         className="h-7 w-full shrink-0 overflow-hidden"
       >
@@ -209,7 +210,9 @@ const SequenceTabs = () => {
                 key={sequence.id}
                 id={sequence.id}
                 name={sequence.name}
-                onClose={(sequenceId) => store.closeSequenceTab(sequenceId)}
+                onClose={(sequenceId) => {
+                  actions.sequence.close(sequenceId);
+                }}
               />
             ))}
           </TabsList>

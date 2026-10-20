@@ -1,7 +1,8 @@
 "use client";
 /* eslint-disable react-hooks/refs -- pointer gesture handlers intentionally read live canvas refs */
 import React from "react";
-import { matchesShortcut } from "@/lib/keyboard-shortcuts";
+import { actions } from "@/lib/actions";
+import { setActionBridge } from "@/lib/actions/host";
 import {
   FlagIcon,
   PauseIcon,
@@ -97,6 +98,7 @@ import { VectorEditor } from "./vector-editor";
 import type { PlayerTab } from "../media-workflow";
 import { drawingSize } from "@/lib/drawing-path";
 import { SequenceCompositor, type CompositorAsset } from "@/lib/compositor";
+import { isSvgMedia } from "@/lib/compositor/svg-raster";
 import { VideoElementPreview } from "@/lib/video-element-preview";
 import { playbackAudioBus } from "@/lib/playback-audio-bus";
 import { formatTimecode as format } from "@/lib/timecode";
@@ -292,13 +294,6 @@ export default function Player() {
   const focusedAtPlayhead = focused
     ? evaluateTimelineItem(focused, playhead)
     : undefined;
-  const togglePlayback = React.useCallback(() => {
-    const current = store.getState().session;
-    if (!current.playing) void playbackAudioBus.resume();
-    if (!current.playing && timeToSeconds(current.playhead) >= duration)
-      store.updateSession({ playhead: secondsToTime(0), playing: true });
-    else store.updateSession({ playing: !current.playing });
-  }, [duration, store]);
   React.useEffect(() => {
     type AudibleLeaf = {
       id: string;
@@ -621,74 +616,6 @@ export default function Player() {
     stageElement.addEventListener("wheel", onWheel, { passive: false, capture: true });
     return () => stageElement.removeEventListener("wheel", onWheel, { capture: true });
   }, [clampCanvasZoom, playerTab, sequenceHeight, sequenceWidth, store]);
-  React.useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement
-      )
-        return;
-      const fps = sequence
-        ? sequence.frameRate.numerator / sequence.frameRate.denominator
-        : 25;
-      if (matchesShortcut(event, "playback.toggle")) {
-        event.preventDefault();
-        togglePlayback();
-      } else if (matchesShortcut(event, "playback.loop")) {
-        event.preventDefault();
-        store.updateSession({
-          loopPlayback: !store.getState().session.loopPlayback,
-        });
-      } else if (
-        matchesShortcut(event, "playback.seekBack") ||
-        matchesShortcut(event, "playback.seekForward") ||
-        matchesShortcut(event, "playback.seekBackFine") ||
-        matchesShortcut(event, "playback.seekForwardFine")
-      ) {
-        event.preventDefault();
-        const backwards =
-          matchesShortcut(event, "playback.seekBack") ||
-          matchesShortcut(event, "playback.seekBackFine");
-        const fine =
-          matchesShortcut(event, "playback.seekBackFine") ||
-          matchesShortcut(event, "playback.seekForwardFine");
-        const delta = (fine ? 5 : 10) * (backwards ? -1 : 1);
-        store.updateSession({
-          playing: false,
-          playhead: secondsToTime(
-            Math.max(
-              0,
-              Math.min(
-                duration,
-                timeToSeconds(store.getState().session.playhead) + delta,
-              ),
-            ),
-          ),
-        });
-      } else if (
-        matchesShortcut(event, "playback.previousFrame") ||
-        matchesShortcut(event, "playback.nextFrame")
-      ) {
-        event.preventDefault();
-        const delta = (matchesShortcut(event, "playback.previousFrame") ? -1 : 1) / fps;
-        store.updateSession({
-          playing: false,
-          playhead: secondsToTime(
-            Math.max(
-              0,
-              Math.min(
-                duration,
-                timeToSeconds(store.getState().session.playhead) + delta,
-              ),
-            ),
-          ),
-        });
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [duration, sequence, store, togglePlayback]);
   const prepareFrame = React.useCallback(async (time: number) => {
     await compositor.current?.renderExact(time);
   }, []);
@@ -869,7 +796,9 @@ export default function Player() {
         width: runtime.width,
         height: runtime.height,
         url: runtime.url,
-        fileType: runtime.file.type,
+        fileType: isSvgMedia(runtime.file)
+          ? "image/svg+xml"
+          : runtime.file.type,
         frameSource: runtime.frameSource,
         videoPreview,
       });
@@ -1281,6 +1210,26 @@ export default function Player() {
     }
     if (commands.length) store.transaction(commands, { label });
   };
+  React.useEffect(() => {
+    setActionBridge({
+      alignCanvas: (mode) => {
+        if (mode === "column") {
+          applyLayoutPositions(
+            alignColumnPositions(selectedCanvasItems),
+            "Align in column",
+          );
+        } else if (mode === "row") {
+          applyLayoutPositions(alignRowPositions(selectedCanvasItems), "Align in row");
+        } else {
+          applyLayoutPositions(
+            distributeSpacing(selectedCanvasItems).positions,
+            "Equalize spacing",
+          );
+        }
+      },
+    });
+    return () => setActionBridge({ alignCanvas: null });
+  });
   const beginGesture = (
     clientX: number,
     clientY: number,
@@ -2436,34 +2385,25 @@ export default function Player() {
                 <ContextMenuSubContent className="w-48">
                   <ContextMenuItem
                     disabled={selectedCanvasItems.length < 2}
-                    onClick={() =>
-                      applyLayoutPositions(
-                        alignColumnPositions(selectedCanvasItems),
-                        "Align in column",
-                      )
-                    }
+                    onClick={() => {
+                      actions.timeline.clips.alignColumn();
+                    }}
                   >
                     Align in column
                   </ContextMenuItem>
                   <ContextMenuItem
                     disabled={selectedCanvasItems.length < 2}
-                    onClick={() =>
-                      applyLayoutPositions(
-                        alignRowPositions(selectedCanvasItems),
-                        "Align in row",
-                      )
-                    }
+                    onClick={() => {
+                      actions.timeline.clips.alignRow();
+                    }}
                   >
                     Align in row
                   </ContextMenuItem>
                   <ContextMenuItem
                     disabled={selectedCanvasItems.length < 3}
-                    onClick={() =>
-                      applyLayoutPositions(
-                        distributeSpacing(selectedCanvasItems).positions,
-                        "Equalize spacing",
-                      )
-                    }
+                    onClick={() => {
+                      actions.timeline.clips.distribute();
+                    }}
                   >
                     Equalize spacing
                   </ContextMenuItem>
@@ -2473,72 +2413,53 @@ export default function Player() {
               <ContextMenuCheckboxItem
                 checked={session.showRulers}
                 onCheckedChange={(checked) => {
-                  store.dispatch({
-                    type: "project/settings",
-                    patch: { showRulers: checked },
-                  });
-                  store.updateSession({ showRulers: checked });
+                  actions.view.rulers(checked);
                 }}
               >
                 Rulers
                 <ContextMenuShortcut>
-                  <ShortcutLabel id="view.toggleRulers" />
+                  <ShortcutLabel action={actions.view.rulers} />
                 </ContextMenuShortcut>
               </ContextMenuCheckboxItem>
               <ContextMenuSeparator />
               <ContextMenuItem
                 onClick={() => {
-                  const zoom = store.getState().session.canvasZoom;
-                  store.updateSession({
-                    canvasFit: false,
-                    canvasZoom: Math.min(16, Math.max(0.05, zoom * 1.25)),
-                  });
+                  actions.view.canvasZoomIn();
                 }}
               >
                 Canvas Zoom In
                 <ContextMenuShortcut>
-                  <ShortcutLabel id="view.canvasZoomIn" />
+                  <ShortcutLabel action={actions.view.canvasZoomIn} />
                 </ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuItem
                 onClick={() => {
-                  const zoom = store.getState().session.canvasZoom;
-                  store.updateSession({
-                    canvasFit: false,
-                    canvasZoom: Math.min(16, Math.max(0.05, zoom / 1.25)),
-                  });
+                  actions.view.canvasZoomOut();
                 }}
               >
                 Canvas Zoom Out
                 <ContextMenuShortcut>
-                  <ShortcutLabel id="view.canvasZoomOut" />
+                  <ShortcutLabel action={actions.view.canvasZoomOut} />
                 </ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuItem
-                onClick={() =>
-                  store.updateSession({
-                    canvasFit: false,
-                    canvasZoom: 1,
-                    canvasPan: { x: 0, y: 0 },
-                  })
-                }
+                onClick={() => {
+                  actions.view.canvasZoom100();
+                }}
               >
                 Canvas Zoom to 100%
                 <ContextMenuShortcut>
-                  <ShortcutLabel id="view.canvasZoom100" />
+                  <ShortcutLabel action={actions.view.canvasZoom100} />
                 </ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuItem
-                onClick={() =>
-                  store.updateSession({
-                    canvasFit: true,
-                    canvasPan: { x: 0, y: 0 },
-                  })
-                }
+                onClick={() => {
+                  actions.view.canvasFit();
+                }}
               >
                 Fit Canvas to View
                 <ContextMenuShortcut>
-                  <ShortcutLabel id="view.canvasFit" />
+                  <ShortcutLabel action={actions.view.canvasFit} />
                 </ContextMenuShortcut>
               </ContextMenuItem>
             </ContextMenuContent>
@@ -2554,18 +2475,7 @@ export default function Player() {
                 aria-label="Place marker"
                 disabled={!sequence}
                 onClick={() => {
-                  if (!sequence) return;
-                  const markerNumber = sequence.markers.length + 1;
-                  store.dispatch({
-                    type: "marker/add",
-                    sequenceId: sequence.id,
-                    marker: {
-                      id: createId("MarkerId"),
-                      time: session.playhead,
-                      name: `Marker ${markerNumber}`,
-                      color: "#eab308",
-                    },
-                  });
+                  actions.timeline.markers.place();
                 }}
               >
                 <FlagIcon />
@@ -2573,19 +2483,27 @@ export default function Player() {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                onClick={() => store.updateSession({ playhead: secondsToTime(0) })}
+                onClick={() => {
+                  actions.player.goToStart();
+                }}
               >
                 <SkipBackIcon />
               </Button>
-              <Button size="icon-sm" variant="secondary" onClick={togglePlayback}>
+              <Button
+                size="icon-sm"
+                variant="secondary"
+                onClick={() => {
+                  actions.player.toggle();
+                }}
+              >
                 {session.playing ? <PauseIcon /> : <PlayIcon />}
               </Button>
               <Button
                 size="icon-sm"
                 variant="ghost"
-                onClick={() =>
-                  store.updateSession({ playhead: secondsToTime(duration) })
-                }
+                onClick={() => {
+                  actions.player.goToEnd();
+                }}
               >
                 <SkipForwardIcon />
               </Button>
@@ -2594,9 +2512,9 @@ export default function Player() {
                 variant={session.loopPlayback ? "secondary" : "ghost"}
                 aria-label="Toggle playback looping"
                 aria-pressed={session.loopPlayback}
-                onClick={() =>
-                  store.updateSession({ loopPlayback: !session.loopPlayback })
-                }
+                onClick={() => {
+                  actions.player.loop();
+                }}
               >
                 <RepeatIcon />
               </Button>

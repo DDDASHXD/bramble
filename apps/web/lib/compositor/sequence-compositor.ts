@@ -27,6 +27,11 @@ import { Presenter } from "./presenter";
 import { activeAt, buildSceneFrame, sourceTimeFor } from "./scene-builder";
 import { BLIT_FRAG, FULLSCREEN_VERT, LAYER_VERT } from "./shaders";
 import { clearLayerRasterCache } from "./layer-raster";
+import {
+  loadSvgImage,
+  svgMarkupAtPixelSize,
+  svgRasterEdge,
+} from "./svg-raster";
 
 export type SequenceCompositorConfig = {
   sequence: {
@@ -85,6 +90,22 @@ type BlitProgram = {
   buffer: WebGLBuffer;
 };
 
+type SvgRasterState = {
+  text: string | null;
+  textFailed: boolean;
+  width: number;
+  height: number;
+  image: HTMLImageElement | null;
+  busy: boolean;
+  failedSize: string | null;
+  wanted: { width: number; height: number } | null;
+  waiters: Array<{
+    width: number;
+    height: number;
+    resolve: (image: HTMLImageElement | null) => void;
+  }>;
+};
+
 /**
  * GPU sequence compositor. Owns the paint loop independently of React.
  * Interactive scrub/play always hold prior frames; export uses renderExact.
@@ -116,6 +137,7 @@ export class SequenceCompositor {
   private rendering = false;
   private onFrameReady: (() => void) | null = null;
   private stillCache = new Map<string, HTMLImageElement>();
+  private svgRasters = new Map<string, SvgRasterState>();
 
   attach(canvas: HTMLCanvasElement | null) {
     if (this.display === canvas) return;
@@ -157,7 +179,12 @@ export class SequenceCompositor {
 
   setConfig(config: Partial<SequenceCompositorConfig>) {
     this.config = { ...this.config, ...config };
-    if (config.assets) this.ensureStills(config.assets);
+    if (config.assets) {
+      this.ensureStills(config.assets);
+      for (const id of this.svgRasters.keys()) {
+        if (!config.assets.has(id)) this.svgRasters.delete(id);
+      }
+    }
     this.scheduleRender();
   }
 
@@ -193,6 +220,7 @@ export class SequenceCompositor {
     this.teardownGl();
     this.presenter.dispose();
     this.stillCache.clear();
+    this.svgRasters.clear();
     clearLayerRasterCache();
     this.display = null;
   }
@@ -331,15 +359,41 @@ export class SequenceCompositor {
           }
           if (!item.assetId) continue;
           const asset = this.config.assets.get(item.assetId);
-          if (!asset?.frameSource) continue;
-          requests.push(
-            asset.frameSource.requestFrame(sourceTimeFor(item, hostTime), 1),
+          if (!asset) continue;
+          if (asset.frameSource) {
+            requests.push(
+              asset.frameSource.requestFrame(
+                sourceTimeFor(item, hostTime),
+                this.config.resolution || 1,
+              ),
+            );
+            continue;
+          }
+          if (asset.fileType !== "image/svg+xml") continue;
+          const srcW = asset.stillImage?.naturalWidth || asset.width;
+          const srcH = asset.stillImage?.naturalHeight || asset.height;
+          if (srcW <= 0 || srcH <= 0) continue;
+          svgRequests.push(
+            this.ensureSvgRaster(
+              asset,
+              svgRasterEdge(
+                srcW,
+                item.transform.scale.x,
+                this.config.resolution,
+              ),
+              svgRasterEdge(
+                srcH,
+                item.transform.scale.y,
+                this.config.resolution,
+              ),
+            ),
           );
         }
       }
     };
+    const svgRequests: Array<Promise<HTMLImageElement | null>> = [];
     visit(sequence, time, 32);
-    await Promise.all(requests);
+    await Promise.all([...requests, ...svgRequests]);
   }
 
   private scheduleRender() {
@@ -600,22 +654,53 @@ export class SequenceCompositor {
     let sy = 0;
     let sw = 1;
     let sh = 1;
-    let destW = command.kind === "media" ? command.destWidth : command.width;
-    let destH = command.kind === "media" ? command.destHeight : command.height;
+    const destW = command.kind === "media" ? command.destWidth : command.width;
+    const destH = command.kind === "media" ? command.destHeight : command.height;
+    let source = command.source;
+    let stageDestW = destW;
+    let stageDestH = destH;
 
     if (command.kind === "media") {
-      const { crop, sourceWidth, sourceHeight } = command;
+      let sourceWidth = command.sourceWidth;
+      let sourceHeight = command.sourceHeight;
+      const asset = this.config.assets.get(command.assetId);
+      if (
+        asset?.fileType === "image/svg+xml" &&
+        sourceWidth > 0 &&
+        sourceHeight > 0
+      ) {
+        const resolution = this.config.resolution || 1;
+        const rasterW = svgRasterEdge(sourceWidth, command.scaleX, resolution);
+        const rasterH = svgRasterEdge(sourceHeight, command.scaleY, resolution);
+        const raster = this.svgRasterNow(asset, rasterW, rasterH);
+        if (raster?.naturalWidth && raster.naturalHeight) {
+          // Draw the vector at the on-screen pixel size, then place that
+          // bitmap 1:1. The layer shader still applies scale.
+          source = raster;
+          sourceWidth = raster.naturalWidth;
+          sourceHeight = raster.naturalHeight;
+          stageDestW = sourceWidth / resolution;
+          stageDestH = sourceHeight / resolution;
+        }
+      }
+      const { crop } = command;
       sx = (crop.left / 100) * sourceWidth;
       sy = (crop.top / 100) * sourceHeight;
       sw = sourceWidth * (1 - (crop.left + crop.right) / 100);
       sh = sourceHeight * (1 - (crop.top + crop.bottom) / 100);
+      if (source !== command.source) {
+        const cropX = 1 - (crop.left + crop.right) / 100;
+        const cropY = 1 - (crop.top + crop.bottom) / 100;
+        stageDestW *= cropX;
+        stageDestH *= cropY;
+      }
     } else {
       sw = command.width;
       sh = command.height;
     }
 
     // Stage crop into source texture via temporary 2d canvas for correct UV crop.
-    const staged = this.stageSource(command.source, sx, sy, sw, sh, destW, destH);
+    const staged = this.stageSource(source, sx, sy, sw, sh, stageDestW, stageDestH);
     if (!staged) return;
     uploadTexture(gl, sourceTexture, staged, false);
 
@@ -802,6 +887,144 @@ export class SequenceCompositor {
     }
     ctx.putImageData(image, 0, 0);
     return canvas;
+  }
+
+  private svgStateFor(id: string): SvgRasterState {
+    let state = this.svgRasters.get(id);
+    if (!state) {
+      state = {
+        text: null,
+        textFailed: false,
+        width: 0,
+        height: 0,
+        image: null,
+        busy: false,
+        failedSize: null,
+        wanted: null,
+        waiters: [],
+      };
+      this.svgRasters.set(id, state);
+    }
+    return state;
+  }
+
+  /** Current vector raster at this pixel size, or null while it is decoding. */
+  private svgRasterNow(
+    asset: CompositorAsset,
+    width: number,
+    height: number,
+  ): HTMLImageElement | null {
+    const state = this.svgStateFor(asset.id);
+    state.wanted = { width, height };
+    if (state.image && state.width === width && state.height === height) {
+      return state.image;
+    }
+    this.kickSvgRaster(asset, state);
+    return null;
+  }
+
+  private ensureSvgRaster(
+    asset: CompositorAsset,
+    width: number,
+    height: number,
+  ): Promise<HTMLImageElement | null> {
+    const state = this.svgStateFor(asset.id);
+    if (state.image && state.width === width && state.height === height) {
+      return Promise.resolve(state.image);
+    }
+    return new Promise((resolve) => {
+      state.waiters.push({ width, height, resolve });
+      state.wanted = { width, height };
+      this.kickSvgRaster(asset, state);
+    });
+  }
+
+  private settleSvgWaiters(state: SvgRasterState) {
+    const pending: SvgRasterState["waiters"] = [];
+    for (const waiter of state.waiters) {
+      if (
+        state.image &&
+        state.width === waiter.width &&
+        state.height === waiter.height
+      ) {
+        waiter.resolve(state.image);
+        continue;
+      }
+      const size = `${waiter.width}x${waiter.height}`;
+      if (state.failedSize === size || state.textFailed) {
+        waiter.resolve(null);
+        continue;
+      }
+      pending.push(waiter);
+    }
+    state.waiters = pending;
+  }
+
+  private kickSvgRaster(asset: CompositorAsset, state: SvgRasterState) {
+    const wanted = state.wanted;
+    if (!wanted) return;
+    if (state.textFailed) {
+      this.settleSvgWaiters(state);
+      return;
+    }
+    if (state.busy) return;
+    if (state.image && state.width === wanted.width && state.height === wanted.height) {
+      return;
+    }
+    const size = `${wanted.width}x${wanted.height}`;
+    if (state.failedSize === size) return;
+    const width = wanted.width;
+    const height = wanted.height;
+    state.busy = true;
+    void this.renderSvgRaster(asset, state, width, height)
+      .catch(() => {
+        state.failedSize = `${width}x${height}`;
+      })
+      .finally(() => {
+        state.busy = false;
+        this.settleSvgWaiters(state);
+        if (this.disposed) return;
+        const next = state.wanted;
+        if (
+          next &&
+          (next.width !== state.width || next.height !== state.height) &&
+          state.failedSize !== `${next.width}x${next.height}`
+        ) {
+          this.kickSvgRaster(asset, state);
+          return;
+        }
+        this.scheduleRender();
+      });
+  }
+
+  private async renderSvgRaster(
+    asset: CompositorAsset,
+    state: SvgRasterState,
+    width: number,
+    height: number,
+  ) {
+    if (!state.text && !state.textFailed) {
+      try {
+        const response = await fetch(asset.url);
+        if (!response.ok) throw new Error("Could not read SVG");
+        state.text = await response.text();
+      } catch {
+        state.textFailed = true;
+        throw new Error("Could not read SVG");
+      }
+    }
+    if (!state.text) throw new Error("Could not read SVG");
+    const markup = svgMarkupAtPixelSize(state.text, width, height, {
+      width: asset.width || width,
+      height: asset.height || height,
+    });
+    if (!markup) throw new Error("Could not rasterize SVG");
+    const image = await loadSvgImage(markup);
+    if (this.disposed) return;
+    state.image = image;
+    state.width = width;
+    state.height = height;
+    state.failedSize = null;
   }
 
   private stageCanvas: HTMLCanvasElement | null = null;
