@@ -70,6 +70,9 @@ export const effectiveBindings = (action: {
   return action.shortcut ?? [];
 };
 
+/** Chord drawn in menus, the search field, and the shortcuts overlay. */
+export const primaryBinding = (bindings: readonly ShortcutBinding[]) => bindings[0];
+
 /** True on macOS / iOS. False on Windows, Linux, and other desktops. */
 export const isApplePlatform = () => {
   if (typeof navigator === "undefined") return true;

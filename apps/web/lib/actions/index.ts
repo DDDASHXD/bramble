@@ -152,6 +152,7 @@ export type { Action, ShortcutBinding } from "@/lib/actions/types";
 export { paletteCommands } from "@/lib/actions/palette";
 export {
   effectiveBindings,
+  primaryBinding,
   setShortcutOverride,
   shortcutLabel,
   shortcutOverlayCategories,

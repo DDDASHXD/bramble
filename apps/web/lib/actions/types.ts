@@ -93,6 +93,7 @@ export type ActionSpec<Args extends unknown[], Result = void> = {
   id: string;
   name: string;
   description?: string;
+  /** Every chord runs the action. The first is the label in menus and the search field. */
   shortcut?: readonly ShortcutBinding[];
   category: ActionCategory;
   group?: string;

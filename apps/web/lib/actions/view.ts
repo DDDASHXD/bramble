@@ -23,7 +23,10 @@ export const commandPalette = defineAction({
   name: "Command Palette…",
   description: "search commands",
   category: "View",
-  shortcut: [{ key: "p", primary: true, shift: true }],
+  shortcut: [
+    { key: "p", primary: true },
+    { key: "p", primary: true, shift: true },
+  ],
   run: (ctx) => ctx.ui.toggleCommandPalette(),
 });
 

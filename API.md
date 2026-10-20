@@ -37,7 +37,7 @@ apps/web/components/
   app-menu.tsx                 Menus; each item calls an action
   action-host.tsx              Binds the action host and the shortcut listener
   bramble-mark.tsx             Shared Bramble symbol (`currentColor` SVG)
-  command-palette.tsx          Raycast-style searchable command runner (⌘⇧P)
+  command-palette.tsx          Raycast-style searchable command runner (⌘P)
   media-workflow.tsx           Projects, media, packages, edit actions and export
   editor-overlays.tsx          New/settings/export/shortcuts/about dialogs
   project-utils.ts             Initial project construction
@@ -1022,7 +1022,7 @@ the app implementation.
 ## Actions
 
 Discrete commands live in `apps/web/lib/actions/`. `defineAction` registers an action
-with an id, name, optional description (palette search only), optional shortcut, and
+with an id, name, optional description (palette search only), optional shortcut list, and
 `run`. The callable is also on the `actions` namespace, so UI code calls
 `actions.files.import()`, `actions.player.toggle()`, or
 `actions.timeline.clips.delete(clipId)`. Omitting an id uses the current selection or
@@ -1105,13 +1105,17 @@ audio controls. The source video clip is muted so playback is not doubled; its e
 audio is not stripped or remuxed. Timeline changes commit as one undoable transaction.
 There is no merge-audio action.
 
-When changing a shortcut, change it on the action. Menus, the palette, and the
-shortcuts overlay read that chord.
+When changing a shortcut, change it on the action. `shortcut` is a list: every
+chord matches, and the first is the primary label in menus, the search field, and
+the shortcuts overlay. Later chords stay hidden. Menus, the palette, and the
+shortcuts overlay read that primary chord.
 
 ### Command palette
 
-`command.palette` (⌘⇧P / Ctrl+Shift+P) opens the command palette from the search field
-centered in the menubar (`command-palette.tsx`, rendered inside `AppMenu`). Closed, that
+`view.commandPalette` opens the command palette from the search field
+centered in the menubar (`command-palette.tsx`, rendered inside `AppMenu`). The primary
+chord is ⌘P / Ctrl+P, shown in that field and on Help > Command Palette…. ⌘⇧P /
+Ctrl+Shift+P also opens it. Closed, that
 field stays in the bar, 20px tall so it sits inside the 32px menubar. The icon,
 placeholder, and shortcut share one color, and the shortcut has no separate
 badge. The whole field uses the text cursor, and clicking any part of it focuses
@@ -1209,7 +1213,8 @@ panel in place. Shortcut badges reuse `ShortcutLabel`.
 
 When adding a command, add one `defineAction` and call it from the button or menu.
 Set `group` when several related commands should share a palette submenu. Set `prompt`
-when the command needs a typed value before it runs. Set `shortcut` for a default chord.
+when the command needs a typed value before it runs. Set `shortcut` to one or more
+chords. The first is the primary label; the rest also run the action.
 A future settings UI writes overrides through `setShortcutOverride`.
 
 ## Core facilities not wired into the app

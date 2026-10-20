@@ -5,6 +5,7 @@ import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon } from "lucid
 import {
   effectiveBindings,
   isApplePlatform,
+  primaryBinding,
   shortcutLabel,
   shortcutParts,
   type ShortcutPart,
@@ -18,7 +19,7 @@ export const useApplePlatform = () =>
   React.useSyncExternalStore(subscribe, isApplePlatform, () => true);
 
 export const useShortcutLabel = (action: Action<any, any>) =>
-  shortcutLabel(effectiveBindings(action)[0], useApplePlatform());
+  shortcutLabel(primaryBinding(effectiveBindings(action)), useApplePlatform());
 
 const KeyGlyph = ({ children }: { children: React.ReactNode }) => (
   <svg
@@ -80,7 +81,7 @@ export const ShortcutLabel = ({
   bindings?: readonly ShortcutBinding[];
 }) => {
   const resolved = bindings ?? (action ? effectiveBindings(action) : []);
-  const parts = shortcutParts(resolved[0], useApplePlatform());
+  const parts = shortcutParts(primaryBinding(resolved), useApplePlatform());
   if (!parts.length) return null;
   return (
     <span className="inline-flex items-center gap-[0.28em]">
