@@ -3,7 +3,7 @@ import React from "react";
 import {
   TRANSITIONS,
   type TransitionDefinitionId,
-} from "@/lib/transitions";
+} from "@workspace/editor-core";
 import { TransitionLines } from "./transition-lines";
 
 export const TransitionGrid = ({

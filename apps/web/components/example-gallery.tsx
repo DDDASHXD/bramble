@@ -72,7 +72,7 @@ import AppPane from "./app-pane";
 import IconButton from "./icon-button";
 import { PcColor, PcField, PcNumber, PcText, PcTextArea } from "./pcui-fields";
 import { TransitionGrid } from "./panels/transition-grid";
-import type { TransitionDefinitionId } from "@/lib/transitions";
+import type { TransitionDefinitionId } from "@workspace/editor-core";
 
 const TOKEN_SWATCHES = [
   { name: "background", className: "bg-background" },

@@ -5,11 +5,11 @@ import { XIcon, UploadCloudIcon } from "lucide-react";
 import { solidColor, type ProjectSettings } from "@workspace/editor-core";
 import { PcButton, PcColor, PcField, PcNumber, PcText } from "./pcui-fields";
 import { defaultProjectDraft, type ProjectDraft } from "./project-utils";
-import { listActions } from "@/lib/actions/define";
+import { listActions } from "@workspace/editor-core";
 import {
   shortcutOverlayCategories,
   shortcutOverlayCategory,
-} from "@/lib/actions/shortcuts";
+} from "@workspace/editor-core";
 import { ShortcutLabel } from "./shortcut-label";
 import {
   Select,

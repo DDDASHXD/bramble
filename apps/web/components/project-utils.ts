@@ -1,6 +1,7 @@
 import {
   createEmptyProject,
   createId,
+  trackColorAt,
   type EditorProject,
   type ProjectSettings,
   type Sequence,
@@ -35,6 +36,7 @@ export const makeEmptyTracks = (count = 2): Track[] =>
     solo: false,
     locked: false,
     height: 72,
+    color: trackColorAt(index),
     items: [],
   }));
 

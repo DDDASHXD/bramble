@@ -14,7 +14,7 @@ import {
   ColorPickerPanel,
   type ColorPickerMode,
 } from "./color-picker";
-import { paintCssBackground } from "@/lib/paint";
+import { paintCssBackground } from "@workspace/renderer";
 
 export { PcNumber } from "./number-field";
 

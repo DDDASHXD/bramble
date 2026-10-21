@@ -1,21 +1,30 @@
-import type { ShortcutBinding } from "@/lib/actions/types";
+import type {
+  PaletteCategory,
+  PaletteChoice,
+  PaletteConfirmRequest,
+  PaletteItemPreview,
+  PaletteLocation,
+  PalettePromptIcon,
+  PalettePromptRequest,
+  ShortcutBinding,
+} from "@workspace/editor-core";
 import {
   emptyCommandUsage,
   type CommandUsage,
 } from "@/lib/command-usage";
 
-export type AppCommandCategory =
-  | "File"
-  | "Edit"
-  | "Clip"
-  | "Sequence"
-  | "View"
-  | "Tools"
-  | "Playback"
-  | "Help"
-  | "Theme"
-  | "Subsequences"
-  | "Media";
+export type {
+  PaletteChoice,
+  PaletteConfirmIcon,
+  PaletteConfirmRequest,
+  PaletteItemPreview,
+  PaletteLocation,
+  PalettePreviewIcon,
+  PalettePromptIcon,
+  PalettePromptRequest,
+} from "@workspace/editor-core";
+
+export type AppCommandCategory = PaletteCategory;
 
 export const PALETTE_CATEGORIES: readonly AppCommandCategory[] = [
   "File",
@@ -23,6 +32,7 @@ export const PALETTE_CATEGORIES: readonly AppCommandCategory[] = [
   "Edit",
   "Clip",
   "Sequence",
+  "Tracks",
   "Tools",
   "View",
   "Playback",
@@ -39,58 +49,6 @@ export type AppCommandArgument = {
   preview?: PaletteItemPreview;
   icon?: PalettePromptIcon;
   submit: (value: string) => void;
-};
-
-export type PaletteChoice = {
-  id: string;
-  label: string;
-  tone?: "destructive";
-  run: () => void;
-};
-
-/** Glyph for a rename preview row. */
-export type PalettePreviewIcon =
-  | "folder"
-  | "sequence"
-  | "video"
-  | "audio"
-  | "image"
-  | "text"
-  | "drawing"
-  | "shape"
-  | "track"
-  | "marker";
-
-/** Non-interactive row shown while a name is being edited. */
-export type PaletteItemPreview = {
-  icon: PalettePreviewIcon;
-  name: string;
-  type: string;
-};
-
-/** Icon beside the name field. Rename defaults to a pencil when a preview is set. */
-export type PalettePromptIcon = PalettePreviewIcon | "pencil" | "folder-plus";
-
-/** Opens the palette with the search field as the value being edited. */
-export type PalettePromptRequest = {
-  title: string;
-  placeholder: string;
-  value?: string;
-  select?: boolean;
-  preview?: PaletteItemPreview;
-  icon?: PalettePromptIcon;
-  submit: (value: string) => void;
-};
-
-/** Icon shown in the palette header for a confirm. */
-export type PaletteConfirmIcon = "search" | "trash";
-
-export type PaletteConfirmRequest = {
-  title: string;
-  message: string;
-  /** Header glyph. Destructive confirms default to the trash icon. */
-  icon?: PaletteConfirmIcon;
-  choices: PaletteChoice[];
 };
 
 export type PaletteSession =
@@ -118,23 +76,21 @@ export type AppCommand = {
   themeScheme?: "dark" | "light";
   /** Short status shown on the row, such as the saved theme. */
   hint?: string;
-  /** Opens an action menu for this file or subsequence. Ignored inside Open Subsequence. */
+  /** Vertical color line drawn before the label. */
+  swatch?: string;
+  /** Opens an action menu for this file, subsequence, or track. Ignored inside Open Subsequence. */
   itemMenu?: PaletteItemRef;
-  /** Shown only inside the action menu for this file or subsequence. */
+  /** Shown only inside the action menu for this file, subsequence, or track. */
   itemAction?: PaletteItemRef;
+  /** Opens a nested item page, such as a track color list. */
+  opensItem?: Extract<PaletteLocation, { subject: "track-color" }>;
   run: () => void;
 };
 
 export type PaletteItemRef = {
-  subject: "file" | "sequence";
+  subject: "file" | "sequence" | "track" | "track-color";
   id: string;
 };
-
-export type PaletteLocation =
-  | { kind: "root" }
-  | { kind: "category"; category: AppCommandCategory }
-  | { kind: "group"; category: AppCommandCategory; group: string }
-  | { kind: "item"; subject: "file" | "sequence"; id: string; label: string };
 
 /** Root search opens the action menu. Inside Open Subsequence, a subsequence row just opens it. */
 export const commandOpensItemMenu = (command: AppCommand, location: PaletteLocation) =>
@@ -144,6 +100,10 @@ export const commandOpensItemMenu = (command: AppCommand, location: PaletteLocat
     location.category === "Subsequences" &&
     command.itemMenu?.subject === "sequence"
   );
+
+export const commandHasSubmenu = (command: AppCommand, location: PaletteLocation) =>
+  Boolean(command.opensCategory || command.opensItem) ||
+  commandOpensItemMenu(command, location);
 
 export type PaletteEntry =
   | { kind: "heading"; id: string; label: string }
@@ -385,8 +345,7 @@ export const buildPaletteEntries = (
     const visible = commands.filter(
       (command) =>
         command.itemAction?.subject === location.subject &&
-        command.itemAction.id === location.id &&
-        command.enabled !== false,
+        command.itemAction.id === location.id,
     );
     return [
       { kind: "heading", id: `heading:item:${location.id}`, label: location.label },
@@ -414,14 +373,20 @@ export const buildPaletteEntries = (
         themeSectionEntries(visible.filter((command) => command.themePreview)) ?? []
       );
     }
-    if (location.category === "Subsequences" || location.category === "Media") {
+    if (
+      location.category === "Subsequences" ||
+      location.category === "Media" ||
+      location.category === "Tracks"
+    ) {
+      const listed =
+        location.category === "Tracks" ? visible : [...visible].sort(byLabel);
       return [
         {
           kind: "heading",
           id: `heading:${location.category}`,
           label: paletteCategoryLabel(location.category),
         },
-        ...commandEntries([...visible].sort(byLabel)),
+        ...commandEntries(listed),
       ];
     }
     const menus = groupMenus(commands, location.category, usage);

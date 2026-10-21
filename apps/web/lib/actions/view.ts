@@ -1,7 +1,5 @@
 import { APP_THEMES } from "@/components/theme-provider";
-import { defineAction } from "@/lib/actions/define";
-import type { ActionContext } from "@/lib/actions/types";
-import { selectBrowserView } from "@workspace/editor-core";
+import { defineAction, selectBrowserView, type ActionContext } from "@workspace/editor-core";
 
 const zoomTimeline = (ctx: ActionContext, delta: number) => {
   const zoom = ctx.store.getState().session.timelineZoom;

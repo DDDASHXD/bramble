@@ -1,6 +1,6 @@
 "use client";
 import React from "react";
-import { transitionLineArt } from "@/lib/transitions";
+import { transitionLineArt } from "@workspace/editor-core";
 
 export const TransitionLines = ({
   definitionId,

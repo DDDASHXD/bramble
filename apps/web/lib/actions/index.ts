@@ -1,11 +1,13 @@
-import * as edit from "@/lib/actions/edit";
-import * as files from "@/lib/actions/files";
+import {
+  edit,
+  files,
+  player,
+  project,
+  sequence,
+  timeline,
+  tools,
+} from "@workspace/editor-core";
 import * as help from "@/lib/actions/help";
-import * as player from "@/lib/actions/player";
-import * as project from "@/lib/actions/project";
-import * as sequence from "@/lib/actions/sequence";
-import * as timeline from "@/lib/actions/timeline";
-import * as tools from "@/lib/actions/tools";
 import * as view from "@/lib/actions/view";
 
 export const actions = {
@@ -69,6 +71,7 @@ export const actions = {
       distribute: timeline.distributeSpacing,
     },
     tracks: {
+      manage: timeline.manageTracks,
       add: timeline.addTrack,
       deleteEmpty: timeline.deleteEmptyTracks,
       toggleVisible: timeline.toggleTrackVisible,
@@ -148,7 +151,7 @@ export const actions = {
   },
 };
 
-export type { Action, ShortcutBinding } from "@/lib/actions/types";
+export type { Action, ShortcutBinding } from "@workspace/editor-core";
 export { paletteCommands } from "@/lib/actions/palette";
 export {
   effectiveBindings,
@@ -158,4 +161,4 @@ export {
   shortcutOverlayCategories,
   shortcutOverlayCategory,
   shortcutParts,
-} from "@/lib/actions/shortcuts";
+} from "@workspace/editor-core";

@@ -12,14 +12,14 @@ import {
   TabsList,
   TabsTrigger,
 } from "@workspace/ui/components/tabs";
-import { isTransitionItem } from "@/lib/transitions";
+import { isTransitionItem } from "@workspace/editor-core";
 import { EffectsPanel } from "./effects";
 import {
   createEffectInstance,
   getEffectDefinition,
   isEffectDrag,
   parseEffectDrag,
-} from "@/lib/effects";
+} from "@workspace/renderer";
 
 export default function Properties() {
   const store = useEditorStore();

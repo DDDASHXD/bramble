@@ -50,6 +50,9 @@ importers:
       '@workspace/editor-core':
         specifier: workspace:*
         version: link:../../packages/editor-core
+      '@workspace/renderer':
+        specifier: workspace:*
+        version: link:../../packages/renderer
       '@workspace/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -101,6 +104,10 @@ importers:
         version: 5.9.3
 
   packages/editor-core:
+    dependencies:
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
     devDependencies:
       '@types/react':
         specifier: ^19
@@ -168,6 +175,31 @@ importers:
       typescript-eslint:
         specifier: ^8.60.0
         version: 8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.9.3)
+
+  packages/renderer:
+    dependencies:
+      '@workspace/editor-core':
+        specifier: workspace:*
+        version: link:../editor-core
+      lucide-react:
+        specifier: ^1.37.0
+        version: 1.37.0(react@19.2.4)
+      mediabunny:
+        specifier: ^1.55.3
+        version: 1.55.3
+    devDependencies:
+      '@workspace/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      eslint:
+        specifier: ^9
+        version: 9.39.4(jiti@2.7.0)
+      typescript:
+        specifier: ^5
+        version: 5.9.3
 
   packages/typescript-config: {}
 

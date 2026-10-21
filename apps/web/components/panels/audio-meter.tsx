@@ -6,7 +6,7 @@ import {
   linearToDb,
   METER_FLOOR_DB,
   playbackAudioBus,
-} from "@/lib/playback-audio-bus";
+} from "@workspace/renderer";
 
 const SCALE_MARKS = [0, -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -33, -36] as const;
 const WARNING_DB = -18;

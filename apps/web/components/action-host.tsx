@@ -9,10 +9,10 @@ import type {
   PalettePromptRequest,
 } from "@/lib/app-commands";
 import { actions } from "@/lib/actions";
-import { bindActionHost } from "@/lib/actions/host";
-import { matchingShortcutActions } from "@/lib/actions/shortcuts";
-import type { ActionUi } from "@/lib/actions/types";
-import { isEditableEventTarget } from "@/lib/clipboard-media";
+import { bindActionHost } from "@workspace/editor-core";
+import { matchingShortcutActions } from "@workspace/editor-core";
+import type { ActionUi } from "@workspace/editor-core";
+import { isEditableEventTarget } from "@workspace/editor-core";
 import type { OverlayKind } from "./editor-overlays";
 import { useMediaWorkflow } from "./media-workflow";
 

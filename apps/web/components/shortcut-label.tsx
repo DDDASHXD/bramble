@@ -9,8 +9,8 @@ import {
   shortcutLabel,
   shortcutParts,
   type ShortcutPart,
-} from "@/lib/actions/shortcuts";
-import type { Action, ShortcutBinding } from "@/lib/actions/types";
+} from "@workspace/editor-core";
+import type { Action, ShortcutBinding } from "@workspace/editor-core";
 
 const subscribe = () => () => undefined;
 

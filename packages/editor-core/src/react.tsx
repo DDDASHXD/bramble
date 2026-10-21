@@ -36,7 +36,10 @@ export const useEditorSelector = <T,>(
   const store = useEditorStore();
   const selectorRef = useRef(selector);
   const equalsRef = useRef(equals);
+  // Keep the latest selector without resubscribing the store on every render.
+  // eslint-disable-next-line react-hooks/refs
   selectorRef.current = selector;
+  // eslint-disable-next-line react-hooks/refs
   equalsRef.current = equals;
   const cacheRef = useRef<{ state: EditorState; selected: T } | undefined>(
     undefined,

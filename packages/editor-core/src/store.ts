@@ -1,6 +1,7 @@
 import type { EditorProject } from "./model";
 import type { CommandEnvelope, DomainEvent, ProjectCommand } from "./commands";
 import { executeCommand } from "./commands";
+import { assignMissingTrackColors } from "./track-color";
 import type {
   EditorError,
   ItemId,
@@ -359,13 +360,14 @@ export const createEditorStore = (
       undoStack = [];
       redoStack = [];
       previewBase = null;
-      const showRulers = project.settings.showRulers ?? true;
+      const colored = assignMissingTrackColors(project);
+      const showRulers = colored.settings.showRulers ?? true;
       const normalized =
-        project.settings.showRulers === showRulers
-          ? project
+        colored.settings.showRulers === showRulers
+          ? colored
           : {
-              ...project,
-              settings: { ...project.settings, showRulers },
+              ...colored,
+              settings: { ...colored.settings, showRulers },
             };
       const rootId = normalized.sequences[0]?.id ?? null;
       setState({

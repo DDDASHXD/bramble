@@ -17,8 +17,8 @@ import {
   MenubarTrigger,
 } from "@workspace/ui/components/menubar";
 import { actions } from "@/lib/actions";
-import type { Action } from "@/lib/actions/types";
-import { effectiveBindings } from "@/lib/actions/shortcuts";
+import type { Action } from "@workspace/editor-core";
+import { effectiveBindings } from "@workspace/editor-core";
 import AppPane from "./app-pane";
 import { useMediaWorkflow } from "./media-workflow";
 import { BrambleMark } from "./bramble-mark";
@@ -168,6 +168,7 @@ const AppMenu = ({ children }: { children?: React.ReactNode }) => {
         <MenubarMenu>
           <MenubarTrigger>Sequence</MenubarTrigger>
           <MenubarContent className="w-60">
+            <Item action={actions.timeline.tracks.manage} />
             <Item action={actions.timeline.tracks.add} />
             <Item action={actions.timeline.tracks.deleteEmpty} />
           </MenubarContent>

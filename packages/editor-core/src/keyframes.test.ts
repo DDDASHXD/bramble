@@ -8,6 +8,7 @@ import {
   keyframePointId,
   mediaTime,
   selectKeyframeLane,
+  type EffectId,
   type TimelineItem,
 } from "./index";
 
@@ -106,9 +107,9 @@ describe("timeline keyframes", () => {
       ...item,
       effects: [
         {
-          id: "fx_blur",
+          id: "fx_blur" as EffectId,
           definitionId: "gaussian-blur",
-          definitionVersion: 1,
+          definitionVersion: "1",
           enabled: true,
           parameters: { radius: 0 },
         },
@@ -129,9 +130,9 @@ describe("timeline keyframes", () => {
         keyframes: undefined,
         effects: [
           {
-            id: "fx_blur",
+            id: "fx_blur" as EffectId,
             definitionId: "gaussian-blur",
-            definitionVersion: 1,
+            definitionVersion: "1",
             enabled: true,
             parameters: { radius: 4 },
           },

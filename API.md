@@ -9,16 +9,30 @@ Verified against the source on 2026-08-30 with `pnpm test`, `pnpm typecheck`, an
 
 ## The key architectural fact
 
-There are two related but currently separate layers:
+Bramble is three parts in this repo. Dependencies point one way: the editor uses the
+renderer and editor-core; the renderer reads the document model; editor-core does not
+import the renderer or the app.
 
-1. The shipping app in `apps/web` uses the editor-core model, commands, store,
-   selectors, and React provider, but implements its own persistence, media decoding,
-   preview, packaging, and export orchestration.
-2. `packages/editor-core` also contains repository, OPFS, autosave, media-engine, job,
-   plugin, and package contracts. Most are not instantiated by the shipping app.
+1. **Editor** (`apps/web`, package `@workspace/editor`) is the UI: panes, menus,
+   command palette, overlays, and `MediaWorkflowProvider`, which holds browser-only
+   `File`s, object URLs, and wires the other two parts together.
+2. **Editor core** (`packages/editor-core`, `@workspace/editor-core`) owns the document,
+   commands, store, subsequences, the action and shortcut engine, and the filesystem
+   the app actually uses (IndexedDB media, `.skx` zip packages, recent projects).
+   It also still contains repository, OPFS, autosave, media-engine, job, and plugin
+   contracts. Most of those contracts are not instantiated by the shipping app.
+   The shipping renderer is `@workspace/renderer`, not `MediaEngine`.
+3. **Renderer** (`packages/renderer`, `@workspace/renderer`) owns live compositing and
+   final export: the WebGL2 compositor, effect catalog, frame sources, playback audio
+   bus, and FFmpeg encode. It does not depend on React. The Next app still serves
+   `/ffmpeg-worker.js`.
 
-Trace imports from `apps/web` before calling a core facility part of current app
-behavior. There is no server API, route handler, authentication, cloud storage, or
+Theme and help actions stay in the editor because they talk to the theme provider.
+Every other action module lives in editor-core and calls the editor through
+`ActionUi` and `ActionWorkflow` ports. View and Help register into the same catalog.
+
+Trace imports before calling an unused core contract part of current app behavior.
+There is no server API, route handler, authentication, cloud storage, or
 collaboration system. Bramble is a client-side, local-first editor.
 
 ## Repository map
@@ -63,24 +77,16 @@ apps/web/components/
 apps/web/hooks/
   use-global-commands.tsx      Palette rows derived from the action catalog
 apps/web/lib/
-  compositor/                  GPU SequenceCompositor (WebGL2), scene builder, presenter, effect pipeline
-  effects/                     Per-file video effect definitions, registry, drag MIME, legacy canvas filters
-  video-frame-source.ts        Mediabunny video decoder/cache (exact/export frames)
-  video-element-preview.ts     HTMLVideoElement scrub/play preview seeks
-  animated-image-frame-source.ts  Animated-image decoder/cache
-  playback-audio-bus.ts        Shared Web Audio mix bus, pan, and stereo peak metering
-  ffmpeg-client.ts             Promise client for the FFmpeg worker
-  clipboard-media.ts           System-clipboard media paste helpers and focus routing (`mediaPasteFocusForAction` is SSR-safe; no `document` at module load)
+  versions.ts                  Editor, Editor Core, and Renderer versions for About
+  audio-waveform.ts            Waveform peaks for timeline clips and separate-audio
   canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
   timecode.ts                  SMPTE `HH:MM:SS:FF` formatter and timeline ruler tick plan
-  paint.ts                     Canvas `applyPaint` / CSS swatch helpers for `Paint` fills
-  text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
   google-fonts.ts              Google Fonts catalog helpers and on-demand loading
-  actions/                     Action catalog, shortcut engine, and palette projection
+  actions/                     Editor-only actions (view, help) plus the `actions` namespace
   pack-clips.ts                Leftmost-fit placement for packing clips to track start
   wheel.ts                     Shared wheel/pinch delta normalization and zoom factor
-  app-commands.ts              Command palette types and fuzzy filter
-  transitions.ts               Transition library (disabled via TRANSITIONS_ENABLED)
+  app-commands.ts              Command palette session types and fuzzy filter
+apps/web/public/ffmpeg-worker.js  Worker URL consumed by `@workspace/renderer`
 apps/web/data/
   google-fonts.json            Bundled Google Fonts family/weight catalog
 apps/web/public/ffmpeg-worker.js  @ffmpeg/ffmpeg module worker
@@ -93,15 +99,34 @@ packages/editor-core/src/
   store.ts                     State, history, transactions and previews
   selectors.ts                 Derived reads
   sequences.ts                 Sequence duration, clear color, background paint helpers
+  drawing-path.ts              Pen geometry plus canvas stroke helpers (shared with the renderer)
+  item-flip.ts                 Horizontal/vertical flip patches
+  transitions.ts               Transition library and removal commands (disabled via TRANSITIONS_ENABLED)
+  clipboard-media.ts           Clipboard media paste helpers and focus routing
+  asset-preview.ts             Palette preview rows for assets
+  shapes.ts                    Shape tool presets and default sizes
+  actions/                     Action engine, shortcut matching, and store/workflow actions
   react.tsx                    EditorProvider and hooks
   services.ts                  Service and migration contracts
   memory.ts                    In-memory adapters
-  browser/                     IndexedDB, OPFS, repository/browser adapters
+  browser/                     IndexedDB metadata stubs, OPFS stubs, plus shipping media files,
+                               `.skx` packages, and recent-project storage
   autosave.ts                  Journal/checkpoint coordinator
-  media.ts                     Engine/render/worker contracts
+  media.ts                     Dormant engine/render/worker contracts (not the shipping renderer)
   jobs.ts                      Priority scheduler
   plugins.ts                   Trusted plugin registry
   import-export.ts             Importer and abstract `.skx` contracts
+packages/renderer/src/
+  compositor/                  GPU SequenceCompositor (WebGL2), scene builder, presenter, effect pipeline
+  effects/                     Per-file video effect definitions, registry, drag MIME, legacy canvas filters
+  video-frame-source.ts        Mediabunny video decoder/cache (exact/export frames)
+  video-element-preview.ts     HTMLVideoElement scrub/play preview seeks
+  animated-image-frame-source.ts  Animated-image decoder/cache
+  playback-audio-bus.ts        Shared Web Audio mix bus, pan, and stereo peak metering
+  ffmpeg-client.ts             Promise client for `/ffmpeg-worker.js`
+  paint.ts                     Canvas `applyPaint` / CSS swatch helpers for `Paint` fills
+  text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
+  export/encode.ts             MP4/GIF frame encode and current-frame PNG download
 ```
 
 `packages/ui` contains shared UI primitives and the global Tailwind themes. Pane tabs
@@ -178,7 +203,7 @@ state, the FFmpeg client, the display Canvas, and an exact-frame render callback
 and the command palette open flag. On mount, if the store has no project, it opens the
 new-project overlay (not closable until a project exists). The menu, command palette,
 and workspace children share that overlay stack. About Bramble opens in the command
-palette (mark, name, editor version, and editor-core version) instead of an overlay.
+palette (mark, name, editor version, editor-core version, and renderer version) instead of an overlay.
 The menubar leads with a logo-only Bramble menu (`text-primary`
 `BrambleMark`) whose sole item is About Bramble; Help still includes the same action.
 
@@ -209,7 +234,7 @@ toggles that per path. Effect parameters use paths
 Opacity (via `evaluateTimelineItem`). Timeline items also store
 `effects: EffectInstance[]` (definition id/version, enabled flag, and parameter map).
 The app applies those via the GPU `SequenceCompositor` effect pipeline
-(`lib/compositor/effect-pipeline.ts`). Removing an effect strips its parameter keyframe
+(`packages/renderer/src/compositor/effect-pipeline.ts`). Removing an effect strips its parameter keyframe
 curves.
 
 `createEmptyProject` creates settings but no sequence. The UI's `makeProject` adds one
@@ -519,7 +544,7 @@ The player pane still uses tab chrome:
 compact `text-xs` labels, a `bg-background` tab bar, and a
 borderless `bg-card` fill on the active tab so it joins the panel below. The browser
 pane itself is `bg-background` with a `bg-card` fill for the media list. Clip transitions
-are fully disabled (`TRANSITIONS_ENABLED = false` in `apps/web/lib/transitions.ts`):
+are fully disabled (`TRANSITIONS_ENABLED = false` in `packages/editor-core/src/transitions.ts`):
 they are not listed in the browser, cannot be placed on the timeline, and the Properties
 Transitions grid is hidden. Existing transition items and legacy `transitionIn` /
 `transitionOut` metadata are stripped from the active sequence when the timeline mounts.
@@ -578,7 +603,12 @@ Deleting a track that still has clips opens a command-palette confirm
 from either the header trash button or the context-menu item. Right-clicking a track
 header opens a context menu for renaming in the palette name field, choosing a
 persisted track color, moving it up or down, or deleting it (same confirmation rules).
-The optional `Track.color` value tints the track's clips and appears as a short
+The command palette’s Tracks list (Sequence > Manage Tracks…) repeats rename, color,
+hide, mute, lock, and delete for a chosen track. `Track.color` is stored on the track.
+Tracks that were saved without one receive the palette color for their current order
+when the project loads (and again if the timeline still finds any missing), so the
+accent moves with the track instead of staying on the top row. New tracks store the
+next unused palette color. That value tints the track's clips and appears as a short
 rounded vertical accent bar on the left of the track header (content-height only,
 not a left border), beside a slightly larger track title and the hide / mute / lock /
 delete controls. Track rows keep their persisted `Track.height` (default 72px,
@@ -610,9 +640,10 @@ existing tracks) and places the clip at the horizontal drop time. Holding a drag
 250 ms near a track boundary reveals a compact primary-colored `New track` insertion
 target (inactive insertion slots collapse to zero height so track rows share borders);
 dropping on that gap creates the track at that order (including sequence/composition
-assets from the media browser — same path as media/graphics). Between-track HTML5
-`dragLeave` ignores moves that stay inside the gap hit target so the reveal is not
-cancelled when the strip expands; drop no longer requires the reveal latch to still be
+assets from the media browser — same path as media/graphics). Browser and file drags decide that gap from pointer Y against track boundaries, and
+once the strip is open they stay on it while the pointer is inside the slot. That
+avoids HTML5 `dragLeave` on the collapsed hit target, which was cancelling the reveal
+and flickering the place ghost. Drop no longer requires the reveal latch to still be
 set. New tracks are inserted by their visible index, and browser drops preserve the
 horizontal drop time rather than placing clips at zero (sequence assets use nested
 `sequenceDuration` for snap length). The same between-track 250 ms hold applies when
@@ -711,11 +742,11 @@ the player / properties tab chrome.
 **Media** is the existing media bin (`panels/browser.tsx`).
 
 **Effects** (`panels/effect-browser.tsx`) is a searchable category tree of video effect
-definitions from `lib/effects`, styled like the media browser tree (folder chevrons,
+definitions from `@workspace/renderer` effects, styled like the media browser tree (folder chevrons,
 compact rows, selection ring). Categories start collapsed; effect rows are indented
-under their folder with a per-effect Lucide icon from `lib/effects/effect-icons.ts`. A
+under their folder with a per-effect Lucide icon from `packages/renderer/src/effects/effect-icons.ts`. A
 header icon toggles expand/collapse all (search still auto-expands matching categories).
-Each definition lives in its own file and registers in `lib/effects/registry.ts`. Built-in effects: Gaussian Blur, Sharpen, Brightness /
+Each definition lives in its own file and registers in `packages/renderer/src/effects/registry.ts`. Built-in effects: Gaussian Blur, Sharpen, Brightness /
 Contrast, Exposure, Saturation / Vibrance, Hue Shift, Levels, Temperature / Tint,
 Invert, Chromatic Aberration, Wave Warp, Twirl, Vignette, Grain, Pixelate, Glow, and
 Chroma Key. Rows are draggable (`application/x-skx-effect`).
@@ -783,14 +814,14 @@ values differ). The timeline uses `user-select: none`. Dropping an effect onto t
 compositing, exact-frame rendering/export, and live audio volume evaluate the same
 property curves (including effect parameters).
 
-### Video effects (`lib/effects`)
+### Video effects (`packages/renderer/src/effects`)
 
-Effect definitions are one file each under `apps/web/lib/effects/` and export an
+Effect definitions are one file each under `packages/renderer/src/effects/` and export an
 `EffectDefinition` (`id`, `name`, `category`, `version`, `parameters`, optional
 `toCanvasFilter` / `applyPixels`). Parameter types are `number`, `color`, or
 `boolean` (checkbox in Properties and Controls). Register new effects in
 `registry.ts`. The live Timeline compositor applies all built-in effects as
-**WebGL2 shader passes** via `lib/compositor/effect-pipeline.ts`: Gaussian Blur,
+**WebGL2 shader passes** via `packages/renderer/src/compositor/effect-pipeline.ts`: Gaussian Blur,
 Sharpen, Brightness/Contrast, Exposure, Saturation/Vibrance, Hue Shift, Levels,
 Temperature/Tint, Invert, Chromatic Aberration, Wave Warp, Twirl, Vignette, Grain,
 Pixelate, Glow, and Chroma Key. Legacy `toCanvasFilter` / `applyPixels` /
@@ -805,7 +836,7 @@ gradients; see Paint above.
 
 ### Player/compositor
 
-Painting is owned by `SequenceCompositor` (`apps/web/lib/compositor/`), not by React.
+Painting is owned by `SequenceCompositor` (`packages/renderer/src/compositor/`), not by React.
 The player mounts a display `<canvas>`, constructs the compositor, and calls
 `setConfig` / `setPlayhead(time, mode)` when the sequence, assets, resolution, or
 playhead change. Modes are `scrub` | `play` | `exact`. Config `background` /
@@ -981,7 +1012,10 @@ Export forces compositor scale 1.
 
 ## Export
 
-UI outputs are MP4, animated GIF, and current-frame PNG. MP4/GIF export always targets
+UI outputs are MP4, animated GIF, and current-frame PNG. Frame encode and the PNG
+download live in `packages/renderer/src/export/encode.ts` (`encodeCanvas`, `exportStill`).
+`MediaWorkflowProvider` still chooses the sequence, collects audio clips, and reports
+progress. MP4/GIF export always targets
 the main sequence (`selectRootSequence` = `project.sequences[0]`), not whichever nested
 sequence is open for editing. The export dialog defaults width, height, and frame rate
 from that main sequence’s settings. Before the frame loop, `registerExportSetup` locks
@@ -1021,7 +1055,10 @@ the app implementation.
 
 ## Actions
 
-Discrete commands live in `apps/web/lib/actions/`. `defineAction` registers an action
+Discrete commands live in `packages/editor-core/src/actions/`, except View and Help,
+which stay in `apps/web/lib/actions/` because they depend on the theme list and About.
+`apps/web/lib/actions/index.ts` assembles the `actions` namespace the UI calls.
+`defineAction` registers an action
 with an id, name, optional description (palette search only), optional shortcut list, and
 `run`. The callable is also on the `actions` namespace, so UI code calls
 `actions.files.import()`, `actions.player.toggle()`, or
@@ -1031,7 +1068,8 @@ workflow, and UI services (overlays, file pickers, theme, command palette). The 
 calls those; it does not replace editor-core commands.
 
 The command palette lists every action with `palette !== false`, plus one row per
-imported media file, one row per subsequence, and one row per recent project. Menus, tool buttons, and context menus call the same
+imported media file, one row per subsequence, one row per track in the active sequence,
+and one row per recent project. Menus, tool buttons, and context menus call the same
 functions. `usePaletteCommands` rebuilds palette rows from that catalog.
 `command-usage.ts` remaps the previous palette ids when it loads.
 
@@ -1061,7 +1099,8 @@ Tools/Playback/Sequence) so Sequence packs under Playback without a gap from the
 Edit column. `AppMenu`
 handles project/media actions,
 the recent-project submenu, undo/redo, clipboard, duplicate/select all, split,
-stagger clips, move to start of track, horizontal/vertical flip, tracks, and zoom. **Select All** (`⌘A` /
+stagger clips, move to start of track, horizontal/vertical flip, tracks (including
+Manage Tracks…), and zoom. **Select All** (`⌘A` /
 Ctrl+A) is focus-aware: with the media browser focused it selects every visible
 browser item; otherwise (timeline focused, or last paste-focus on the timeline) it
 selects every clip in the active sequence. Delete removes selected keyframes first,
@@ -1148,6 +1187,18 @@ media browser or timeline:
   Rename, Delete, and Add to Timeline. Add to Timeline places that file at the playhead
   on the destination track. Rename keeps the palette open as a name field. Delete asks
   for confirmation. Preview calls `previewAsset`.
+- Tracks lists every track on the active sequence in timeline order (`track.{id}`).
+  Sequence > Manage Tracks… opens that list. Root search finds a track by name and
+  opens the same action menu: Rename, Show or Hide, Mute or Unmute, Lock or Unlock,
+  Color, and Delete. The row shows the track color as a short vertical line, plus a status hint (Focused, Hidden,
+  Muted, Locked). Rename keeps the palette open as a name field with a track preview.
+  Color stays in the palette and lists the same swatches as the timeline context menu;
+  the swatch already on the track is marked Current. Show, Mute, and Lock apply to that
+  track, not only the focused one. Delete follows the timeline rules: the last track
+  stays disabled, a track with clips asks for confirmation, and an empty track deletes
+  immediately. These per-track rows are separate from Show / Hide Track, Mute / Unmute
+  Track, Lock / Unlock Track, Rename Track, and Delete Track, which still act on the
+  focused track.
 - Add Text, Add Square, Add Circle, Add Rectangle, Add Triangle, Add Polygon, Add Arrow,
   and Add Drawing place the item at the playhead. Text Tool, Square Tool, Circle Tool,
   and Draw Tool still arm click-to-place.
@@ -1177,17 +1228,17 @@ the last 8 commands that actually ran, newest first. Individual themes and Choos
 theme are omitted from Recent, since Choose theme already has its own root row.
 Theme names are omitted from the root search; they are listed, and searchable,
 only after Choose theme is opened. Category
-rows (File, Media, Edit, Clip, Sequence, Tools, View, Playback, Help) open a submenu, and
+rows (File, Media, Edit, Clip, Sequence, Tracks, Tools, View, Playback, Help) open a submenu, and
 Choose theme opens the theme list grouped into Dark and Light. Media and Open
-Subsequence list names alphabetically. Inside a category,
+Subsequence list names alphabetically. Tracks keeps timeline order. Inside a category,
 commands are frequency-sorted, and a group with two or more commands becomes another
 submenu: Export, Add, and Open Recent Project. Open Subsequence… opens its own name
 list instead of a Sequence group. Right arrow or Enter
 opens a submenu. Left arrow or Backspace, when the field is empty, goes back. Typing
 while a submenu is open filters that submenu only, including commands nested in a
 group of the open category. The root field still searches every command except
-individual themes and the per-item actions (those appear only after a file or
-subsequence row is opened). Choosing New
+individual themes and the per-item actions (those appear only after a file,
+subsequence, or track row is opened). Choosing New
 Folder keeps the palette open and turns the field into “Folder name”; Enter creates
 the folder. Rename, Rename Track, Rename Marker, and New Sequence do the same, with
 the current or suggested name selected. Renaming a file, folder, sequence, graphic,
@@ -1201,8 +1252,9 @@ action (a trash can for delete). A notice row under it holds the explanation; ho
 and arrow keys skip that row. Then Cancel and a red Delete choice. Cancel starts focused. Empty tracks
 and Shift-delete skip the confirm. About Bramble, including when chosen from the open
 palette, keeps the palette open and replaces the list with the mark,
-the name, and two version lines (Editor from `apps/web`, Editor Core from
-`@workspace/editor-core`). Escape closes every palette mode. Project settings, export,
+the name, and three version lines (Editor from `apps/web`, Editor Core from
+`packages/editor-core`, Renderer from `packages/renderer`) sourced by `lib/versions.ts`.
+Escape closes every palette mode. Project settings, export,
 new project, stagger, keyboard shortcuts, and “Match project settings?” stay overlays.
 
 Usage is stored in `localStorage` under `bramble:command-palette:v1` (`command-usage.ts`):
@@ -1232,11 +1284,14 @@ These are real implementations or contracts and possible migration targets:
 - `MigrationRegistry` runs sequential in-memory registered migrations.
 - Browser file, quota and reference-counted object-URL adapters exist.
 - `MediaEngine`, `RenderPlan`, worker contracts and `UnavailableMediaEngine` define an
-  engine boundary, but the app does not use it.
+  engine boundary, but the app does not use it. Live preview and export go through
+  `@workspace/renderer`.
 - `JobScheduler` handles priority/cancellation/progress; app export uses React state.
 - `PluginRegistry` supports trusted definitions/parameters; no plugin UI path exists.
-- `ProjectPackageReader/Writer` define abstract `.skx`; no archive adapter connects it
-  to Bramble packages.
+- `ProjectPackageReader/Writer` define abstract `.skx`. The shipping archive is
+  `browser/project-package.ts` (`writeProjectPackage` / `readProjectPackage`), which
+  the media workflow calls directly. Media bytes use `browser/media-files.ts`
+  (`bramble-media-v1`). Recent projects use `browser/recent-projects.ts`.
 
 Default `createEditorStore()` uses in-memory metadata/binaries, an unavailable media
 engine and no-op browser services. The app does not get persistence/media from

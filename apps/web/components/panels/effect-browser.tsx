@@ -16,7 +16,7 @@ import {
   getEffectIcon,
   setEffectDragData,
   type EffectDefinition,
-} from "@/lib/effects";
+} from "@workspace/renderer";
 
 /** Nest effect rows under the folder chevron + icon column. */
 const CATEGORY_PAD_PX = 4;

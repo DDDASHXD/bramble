@@ -1,4 +1,4 @@
-import { defineAction } from "@/lib/actions/define";
+import { defineAction } from "@workspace/editor-core";
 
 export const shortcuts = defineAction({
   id: "help.shortcuts",

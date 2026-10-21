@@ -1,5 +1,5 @@
 {
-  "name": "web",
+  "name": "@workspace/editor",
   "version": "0.0.1",
   "type": "module",
   "private": true,
@@ -19,6 +19,7 @@
     "@ffmpeg/util": "^0.12.2",
     "@playcanvas/pcui": "^6.1.4",
     "@workspace/editor-core": "workspace:*",
+    "@workspace/renderer": "workspace:*",
     "@workspace/ui": "workspace:*",
     "fflate": "^0.8.3",
     "lucide-react": "^1.37.0",

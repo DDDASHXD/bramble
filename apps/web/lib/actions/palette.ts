@@ -1,14 +1,23 @@
-import type { AssetId, MediaAsset, SequenceId } from "@workspace/editor-core";
-import { timeToSeconds } from "@workspace/editor-core";
 import type { AppCommand, PaletteItemRef } from "@/lib/app-commands";
-import { previewForAsset } from "@/lib/asset-preview";
-import { ephemeralAction, listActions } from "@/lib/actions/define";
-import { deleteFiles, previewFile } from "@/lib/actions/files";
-import { getActionHost } from "@/lib/actions/host";
-import { openRecentProject } from "@/lib/actions/project";
-import { openSequence } from "@/lib/actions/sequence";
-import { effectiveBindings } from "@/lib/actions/shortcuts";
-import type { Action } from "@/lib/actions/types";
+import { TRACK_COLORS, trackSwatch } from "@/components/panels/timeline/constants";
+import {
+  deleteFiles,
+  effectiveBindings,
+  ephemeralAction,
+  getActionHost,
+  listActions,
+  openRecentProject,
+  openSequence,
+  previewFile,
+  previewForAsset,
+  timeToSeconds,
+  timeline,
+  type Action,
+  type AssetId,
+  type MediaAsset,
+  type SequenceId,
+  type Track,
+} from "@workspace/editor-core";
 
 type AnyAction = Action<any, any>;
 
@@ -55,6 +64,12 @@ const addAtPlayhead = (assetId: AssetId) => {
   ctx.workflow.addAssetToTimeline(assetId, { start });
 };
 
+const itemCategory = (subject: PaletteItemRef["subject"]): AppCommand["category"] => {
+  if (subject === "file") return "Media";
+  if (subject === "sequence") return "Subsequences";
+  return "Tracks";
+};
+
 const itemAction = (
   ref: PaletteItemRef,
   id: string,
@@ -64,7 +79,7 @@ const itemAction = (
 ): AppCommand => ({
   id,
   label,
-  category: ref.subject === "file" ? "Media" : "Subsequences",
+  category: itemCategory(ref.subject),
   itemAction: ref,
   argument,
   run,
@@ -143,6 +158,105 @@ const sequenceCommands = (
   return rows;
 };
 
+const TRACK_COLOR_NAMES = [
+  "Sky",
+  "Indigo",
+  "Violet",
+  "Fuchsia",
+  "Rose",
+  "Orange",
+  "Yellow",
+  "Green",
+] as const;
+
+const trackStatus = (track: Track, focused: boolean) => {
+  const parts = [
+    focused ? "Focused" : null,
+    track.visible ? null : "Hidden",
+    track.muted ? "Muted" : null,
+    track.locked ? "Locked" : null,
+  ].filter((part): part is string => part !== null);
+  return parts.length ? parts.join(" · ") : undefined;
+};
+
+const trackCommands = (
+  track: Track,
+  index: number,
+  focused: boolean,
+  canDelete: boolean,
+): AppCommand[] => {
+  const ref: PaletteItemRef = { subject: "track", id: track.id };
+  const colorRef: PaletteItemRef = { subject: "track-color", id: track.id };
+  const swatch = trackSwatch(track.color, index);
+  const preview = { icon: "track" as const, name: track.name, type: "Track" };
+  const colors = TRACK_COLORS.map((color, colorIndex) => ({
+    ...itemAction(
+      colorRef,
+      `track.color.${track.id}.${colorIndex}`,
+      TRACK_COLOR_NAMES[colorIndex] ?? color,
+      () => {
+        timeline.setTrackColor(color, track.id);
+      },
+    ),
+    swatch: color,
+    hint: color === swatch ? "Current" : undefined,
+  }));
+  return [
+    {
+      id: `track.${track.id}`,
+      label: track.name,
+      category: "Tracks",
+      keywords: "track",
+      hint: trackStatus(track, focused),
+      swatch,
+      itemMenu: ref,
+      run: () => {},
+    },
+    itemAction(ref, `track.rename.${track.id}`, "Rename", () => {}, {
+      placeholder: "Track name",
+      initialValue: track.name,
+      preview,
+      submit: (value) => {
+        const next = value.trim();
+        if (!next) return;
+        timeline.renameTrack(next, track.id);
+      },
+    }),
+    itemAction(
+      ref,
+      `track.visible.${track.id}`,
+      track.visible ? "Hide" : "Show",
+      () => {
+        timeline.toggleTrackVisible(track.id);
+      },
+    ),
+    itemAction(ref, `track.mute.${track.id}`, track.muted ? "Unmute" : "Mute", () => {
+      timeline.toggleTrackMute(track.id);
+    }),
+    itemAction(ref, `track.lock.${track.id}`, track.locked ? "Unlock" : "Lock", () => {
+      timeline.toggleTrackLock(track.id);
+    }),
+    {
+      ...itemAction(ref, `track.color.${track.id}`, "Color", () => {}),
+      swatch,
+      opensItem: {
+        kind: "item",
+        subject: "track-color",
+        id: track.id,
+        label: "Color",
+        trackLabel: track.name,
+      },
+    },
+    {
+      ...itemAction(ref, `track.delete.${track.id}`, "Delete", () => {
+        timeline.deleteTrack(track.id);
+      }),
+      enabled: canDelete,
+    },
+    ...colors,
+  ];
+};
+
 const dynamicActions = (): AnyAction[] => {
   const ctx = getActionHost();
   if (!ctx) return [];
@@ -188,6 +302,17 @@ const libraryCommands = (): AppCommand[] => {
         activeId,
       ),
     );
+  }
+  const active =
+    sequences.find((sequence) => sequence.id === activeId) ?? sequences[0];
+  if (active) {
+    const ordered = [...active.tracks].sort((a, b) => a.order - b.order);
+    const canDelete = ordered.length > 1;
+    ordered.forEach((track, index) => {
+      rows.push(
+        ...trackCommands(track, index, track.id === state.session.focusedTrackId, canDelete),
+      );
+    });
   }
   return rows;
 };

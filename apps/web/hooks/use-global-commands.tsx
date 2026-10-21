@@ -26,6 +26,13 @@ export const usePaletteCommands = () => {
             ),
         )
         .join(",") ?? "";
+    const trackState =
+      sequence?.tracks
+        .map(
+          (track) =>
+            `${track.id}:${track.order}:${track.name}:${track.visible}:${track.muted}:${track.locked}:${track.color ?? ""}`,
+        )
+        .join(",") ?? "";
     return [
       state.canUndo,
       state.canRedo,
@@ -46,6 +53,7 @@ export const usePaletteCommands = () => {
       state.session.activeTool,
       state.preferences.browserView,
       clipState,
+      trackState,
     ].join("|");
   });
   void revision;
