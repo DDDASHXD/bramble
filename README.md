@@ -1,6 +1,4 @@
-# Bramble
-
-A focused, local-first video and vector editor.
+![Bramble banner](./public/banner.png)
 
 ## Cores
 
