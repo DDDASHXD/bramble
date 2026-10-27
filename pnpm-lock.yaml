@@ -47,6 +47,9 @@ importers:
       '@playcanvas/pcui':
         specifier: ^6.1.4
         version: 6.1.4(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      '@workspace/canvas':
+        specifier: workspace:*
+        version: link:../../packages/canvas
       '@workspace/editor-core':
         specifier: workspace:*
         version: link:../../packages/editor-core
@@ -56,6 +59,9 @@ importers:
       '@workspace/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@workspace/vector':
+        specifier: workspace:*
+        version: link:../../packages/vector
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
@@ -102,6 +108,52 @@ importers:
       typescript:
         specifier: ^5
         version: 5.9.3
+
+  packages/canvas:
+    dependencies:
+      '@playcanvas/pcui':
+        specifier: ^6.1.4
+        version: 6.1.4(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      '@workspace/editor-core':
+        specifier: workspace:*
+        version: link:../editor-core
+      '@workspace/renderer':
+        specifier: workspace:*
+        version: link:../renderer
+      '@workspace/ui':
+        specifier: workspace:*
+        version: link:../ui
+      lucide-react:
+        specifier: ^1.37.0
+        version: 1.37.0(react@19.2.4)
+      react:
+        specifier: 19.2.4
+        version: 19.2.4
+      react-dom:
+        specifier: 19.2.4
+        version: 19.2.4(react@19.2.4)
+    devDependencies:
+      '@types/react':
+        specifier: ^19
+        version: 19.2.15
+      '@types/react-dom':
+        specifier: ^19
+        version: 19.2.3(@types/react@19.2.15)
+      '@workspace/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      eslint:
+        specifier: ^9
+        version: 9.39.4(jiti@2.7.0)
+      typescript:
+        specifier: ^5
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@20.19.41)(jiti@2.7.0)(lightningcss@1.32.0)
 
   packages/editor-core:
     dependencies:
@@ -266,6 +318,46 @@ importers:
       tailwindcss:
         specifier: ^4
         version: 4.3.0
+      typescript:
+        specifier: ^5
+        version: 5.9.3
+
+  packages/vector:
+    dependencies:
+      '@workspace/canvas':
+        specifier: workspace:*
+        version: link:../canvas
+      '@workspace/editor-core':
+        specifier: workspace:*
+        version: link:../editor-core
+      '@workspace/ui':
+        specifier: workspace:*
+        version: link:../ui
+      lucide-react:
+        specifier: ^1.37.0
+        version: 1.37.0(react@19.2.4)
+      react:
+        specifier: 19.2.4
+        version: 19.2.4
+      react-dom:
+        specifier: 19.2.4
+        version: 19.2.4(react@19.2.4)
+    devDependencies:
+      '@types/react':
+        specifier: ^19
+        version: 19.2.15
+      '@types/react-dom':
+        specifier: ^19
+        version: 19.2.3(@types/react@19.2.15)
+      '@workspace/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      eslint:
+        specifier: ^9
+        version: 9.39.4(jiti@2.7.0)
       typescript:
         specifier: ^5
         version: 5.9.3

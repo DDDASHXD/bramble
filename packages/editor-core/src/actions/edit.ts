@@ -161,8 +161,15 @@ export const duplicate = defineAction({
   name: "Duplicate",
   category: "Edit",
   shortcut: [{ key: "d", primary: true }],
-  enabled: hasClipOrBrowserSelection,
+  enabled: (ctx) =>
+    ctx.workflow.workspace === "vector"
+      ? ctx.workflow.vectorLayers.selection().length > 0
+      : hasClipOrBrowserSelection(ctx),
   run: (ctx, itemIds?: ItemId[]) => {
+    if (!itemIds && ctx.workflow.workspace === "vector") {
+      ctx.workflow.vectorLayers.duplicate();
+      return;
+    }
     if (itemIds) {
       ctx.workflow.duplicateSelected(itemIds);
       return;
@@ -182,10 +189,13 @@ export const duplicate = defineAction({
 export const deleteSelection = defineAction({
   id: "edit.delete",
   name: "Delete",
-  description: "remove clips files keyframes",
+  description: "remove clips files keyframes layers",
   category: "Edit",
   shortcut: [{ key: "Delete" }, { key: "Backspace" }],
   enabled: (ctx) => {
+    if (ctx.workflow.workspace === "vector") {
+      return ctx.workflow.vectorLayers.selection().length > 0;
+    }
     const state = ctx.store.getState();
     return (
       state.session.selectedItemIds.length > 0 ||
@@ -196,6 +206,11 @@ export const deleteSelection = defineAction({
   run: (ctx, assetIds?: AssetId[]) => {
     if (assetIds) {
       deleteFiles(assetIds);
+      return;
+    }
+    if (ctx.workflow.workspace === "vector") {
+      if (ctx.workflow.vectorLayers.deletePoint()) return;
+      ctx.workflow.vectorLayers.deleteSelection();
       return;
     }
     if (deleteKeyframes(ctx)) return;
@@ -212,8 +227,13 @@ export const selectAll = defineAction({
   name: "Select All",
   category: "Edit",
   shortcut: [{ key: "a", primary: true }],
-  enabled: (ctx) => Boolean(activeSequence(ctx)) || browserFocused(),
+  enabled: (ctx) =>
+    ctx.workflow.workspace === "vector" || Boolean(activeSequence(ctx)) || browserFocused(),
   run: (ctx) => {
+    if (ctx.workflow.workspace === "vector") {
+      ctx.workflow.vectorLayers.selectAll();
+      return;
+    }
     if (ctx.workflow.handleBrowserEditShortcut("selectAll")) return;
     const sequence = activeSequence(ctx);
     if (!sequence) return;
@@ -237,6 +257,7 @@ export const clearSelection = defineAction({
   category: "Edit",
   shortcut: [{ key: "Escape" }],
   enabled: (ctx) => {
+    if (ctx.workflow.workspace === "vector") return true;
     const state = ctx.store.getState();
     const root = state.project?.sequences[0]?.id ?? null;
     return (
@@ -250,6 +271,11 @@ export const clearSelection = defineAction({
     );
   },
   run: (ctx) => {
+    if (ctx.workflow.workspace === "vector") {
+      ctx.workflow.vectorLayers.cancelDraft();
+      ctx.workflow.vectorLayers.clearSelection();
+      return;
+    }
     const state = ctx.store.getState();
     const tool = state.session.activeTool;
     const hadItems = state.session.selectedItemIds.length > 0;

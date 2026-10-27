@@ -66,6 +66,7 @@ export const beginClipTrim = (
     item.kind === "text" ||
     item.kind === "shape" ||
     item.kind === "drawing" ||
+    item.kind === "vector" ||
     (asset?.kind === "media" &&
       (asset.mediaKind === "image" || asset.mediaKind === "svg"));
   const stretch = e.shiftKey || freeStretch;

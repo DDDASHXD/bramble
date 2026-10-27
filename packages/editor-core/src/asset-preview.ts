@@ -27,6 +27,9 @@ export const previewForAsset = (asset: AssetNode): PaletteItemPreview => {
     if (asset.graphicKind === "drawing") {
       return { icon: "drawing", name: asset.name, type: "Drawing" };
     }
+    if (asset.graphicKind === "vector") {
+      return { icon: "drawing", name: asset.name, type: "Vector" };
+    }
     return { icon: "shape", name: asset.name, type: "Shape" };
   }
   const icon =

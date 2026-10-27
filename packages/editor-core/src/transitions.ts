@@ -119,7 +119,8 @@ export const transitionableItems = (track: Track) =>
         item.kind === "clip" ||
         item.kind === "shape" ||
         item.kind === "text" ||
-        item.kind === "drawing",
+        item.kind === "drawing" ||
+        item.kind === "vector",
     )
     .sort((a, b) => {
       const delta = timeToSeconds(a.range.start) - timeToSeconds(b.range.start);

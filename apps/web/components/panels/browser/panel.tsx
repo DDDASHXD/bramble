@@ -70,8 +70,9 @@ import {
 } from "@workspace/ui/components/tooltip";
 import AppPane from "../../app-pane";
 import { useMediaWorkflow } from "../../media-workflow";
+import { folderContainsVectorLibrary, isVectorLibraryAsset } from "@workspace/editor-core";
 
-const Browser = () => {
+const Browser = ({ library = "project" }: { library?: "project" | "vector" }) => {
   const input = React.useRef<HTMLInputElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
   const store = useEditorStore();
@@ -130,8 +131,9 @@ const Browser = () => {
 
   const openGraphic = React.useCallback(
     (node: GraphicAsset) => {
-      if (node.graphicKind === "drawing") actions.files.editDrawing(node.id);
-      else actions.files.addToTimeline(node.id);
+      if (node.graphicKind === "drawing" || node.graphicKind === "vector") {
+        actions.files.editDrawing(node.id);
+      } else actions.files.addToTimeline(node.id);
     },
     [],
   );
@@ -155,12 +157,20 @@ const Browser = () => {
   const breadcrumbPath = selectAssetPath(nodes, activeFolderId).filter(
     (node): node is AssetFolder => node.kind === "folder",
   );
-  const visibleNodes = selectAssetChildren(nodes, activeFolderId);
-  const rootChildren = selectAssetChildren(nodes, null);
+  const inLibrary = (node: AssetNode) => {
+    if (library !== "vector") return true;
+    if (node.kind === "folder") return folderContainsVectorLibrary(nodes, node.id);
+    return isVectorLibraryAsset(node);
+  };
+  const visibleNodes = selectAssetChildren(nodes, activeFolderId).filter(inLibrary);
+  const rootChildren = selectAssetChildren(nodes, null).filter(inLibrary);
   const selectableOrder =
     browserView === "grid"
       ? visibleNodes.map((node) => node.id)
-      : flattenVisibleTree(nodes, null, expandedFolderIds);
+      : flattenVisibleTree(nodes, null, expandedFolderIds).filter((id) => {
+          const node = nodes.find((candidate) => candidate.id === id);
+          return node ? inLibrary(node) : false;
+        });
   const canPasteBrowser = Boolean(browserClipboard?.assetIds.length);
 
   React.useEffect(() => {
@@ -175,7 +185,10 @@ const Browser = () => {
         const ids =
           browserView === "grid"
             ? visibleNodes.map((node) => node.id)
-            : flattenVisibleTree(nodes, null, expandedFolderIds);
+            : flattenVisibleTree(nodes, null, expandedFolderIds).filter((id) => {
+                const node = nodes.find((candidate) => candidate.id === id);
+                return node ? inLibrary(node) : false;
+              });
         setSelectedIds(new Set(ids));
         setSelectionAnchorId(ids[0] ?? null);
       },
@@ -205,6 +218,7 @@ const Browser = () => {
     registerBrowserSelection,
     selectedIds,
     visibleNodes,
+    library,
   ]);
 
   React.useEffect(() => {
@@ -554,6 +568,7 @@ const Browser = () => {
     setBrowserView,
     openNewFolderDialog,
     toggleExpanded,
+    library: library === "vector" ? "vector" : undefined,
   };
 
   const renderNodeCard = (node: AssetNode) => {
@@ -869,13 +884,15 @@ const paneBody = (
           <ContextMenuItem onClick={() => openNewFolderDialog(activeFolderId)}>
             <FolderPlusIcon /> New folder
           </ContextMenuItem>
-          <ContextMenuItem
-            onClick={() => {
-              actions.sequence.new(undefined, activeFolderId);
-            }}
-          >
-            <ClapperboardIcon /> New Sequence
-          </ContextMenuItem>
+          {library === "project" ? (
+            <ContextMenuItem
+              onClick={() => {
+                actions.sequence.new(undefined, activeFolderId);
+              }}
+            >
+              <ClapperboardIcon /> New Sequence
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuItem onClick={() => input.current?.click()}>
             <FolderUpIcon /> Import media
           </ContextMenuItem>

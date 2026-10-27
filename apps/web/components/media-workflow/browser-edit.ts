@@ -29,7 +29,7 @@ import {
   sequenceSettingsFromProject,
   sequenceSettingsFromSequence,
 } from "../project-utils";
-import type { BrowserSelectionHandlers, PlayerTab, RuntimeAsset } from "./types";
+import type { BrowserSelectionHandlers, PlayerTab, RuntimeAsset, WorkspaceMode } from "./types";
 import { videoPreviewFor } from "./runtime-assets";
 
 export const useBrowserEdit = ({
@@ -40,6 +40,7 @@ export const useBrowserEdit = ({
   setPreviewAssetId,
   vectorAssetId,
   setVectorAssetId,
+  setWorkspace,
   playerTab,
   setPlayerTab,
 }: {
@@ -50,6 +51,7 @@ export const useBrowserEdit = ({
   setPreviewAssetId: React.Dispatch<React.SetStateAction<AssetId | null>>;
   vectorAssetId: AssetId | null;
   setVectorAssetId: React.Dispatch<React.SetStateAction<AssetId | null>>;
+  setWorkspace: (mode: WorkspaceMode) => void;
   playerTab: PlayerTab;
   setPlayerTab: React.Dispatch<React.SetStateAction<PlayerTab>>;
 }) => {
@@ -200,10 +202,10 @@ export const useBrowserEdit = ({
       }
       if (vectorAssetId && removedIds.has(vectorAssetId)) {
         setVectorAssetId(null);
-        if (playerTab === "vector") setPlayerTab("timeline");
+        setWorkspace("edit");
       }
     },
-    [playerTab, previewAssetId, setPlayerTab, setPreviewAssetId, setVectorAssetId, store, vectorAssetId],
+    [playerTab, previewAssetId, setPlayerTab, setPreviewAssetId, setVectorAssetId, setWorkspace, store, vectorAssetId],
   );
 
   const removeAsset = React.useCallback(

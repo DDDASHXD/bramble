@@ -13,7 +13,12 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { actions } from "@/lib/actions";
-import { selectAssetChildren, type AssetId } from "@workspace/editor-core";
+import {
+  folderContainsVectorLibrary,
+  isVectorLibraryAsset,
+  selectAssetChildren,
+  type AssetId,
+} from "@workspace/editor-core";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -35,7 +40,11 @@ export const BrowserTreeRows = ({
 }) => {
   const { assets, selectedIds, draggingAssetId, dropTargetId, nodes, expandedFolderIds, prepareItemInteraction, selectWithModifiers, ensureContextSelection, beginAssetDrag, endAssetDrag, canDropOnto, setDropTargetId, handleAssetDrop, handleFilesDrop, promptRename, requestDelete, clipboardMenuItems, openGraphic, openSequenceAsset, setCurrentFolderId, setBrowserView, openNewFolderDialog, toggleExpanded } = ui;
 
-    const children = selectAssetChildren(nodes, parentId);
+    const children = selectAssetChildren(nodes, parentId).filter((node) => {
+      if (ui.library !== "vector") return true;
+      if (node.kind === "folder") return folderContainsVectorLibrary(nodes, node.id);
+      return isVectorLibraryAsset(node);
+    });
     return children.map((node) => {
       if (node.kind === "folder") {
         const expanded = expandedFolderIds.has(node.id);
@@ -214,6 +223,9 @@ export const BrowserTreeRows = ({
           onDoubleClick={() => {
             if (isGraphic) openGraphic(node);
             else if (isSequence) openSequenceAsset(node);
+            else if (node.kind === "media" && node.mediaKind === "svg") {
+              actions.files.editDrawing(node.id);
+            } else if (ui.openMedia && node.kind === "media") ui.openMedia(node);
             else actions.files.preview(node.id);
           }}
           className={`flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-[11px] hover:bg-muted/60 ${
@@ -240,9 +252,9 @@ export const BrowserTreeRows = ({
           <ContextMenuContent>
             {isGraphic ? (
               <>
-                {node.graphicKind === "drawing" ? (
+                {node.graphicKind === "drawing" || node.graphicKind === "vector" ? (
                   <ContextMenuItem onClick={() => actions.files.editDrawing(node.id)}>
-                    <PencilIcon /> Edit drawing
+                    <PencilIcon /> Edit vectors
                   </ContextMenuItem>
                 ) : null}
                 <ContextMenuItem onClick={() => actions.files.addToTimeline(node.id)}>
@@ -259,9 +271,16 @@ export const BrowserTreeRows = ({
                 </ContextMenuItem>
               </>
             ) : (
-              <ContextMenuItem onClick={() => actions.files.preview(node.id)}>
-                <EyeIcon /> Preview
-              </ContextMenuItem>
+              <>
+                {node.kind === "media" && node.mediaKind === "svg" ? (
+                  <ContextMenuItem onClick={() => actions.files.editDrawing(node.id)}>
+                    <PencilIcon /> Edit vectors
+                  </ContextMenuItem>
+                ) : null}
+                <ContextMenuItem onClick={() => actions.files.preview(node.id)}>
+                  <EyeIcon /> Preview
+                </ContextMenuItem>
+              </>
             )}
             <ContextMenuItem
               onClick={() => {

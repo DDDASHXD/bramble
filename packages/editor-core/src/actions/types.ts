@@ -15,7 +15,8 @@ export type PaletteCategory =
   | "Theme"
   | "Subsequences"
   | "Media"
-  | "Tracks";
+  | "Tracks"
+  | "Vector";
 
 export type PaletteChoice = {
   id: string;
@@ -100,6 +101,40 @@ export type ExportProjectOptions = {
   gifDither?: "none" | "bayer" | "sierra2_4a";
 };
 
+export type VectorToolName =
+  | "select"
+  | "node"
+  | "pen"
+  | "rectangle"
+  | "ellipse"
+  | "line"
+  | "polygon"
+  | "text";
+
+export type VectorBooleanOp = "union" | "subtract" | "intersect";
+
+/** Layer edits for the open vector document. Empty selection methods no-op. */
+export type VectorLayerApi = {
+  selection(): string[];
+  layerName(): string;
+  deleteSelection(): boolean;
+  deletePoint(): boolean;
+  cancelDraft(): boolean;
+  duplicate(): boolean;
+  selectAll(): boolean;
+  clearSelection(): boolean;
+  rename(name: string, id?: string): void;
+  group(): void;
+  ungroup(): void;
+  combine(op: VectorBooleanOp): void;
+  setTool(tool: VectorToolName): void;
+  toggleVisible(ids?: string[]): void;
+  toggleLocked(ids?: string[]): void;
+  canGroup(): boolean;
+  canUngroup(): boolean;
+  canCombine(): boolean;
+};
+
 export type ActionWorkflow = {
   assets: { get(id: string): ActionRuntimeAsset | undefined };
   timelineClipboard: TimelineItem[];
@@ -130,6 +165,10 @@ export type ActionWorkflow = {
   moveAssets(assetIds: AssetId[], parentId: AssetId | null): void;
   previewAsset(assetId: AssetId): void;
   openVectorEditor(assetId: AssetId): void;
+  createVectorDocument(): void;
+  workspace: "edit" | "vector";
+  setWorkspace(mode: "edit" | "vector"): void;
+  vectorLayers: VectorLayerApi;
   splitSelected(): void;
   openStaggerClips(): void;
   packSelectedToTrackStart(): void;
@@ -171,7 +210,8 @@ export type ActionCategory =
   | "Help"
   | "Theme"
   | "Subsequences"
-  | "Tracks";
+  | "Tracks"
+  | "Vector";
 
 export type ShortcutBinding = {
   key?: string;

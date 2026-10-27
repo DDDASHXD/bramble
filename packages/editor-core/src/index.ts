@@ -20,6 +20,7 @@ export * from "./transitions";
 export * from "./clipboard-media";
 export * from "./asset-preview";
 export * from "./shapes";
+export * from "./vector";
 export * from "./track-color";
 export * from "./actions";
 export * from "./browser/media-files";

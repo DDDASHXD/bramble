@@ -7,10 +7,14 @@ import type {
   ItemId,
   PenPath,
   SequenceId,
+  VectorScene,
+  VectorLayerApi,
+  VectorToolName,
   ShapePreset,
   TimelineItem,
   TrackId,
 } from "@workspace/editor-core";
+import type { VectorLayerHandlers } from "./vector-layers";
 import type { AudioWaveform } from "@/lib/audio-waveform";
 import type { AnimatedImageFrameSource, VideoElementPreview, VideoFrameSource } from "@workspace/renderer";
 
@@ -27,7 +31,11 @@ export type RuntimeAsset = {
   waveform?: AudioWaveform;
 };
 
-export type PlayerTab = "timeline" | "preview" | "vector";
+export type PlayerTab = "timeline" | "preview";
+
+export type WorkspaceMode = "edit" | "vector";
+
+export type VectorTool = VectorToolName;
 
 export type BrowserSelectionHandlers = {
   getSelection: () => AssetId[];
@@ -51,9 +59,27 @@ export type Workflow = {
   previewAssetId: AssetId | null;
   vectorAssetId: AssetId | null;
   playerTab: PlayerTab;
+  workspace: WorkspaceMode;
+  setWorkspace(mode: WorkspaceMode): void;
+  vectorLayers: VectorLayerApi;
+  registerVectorLayers(handlers: VectorLayerHandlers | null): void;
+  registerVectorPointDelete(fn: (() => boolean) | null): void;
+  registerVectorDraftCancel(fn: (() => boolean) | null): void;
+  /** Bumped when the vector layer selection changes so menus re-read action.enabled(). */
+  vectorSelectionVersion: number;
+  bumpVectorSelection(): void;
+  vectorBootTool: VectorTool | null;
+  peekVectorBootTool(): VectorTool | null;
+  takeVectorBootTool(): VectorTool | null;
   setPlayerTab(tab: PlayerTab): void;
   previewAsset(assetId: AssetId): void;
   openVectorEditor(assetId: AssetId): void;
+  createVectorDocument(): void;
+  patchVectorScene(
+    assetId: AssetId,
+    scene: VectorScene,
+    options?: { mergeKey?: string; label?: string },
+  ): void;
   getTimelineCanvas(): HTMLCanvasElement | null;
   /** Register a getter for the compositor snapshot (off-DOM last-good frame). */
   registerCompositeSnapshot(

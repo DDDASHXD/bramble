@@ -5,6 +5,8 @@ import {
   createId,
   defaultShapeSize,
   defaultTransform,
+  emptyVectorScene,
+  sceneFromDrawing,
   secondsToTime,
   selectDestinationTrack,
   sequenceDuration,
@@ -25,18 +27,14 @@ import {
   type TimelineItem,
   type TrackId,
 } from "@workspace/editor-core";
-import type { PlayerTab } from "./types";
-
 export const usePlacement = ({
   store,
   setShapeToolPreset,
-  setVectorAssetId,
-  setPlayerTab,
+  onVectorCreated,
 }: {
   store: EditorStore;
   setShapeToolPreset: React.Dispatch<React.SetStateAction<ShapePreset | null>>;
-  setVectorAssetId: React.Dispatch<React.SetStateAction<AssetId | null>>;
-  setPlayerTab: React.Dispatch<React.SetStateAction<PlayerTab>>;
+  onVectorCreated: (assetId: AssetId) => void;
 }) => {
   const resolveOverlayDestination = React.useCallback(
     (sequence: Sequence) => {
@@ -656,25 +654,22 @@ export const usePlacement = ({
         ? { trackId: explicitTrack.id, commands: [] as ProjectCommand[] }
         : resolveOverlayDestination(sequence);
       if (!destination) return;
-      const drawing: PenPath = placement?.drawing ?? {
-        points: [],
-        closed: false,
-        color: "#ffffff",
-        width: 8,
-      };
+      const scene = placement?.drawing?.points.length
+        ? sceneFromDrawing(placement.drawing, sequence.width, sequence.height)
+        : emptyVectorScene(sequence.width, sequence.height);
       const assetId = createId("AssetId");
       const graphic: GraphicAsset = {
         id: assetId,
         kind: "graphic",
         parentId: null,
-        name: placement?.name ?? "Drawing",
+        name: placement?.name ?? "Vector",
         order: nextAssetOrder(null),
-        graphicKind: "drawing",
-        drawing,
+        graphicKind: "vector",
+        vector: scene,
       };
       const item: TimelineItem = {
         id: createId("ItemId"),
-        kind: "drawing",
+        kind: "vector",
         name: graphic.name,
         assetId,
         range: {
@@ -687,7 +682,7 @@ export const usePlacement = ({
         enabled: true,
         transform: {
           ...defaultTransform(),
-          position: placement?.position ?? {
+          position: {
             x: sequence.width / 2,
             y: sequence.height / 2,
           },
@@ -696,7 +691,7 @@ export const usePlacement = ({
         blendMode: "source-over",
         effects: [],
         masks: [],
-        drawing,
+        vector: scene,
       };
       store.transaction(
         [
@@ -709,7 +704,7 @@ export const usePlacement = ({
             item,
           },
         ],
-        { label: "Add drawing" },
+        { label: "Add vector" },
       );
       store.updateSession({
         selectedItemIds: [item.id],
@@ -717,11 +712,10 @@ export const usePlacement = ({
         focusedTrackId: destination.trackId,
         activeTool: "select",
       });
-      setVectorAssetId(assetId);
-      setPlayerTab("vector");
+      onVectorCreated(assetId);
       return { itemId: item.id, trackId: destination.trackId, assetId };
     },
-    [nextAssetOrder, resolveOverlayDestination, setPlayerTab, setVectorAssetId, store],
+    [nextAssetOrder, onVectorCreated, resolveOverlayDestination, store],
   );
 
   const addTrack = React.useCallback(

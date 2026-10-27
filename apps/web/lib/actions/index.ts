@@ -6,6 +6,7 @@ import {
   sequence,
   timeline,
   tools,
+  vector,
 } from "@workspace/editor-core";
 import * as help from "@/lib/actions/help";
 import * as view from "@/lib/actions/view";
@@ -33,6 +34,7 @@ export const actions = {
     addToTimeline: files.addToTimeline,
     preview: files.previewFile,
     editDrawing: files.editDrawing,
+    createVector: files.createVectorFile,
   },
   edit: {
     undo: edit.undo,
@@ -129,6 +131,24 @@ export const actions = {
     addPolygon: tools.addPolygon,
     addArrow: tools.addArrow,
   },
+  vector: {
+    select: vector.selectTool,
+    node: vector.nodeTool,
+    pen: vector.penTool,
+    rectangle: vector.rectangleTool,
+    ellipse: vector.ellipseTool,
+    line: vector.lineTool,
+    polygon: vector.polygonTool,
+    text: vector.textTool,
+    rename: vector.renameLayer,
+    group: vector.groupLayers,
+    ungroup: vector.ungroupLayers,
+    toggleVisible: vector.toggleVisible,
+    toggleLocked: vector.toggleLocked,
+    union: vector.union,
+    subtract: vector.subtract,
+    intersect: vector.intersect,
+  },
   view: {
     commandPalette: view.commandPalette,
     chooseTheme: view.chooseTheme,
@@ -143,6 +163,8 @@ export const actions = {
     canvasZoomOut: view.canvasZoomOut,
     canvasZoom100: view.canvasZoom100,
     canvasFit: view.canvasFit,
+    editorWorkspace: view.editorWorkspace,
+    vectorWorkspace: view.vectorWorkspace,
     themes: view.themes,
   },
   help: {

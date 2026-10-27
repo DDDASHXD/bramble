@@ -9,23 +9,35 @@ Verified against the source on 2026-08-30 with `pnpm test`, `pnpm typecheck`, an
 
 ## The key architectural fact
 
-Bramble is three parts in this repo. Dependencies point one way: the editor uses the
-renderer and editor-core; the renderer reads the document model; editor-core does not
-import the renderer or the app.
+Bramble is split so a canvas change lands in both editors. Dependencies point one way:
+the editor uses the vector workspace, the canvas package, the renderer, and editor-core.
+The vector workspace uses the canvas package and editor-core. The renderer reads the
+document model. Editor-core does not import the renderer, the canvas, or the app.
 
-1. **Editor** (`apps/web`, package `@workspace/editor`) is the UI: panes, menus,
+1. **Editor** (`apps/web`, package `@workspace/editor`) is the UI host: panes, menus,
    command palette, overlays, and `MediaWorkflowProvider`, which holds browser-only
-   `File`s, object URLs, and wires the other two parts together.
+   `File`s, object URLs, and wires the other parts together. The vector shell in
+   `vector-workspace/workspace.tsx` only supplies workflow slots to `@workspace/vector`.
 2. **Editor core** (`packages/editor-core`, `@workspace/editor-core`) owns the document,
-   commands, store, subsequences, the action and shortcut engine, and the filesystem
-   the app actually uses (IndexedDB media, `.skx` zip packages, recent projects).
-   It also still contains repository, OPFS, autosave, media-engine, job, and plugin
-   contracts. Most of those contracts are not instantiated by the shipping app.
-   The shipping renderer is `@workspace/renderer`, not `MediaEngine`.
+   commands, store, subsequences, the action and shortcut engine, the vector scene
+   (`src/vector/`), and the filesystem the app actually uses (IndexedDB media, `.skx`
+   zip packages, recent projects). It also still contains repository, OPFS, autosave,
+   media-engine, job, and plugin contracts. Most of those contracts are not instantiated
+   by the shipping app. The shipping renderer is `@workspace/renderer`, not `MediaEngine`.
 3. **Renderer** (`packages/renderer`, `@workspace/renderer`) owns live compositing and
    final export: the WebGL2 compositor, effect catalog, frame sources, playback audio
-   bus, and FFmpeg encode. It does not depend on React. The Next app still serves
+   bus, and FFmpeg encode. It does not depend on React. Timeline vector items rasterize
+   through `renderVectorScene` from editor-core. The Next app still serves
    `/ffmpeg-worker.js`.
+4. **Canvas** (`packages/canvas`, `@workspace/canvas`) is the shared artboard. Fit, zoom,
+   pan, rulers, guides, snap, align, selection chrome, and the tool dock live here.
+   The player stage and the vector artboard both call `useCanvasViewport`, which reads
+   and writes `session.canvasZoom`, `canvasPan`, and `canvasFit`. Field widgets
+   (`PcField`, `PcNumber`, `PcColor`, `FontPicker`) are exported from
+   `@workspace/canvas/fields`.
+5. **Vector workspace** (`packages/vector`, `@workspace/vector`) is the vector-only UI:
+   layers, pen and node tools, shape creation, the inspector, and drop-to-nodes. It
+   does not import the Next app. Document writes stay `vector/set-scene` in editor-core.
 
 Theme and help actions stay in the editor because they talk to the theme provider.
 Every other action module lives in editor-core and calls the editor through
@@ -59,8 +71,9 @@ apps/web/components/
   panels/browser.tsx           Media bin and import/drop UI
   panels/effect-browser.tsx    Effect library tree (drag onto clips or Controls)
   panels/player.tsx            Player chrome, transport, stage gestures; owns SequenceCompositor
-  panels/vector-editor.tsx     Drawing path editor (Vector player tab)
-  panels/canvas-rulers.tsx     Optional player rulers and canvas guide lines
+  vector-workspace/workspace.tsx  Host that mounts `@workspace/vector` and `<Browser library="vector" />`
+  panels/canvas-rulers.tsx     Re-exports `CanvasRulers` from `@workspace/canvas`
+  panels/canvas-selection-overlay.tsx  Re-exports selection chrome from `@workspace/canvas`
   panels/timeline.tsx          Tracks, clips, snapping and timeline gestures
   panels/sequence-tabs.tsx     Main + open subsequence tabs (close / reorder)
   panels/audio-meter.tsx       Stereo peak meter to the right of the timeline
@@ -70,21 +83,22 @@ apps/web/components/
   panels/effects.tsx           Shared Premiere-style property tree (static Properties / animated Controls)
   panels/sequence-properties.tsx  Sequence settings patch helper (+ legacy form)
   zoom-scrollbar.tsx           Premiere-style horizontal zoom/scroll navigator (thumb + end handles)
-  font-picker.tsx              Searchable font popover with live typeface previews
-  color-picker.tsx             Premiere-layout solid/linear/radial paint panel (live + OK/Cancel)
-  number-field.tsx             Shared scrubbable `PcNumber` (re-exported from `pcui-fields`)
-  pcui-fields.tsx              Field layout, scrubbable number/color controls; text/textarea use shadcn Input/Textarea
+  font-picker.tsx              Re-exports `FontPicker` from `@workspace/canvas/fields`
+  color-picker/index.ts        Re-exports the paint panel from `@workspace/canvas/fields`
+  number-field.tsx             Re-exports `PcNumber` from `@workspace/canvas/fields`
+  pcui-fields.tsx              Re-exports field widgets from `@workspace/canvas/fields`
 apps/web/hooks/
   use-global-commands.tsx      Palette rows derived from the action catalog
 apps/web/lib/
   versions.ts                  Editor, Editor Core, and Renderer versions for About
   audio-waveform.ts            Waveform peaks for timeline clips and separate-audio
-  canvas-snapping.ts           Player move/resize snap targets and ruler tick helpers
+  canvas-snapping.ts           Re-exports snap and ruler math from `@workspace/canvas`
+  canvas-align.ts              Re-exports align, marquee, and spacing math from `@workspace/canvas`
   timecode.ts                  SMPTE `HH:MM:SS:FF` formatter and timeline ruler tick plan
   google-fonts.ts              Google Fonts catalog helpers and on-demand loading
   actions/                     Editor-only actions (view, help) plus the `actions` namespace
   pack-clips.ts                Leftmost-fit placement for packing clips to track start
-  wheel.ts                     Shared wheel/pinch delta normalization and zoom factor
+  wheel.ts                     Re-exports the canvas wheel curve (`normalizeWheelDelta`, zoom factor)
   app-commands.ts              Command palette session types and fuzzy filter
 apps/web/public/ffmpeg-worker.js  Worker URL consumed by `@workspace/renderer`
 apps/web/data/
@@ -127,9 +141,28 @@ packages/renderer/src/
   paint.ts                     Canvas `applyPaint` / CSS swatch helpers for `Paint` fills
   text-layout.ts               Text measure/wrap/draw helpers (auto vs fixed boxes)
   export/encode.ts             MP4/GIF frame encode and current-frame PNG download
+packages/canvas/src/
+  shortcut-label.tsx           Key caps for menus, the palette, and the shortcuts overlay
+  viewport.ts                  Shared fit, zoom-toward-pointer, pan, and screen/world mapping
+  use-canvas-viewport.ts       Session-backed viewport used by the player and the vector artboard
+  rulers.tsx                   Rulers, guides, and snap lines
+  selection-overlay.tsx        Marquee, group box, oriented box, gap indicators
+  tool-dock.tsx                Timeline rail and vector floating tool buttons
+  snapping.ts                  Move/resize snap and ruler ticks
+  align.ts                     Column, row, distribute, marquee boxes
+  fields/                      PcField, PcNumber, PcColor, FontPicker, color picker
+packages/vector/src/
+  workspace.tsx                Layers, media slot, artboard, inspector
+  canvas.tsx                   Pen, node, and shape tools on the shared viewport
+  layers.tsx                   Scene layer tree
+  properties.tsx               Vector inspector
+  place-asset.ts               Drop an asset onto the document as nodes
 ```
 
-`packages/ui` contains shared UI primitives and the global Tailwind themes. Pane tabs
+`packages/ui` contains shared UI primitives and the global Tailwind themes. `@source`
+paths in `packages/ui/src/styles/globals.css` are relative to that file: canvas and vector
+are `../../../canvas/src` and `../../../vector/src`, and the web app is `../../../../apps`.
+Pane tabs
 use `Tabs`/`TabsTrigger` from that package: compact `text-xs` labels, a full-width
 `bg-background` tab bar, and a borderless `bg-card` fill on the active tab only. Shared
 `Select` is Base UI: a bare `<SelectValue />` shows the **raw stored value** in the
@@ -506,8 +539,12 @@ places another linked instance that shares the same `assetId`; editing text/shap
 drawing content (or renaming the component) updates every instance through
 `patchItem` / `asset/update-graphic`. Transform, timing, and opacity stay per instance.
 Double-clicking a text or shape graphic adds an instance at the playhead destination.
-Double-clicking a drawing graphic opens the player Vector tab for that component (right-
-click also offers Edit drawing, plus Add to timeline). Deleting a graphic removes it and
+Double-clicking a drawing, a vector graphic, or an SVG opens that file in the Vector
+workspace (right-click also offers Edit vectors, plus Add to timeline). Opening a drawing
+migrates it to a vector graphic (`graphicKind: "vector"`) and retargets timeline items
+that used the drawing. Opening an SVG parses it into `MediaAsset.vectorScene` and, on
+edit, writes the markup back to the media blob so timeline playback and export keep the
+existing SVG raster path. Deleting a graphic removes it and
 every timeline item that references it. Media cards still use `application/x-skx-asset`
 for clips; folders are not placed on the timeline. Dragging a multi-selection of browser
 items moves them between folders in one undoable transaction.
@@ -882,35 +919,100 @@ gaps to their average along the dominant axis without changing that alignment. H
 distance in sequence pixels (along the longer axis of the selection). Clicking the
 number edits the gap; the typed value is applied to every consecutive pair.
 
-The player has Timeline, Preview, and Vector tabs. Timeline contains the sequence
-compositor and its transport controls. Preview is black until browser media is
-double-clicked, then shows the source asset at its intrinsic resolution and aspect
-ratio. Video and animated media playback uses the source element's native timing,
-independent of sequence settings. Vector is the path editor for drawing graphics (`panels/vector-editor.tsx`, helpers in
-`lib/drawing-path.ts`). A floating control bar sits at the bottom-center of the stage
-with select, freehand brush, Bezier pen, and eraser tools; size presets (2–32); Round /
-Square / Soft brushes; color; closed; done (while a Bezier draft is open); and clear.
-Brush freehands strokes; the Bezier pen places anchors with click-drag handles (Alt for
-corners, click near the first point or Done/Enter/double-click to finish, Escape to
-cancel); the eraser removes anchors within the current size radius and splits subpaths.
-`PenPath` points may carry relative `handleIn` / `handleOut` / `corner` plus optional
-`brush`. Gesture commits recenter the path so the stroke-padded bbox sits on the item
-origin and shift linked instance positions via `patchDrawing` `positionDelta`, so the
-Timeline selection box stays around the ink. Compositor sizing uses the same
-`drawingSize` helper (anchors, handles, and half stroke width). Its stage mirrors the
-Timeline compositor at the playhead as a live background via the compositor’s off-DOM
-last-good snapshot (`getTimelineCanvas` / `registerCompositeSnapshot`) — not the hidden
-Timeline display canvas, which browsers often return empty while the Vector tab is
-active. The drawing under edit is omitted from that background so the overlay is the
-sole stroke; if no snapshot is ready yet, an opaque sequence fills with its background
-color, and a transparent sequence shows the same CSS checkerboard as the Timeline
-player so the frame stays visible. Creating a drawing
-(pen tool click on the Timeline canvas via `armPenTool` / `addDrawing`) or selecting a
-drawing clip opens the Vector tab for that graphic (`vectorAssetId` + `openVectorEditor`
-/ `patchDrawing` in `MediaWorkflowProvider`). Active tabs use the shared borderless
-`bg-card` fill on a `bg-background` bar, with no underline; the Timeline panel aligns
-directly with its active tab and uses a square top-left corner while the remaining panel
-corners are rounded.
+The player has Timeline and Preview tabs. Timeline contains the sequence compositor and
+its transport controls. Preview is black until browser media is double-clicked, then
+shows the source asset at its intrinsic resolution and aspect ratio. Video and animated
+media playback uses the source element's native timing, independent of sequence settings.
+Active tabs use the shared borderless `bg-card` fill on a `bg-background` bar, with no
+underline; the Timeline panel aligns directly with its active tab and uses a square
+top-left corner while the remaining panel corners are rounded.
+
+The menu bar’s far right holds a small icon-only segmented control (`SegmentedControl` in
+`packages/ui`): Editor (`ClapperboardIcon`) and Vector (`PenToolIcon`). The track uses
+`bg-muted` and the active tile uses `bg-card`, both `rounded-sm` like the rest of the
+app. Icons are 12px inside 20px tiles. Labels are tooltips.
+`workspace` (`"edit" | "vector"`) lives on `MediaWorkflowProvider` next to `vectorAssetId`.
+Switching is `view.editorWorkspace` and `view.vectorWorkspace` (`⌘⌥E` and `⌘⌥V`). Both
+are in the View menu, the command palette, and the keyboard-shortcuts overlay. The
+segmented control calls those actions. The action for the workspace you are already in
+is disabled and shows the hint Current.
+Editor mode is the browser / player / properties / timeline layout. Vector mode replaces
+that shell with `@workspace/vector`: a left rail whose Layers and Media tabs use the same
+`Tabs` chrome as Media and Effects (icon plus label, `bg-card` active tab, square
+top-left on the panel), the artboard, a right inspector, and a floating `ToolDock`. The
+Media tab mounts the same `Browser` as the editor, with `library="vector"`, so video,
+audio, gif, sequences, and project items stay hidden. There is no timeline in Vector mode.
+The app file `vector-workspace/workspace.tsx` only passes scene patching, runtime asset
+bytes, and that browser into the package.
+
+A vector document is a `GraphicAsset` with `graphicKind: "vector"` and `vector: VectorScene`
+(`width`, `height`, `nodes`), or an SVG `MediaAsset` with optional `vectorScene`. Nodes are
+`group`, `path`, `rectangle`, `ellipse`, `polygon`, `line`, `text`, and `image`. Each has
+`id`, `name`, `parentId`, `order`, `visible`, `locked`, `opacity`, `transform`, optional
+fill `Paint`, and optional stroke (paint, width, cap, join, dash). Paths reuse `PenPoint`
+(`handleIn`, `handleOut`, `corner`, optional `closeSubpath`). File > New Vector
+(`files.createVector`) creates a blank scene at the sequence size, places a vector timeline
+item, and opens it. The pen tool on the timeline does the same and starts the workspace in
+the pen tool. `vector/set-scene` is the undoable scene write. Graphic edits sync every
+timeline item with that `assetId`. SVG edits also serialize markup (images embedded as data
+URLs) back through `storeMediaFile`, and the compositor reloads still and SVG caches when
+the blob URL changes.
+
+Canvas tools, bottom-center, icon buttons with tooltips: Select (move, scale and rotate
+on the corner and top handles, marquee, multi-select; locked and hidden nodes are skipped),
+Node (drag anchors and handles, Alt for a corner, drag a curve to bend it, double-click a
+segment to insert a point, Delete removes the active point), Pen (click anchors, drag
+handles, click the first point or Enter to close, double-click to finish, Escape cancels),
+Rectangle (corner radius), Ellipse, Line, Polygon, and Text. Each tool is an action
+(`vector.tool.select` and the rest) with the shortcuts V, A, P, R, O, L, Y, and T. Those
+shortcuts are active only while the Vector workspace is open. The timeline pointer, text,
+square, circle, and draw shortcuts, plus loop playback on L and stagger on ⌘⇧G, are
+disabled in that workspace so the vector tool wins. Both artboards share
+`useCanvasViewport` in `@workspace/canvas`: the artboard is fitted until you zoom, two-finger
+scroll pans, and Ctrl/Cmd or a trackpad pinch zooms toward the pointer. Space or middle-mouse
+still pans the vector artboard by writing the same `canvasPan`. Menu zoom
+(`view.canvasZoomIn` and the rest) therefore reaches both editors. The stage is the same
+dark card as the player, with the checkerboard only on the artboard itself. Rulers, guides,
+and snap lines are `CanvasRulers` (`session.showRulers`, `session.canvasGuides`,
+`session.snapping`). Move and scale snap through `@workspace/canvas` (frame edges, centers,
+other nodes or clips, and guides; threshold 8 screen pixels). Marquee and the multi-select
+box are `CanvasMarqueeOverlay` and `CanvasGroupBox`. A single selection is `CanvasOrientedBox`
+(the player clip box, and the vector node box with a rotate handle). The timeline tool rail
+and the vector tool dock are both `ToolDock`. Right-click aligns in a column, in a row, or
+equalizes spacing via the shared align helpers, writing a position delta rather than
+replacing `transform.position` with the box center. Dropping from the media browser copies the
+payload onto the document (image node, SVG parsed into a group, text/shape/drawing/vector
+snapshotted). It does not live-link the source. Video, audio, gif, sequences, and project
+items are omitted from the Vector media browser and rejected on drop.
+
+The inspector uses the same fields as the timeline properties pane: `PcField`, `PcNumber`,
+`PcColor` (solid, linear, and radial through `ColorPickerPanel`), `FontPicker`, and the
+text weight list filtered by `fontEntryFor`. Align and vertical align are the text button
+groups. Fixed sizing edits box width, height, and vertical align. Multiple selection edits
+shared opacity, fill, and stroke. Layer commands are actions, so the inspector buttons,
+the layer and canvas context menus, the Vector menu, and the command palette call the
+same functions. Delete and Duplicate are `edit.delete` and `edit.duplicate` (Delete,
+Backspace, and ⌘D). In the Vector workspace they remove or copy the selected layers and
+do not touch timeline clips. With the node tool active, Delete removes the active point
+on a path that still has more than one point. Locked layers are left in place. Select All
+(⌘A) and Escape (`edit.clearSelection`) select or clear layers, and Escape also cancels
+an in-progress pen path. Rename is `vector.rename` (palette prompt, or the inline layer
+name). Group and Ungroup are `vector.group` (⌘G) and `vector.ungroup` (⌘⇧G). Hide, lock,
+Union, Subtract, and Intersect are `vector.toggleVisible`, `vector.toggleLocked`,
+`vector.union`, `vector.subtract`, and `vector.intersect`. Union, Subtract, and Intersect
+run when exactly two closed paths are selected; open paths fail with a command error.
+Align in column, Align in row, and Equalize spacing are the same clip actions as the
+player (`timeline.clips.alignColumn` and the rest); the vector canvas registers the
+shared align bridge while it is mounted.
+
+Playback rasterizes `TimelineItem.kind === "vector"` through `renderVectorScene` in
+`layer-raster.ts`. Path gradients use the path’s bounds. Edited SVG media still goes
+through `svg-raster.ts` after the blob is rewritten. SVG import/export covers `svg`, `g`,
+`path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, and `text`, plus basic
+transforms, opacity, fill, and stroke. `linearGradient` and `radialGradient` round-trip as
+`Paint` (angle from `x1/y1/x2/y2`, stops, and stop opacity) and are written back as
+`<defs>` with `fill="url(#…)"` / `stroke="url(#…)"`. Filters, masks, symbols, and mesh
+gradients are dropped on import.
 
 Timeline playback creates synchronized audio elements for active audio and video clips,
 respecting per-clip volume (0–2), mute, playback rate, pan, and legacy track mute.
@@ -1115,11 +1217,10 @@ Alt/Option-drag on the timeline also duplicates, placing copies where the pointe
 instead of after the source.
 It then selects the copy, focuses it, and seeks the playhead to the copy's start so
 repeating Duplicate places the next copy after the previous one.
-Drawing creation still uses the focused-track / overlay destination as paste. Arming the
+Vector creation uses the focused-track / overlay destination as paste. Arming the
 pen tool (`D` / tool rack via `armPenTool`) switches to the Timeline tab with a crosshair;
-a click places an empty drawing at that point, selects it, and opens the Vector tab for
-path editing (brush freehand and Bezier pen append as subpaths; `pressure === 0` marks a
-pen lift / new subpath).
+a click creates a vector graphic at sequence size, centers a vector timeline item, and
+opens the Vector workspace with the pen tool armed.
 Choosing a shape or arming the text tool (`T` / tool rack) sets a crosshair on the
 Timeline player canvas: for shapes, click places the preset at that point with its
 default size and click-drag sets width and height freely from the drag rectangle (no

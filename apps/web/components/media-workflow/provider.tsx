@@ -24,7 +24,8 @@ import {
 } from "@workspace/ui/components/dialog";
 import { Button } from "@workspace/ui/components/button";
 import { Input } from "@workspace/ui/components/input";
-import { MediaWorkflowContext, type PlayerTab } from "./types";
+import { MediaWorkflowContext, type PlayerTab, type VectorTool, type WorkspaceMode } from "./types";
+import { useVectorDocument } from "./vector-document";
 import { pasteClipboardMediaFiles, useRuntimeAssets, useSettingsMatch } from "./runtime-assets";
 import { useBrowserEdit } from "./browser-edit";
 import { usePlacement } from "./placement";
@@ -32,6 +33,7 @@ import { useToolArming } from "./tool-arming";
 import { useTimelineEdit } from "./timeline-edit";
 import { useProjectIo } from "./project-io";
 import { useExportSession } from "./export-session";
+import { useVectorLayerBridge } from "./vector-layers";
 
 export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode }) => {
   const store = useEditorStore();
@@ -39,14 +41,30 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
   const [previewAssetId, setPreviewAssetId] = React.useState<AssetId | null>(null);
   const [vectorAssetId, setVectorAssetId] = React.useState<AssetId | null>(null);
   const [playerTab, setPlayerTab] = React.useState<PlayerTab>("timeline");
+  const [workspace, setWorkspace] = React.useState<WorkspaceMode>("edit");
+  const [vectorSelectionVersion, setVectorSelectionVersion] = React.useState(0);
+  const bumpVectorSelection = React.useCallback(() => {
+    setVectorSelectionVersion((version) => version + 1);
+  }, []);
+  const vectorLayerBridge = useVectorLayerBridge();
+  const vectorBootToolRef = React.useRef<VectorTool | null>(null);
   const { settingsMatch, askToMatchSettings, resolveSettingsMatch } = useSettingsMatch();
   const runtime = useRuntimeAssets({ store, projectSnapshot, askToMatchSettings });
+  const vectorDoc = useVectorDocument({
+    store,
+    assetsRef: runtime.assetsRef,
+    setAssets: runtime.setAssets,
+    setWorkspace,
+    setVectorAssetId,
+  });
   const tools = useToolArming({ store, setPlayerTab });
   const placement = usePlacement({
     store,
     setShapeToolPreset: tools.setShapeToolPreset,
-    setVectorAssetId,
-    setPlayerTab,
+    onVectorCreated: (assetId) => {
+      vectorBootToolRef.current = "pen";
+      vectorDoc.openVectorEditor(assetId);
+    },
   });
   const browser = useBrowserEdit({
     store,
@@ -56,6 +74,7 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     setPreviewAssetId,
     vectorAssetId,
     setVectorAssetId,
+    setWorkspace,
     playerTab,
     setPlayerTab,
   });
@@ -77,9 +96,11 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
     setPlayerTab("preview");
   }, []);
 
-  const openVectorEditor = React.useCallback((assetId: AssetId) => {
-    setVectorAssetId(assetId);
-    setPlayerTab("vector");
+  const peekVectorBootTool = React.useCallback(() => vectorBootToolRef.current, []);
+  const takeVectorBootTool = React.useCallback(() => {
+    const tool = vectorBootToolRef.current;
+    vectorBootToolRef.current = null;
+    return tool;
   }, []);
 
   const pasteClipboardMedia = React.useCallback(
@@ -100,9 +121,22 @@ export const MediaWorkflowProvider = ({ children }: { children: React.ReactNode 
         previewAssetId,
         vectorAssetId,
         playerTab,
+        workspace,
+        setWorkspace,
+        vectorLayers: vectorLayerBridge.vectorLayers,
+        registerVectorLayers: vectorLayerBridge.registerVectorLayers,
+        registerVectorPointDelete: vectorLayerBridge.registerVectorPointDelete,
+        registerVectorDraftCancel: vectorLayerBridge.registerVectorDraftCancel,
+        vectorSelectionVersion,
+        bumpVectorSelection,
+        vectorBootTool: null,
+        peekVectorBootTool,
+        takeVectorBootTool,
         setPlayerTab,
         previewAsset,
-        openVectorEditor,
+        openVectorEditor: vectorDoc.openVectorEditor,
+        createVectorDocument: vectorDoc.createVectorDocument,
+        patchVectorScene: vectorDoc.patchVectorScene,
         getTimelineCanvas: exportSession.getTimelineCanvas,
         registerCompositeSnapshot: exportSession.registerCompositeSnapshot,
         patchDrawing: placement.patchDrawing,

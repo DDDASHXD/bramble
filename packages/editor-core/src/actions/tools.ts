@@ -1,14 +1,18 @@
 import type { ShapePreset } from "../shapes";
 import { defineAction } from "./define";
 import { activeSequence } from "./helpers";
+import type { ActionContext } from "./types";
 
 const canPlace = (ctx: Parameters<typeof activeSequence>[0]) => Boolean(activeSequence(ctx));
+
+const inTimeline = (ctx: ActionContext) => ctx.workflow.workspace !== "vector";
 
 export const pointer = defineAction({
   id: "tools.pointer",
   name: "Pointer Tool",
   category: "Tools",
   shortcut: [{ key: "v" }],
+  enabled: inTimeline,
   run: (ctx) => ctx.store.updateSession({ activeTool: "select" }),
 });
 
@@ -17,6 +21,7 @@ export const textTool = defineAction({
   name: "Text Tool",
   category: "Tools",
   shortcut: [{ key: "t" }],
+  enabled: inTimeline,
   run: (ctx) => ctx.workflow.armTextTool(),
 });
 
@@ -26,6 +31,7 @@ export const squareTool = defineAction({
   description: "add square shape place",
   category: "Tools",
   shortcut: [{ key: "r" }],
+  enabled: inTimeline,
   run: (ctx) => ctx.workflow.armShapeTool("square"),
 });
 
@@ -35,6 +41,7 @@ export const circleTool = defineAction({
   description: "add circle shape place",
   category: "Tools",
   shortcut: [{ key: "o" }],
+  enabled: inTimeline,
   run: (ctx) => ctx.workflow.armShapeTool("circle"),
 });
 
@@ -75,6 +82,7 @@ export const drawTool = defineAction({
   name: "Draw Tool",
   category: "Tools",
   shortcut: [{ key: "d" }],
+  enabled: inTimeline,
   run: (ctx) => ctx.workflow.armPenTool(),
 });
 

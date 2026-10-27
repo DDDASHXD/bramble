@@ -30,6 +30,7 @@ export const PALETTE_CATEGORIES: readonly AppCommandCategory[] = [
   "File",
   "Media",
   "Edit",
+  "Vector",
   "Clip",
   "Sequence",
   "Tracks",

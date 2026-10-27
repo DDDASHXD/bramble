@@ -11,6 +11,7 @@ import {
   FolderPlusIcon,
   FolderUpIcon,
   PencilIcon,
+  PenToolIcon,
   ShapesIcon,
   Trash2Icon,
   TypeIcon,
@@ -66,13 +67,18 @@ export type BrowserUi = {
   setBrowserView: (view: "grid" | "tree") => void;
   openNewFolderDialog: (parentId: AssetId | null) => void;
   toggleExpanded: (folderId: AssetId) => void;
+  /** Vector workspace media tab hides video, audio, and sequences. */
+  library?: "vector";
+  openMedia?: (node: MediaAsset) => void;
 };
 
 const graphicIcon = (graphic: GraphicAsset) =>
   graphic.graphicKind === "text"
     ? TypeIcon
-    : graphic.graphicKind === "drawing"
-      ? PencilIcon
+    : graphic.graphicKind === "drawing" || graphic.graphicKind === "vector"
+      ? graphic.graphicKind === "vector"
+        ? PenToolIcon
+        : PencilIcon
       : ShapesIcon;
 
 const mediaIcon = (asset: MediaAsset) =>
@@ -117,7 +123,10 @@ export const MediaCard = ({ asset, ui }: { asset: MediaAsset; ui: BrowserUi }) =
         onContextMenu={() => ensureContextSelection(asset.id)}
         onDragStart={(e) => beginAssetDrag(e, asset.id)}
         onDragEnd={endAssetDrag}
-        onDoubleClick={() => actions.files.preview(asset.id)}
+        onDoubleClick={() => {
+          if (asset.mediaKind === "svg") actions.files.editDrawing(asset.id);
+          else actions.files.preview(asset.id);
+        }}
         className={`group overflow-hidden rounded border text-left hover:border-primary ${selectionClass(selected, dragging)}`}
       >
         <div className="flex aspect-video items-center justify-center overflow-hidden bg-black/25">
@@ -147,6 +156,11 @@ export const MediaCard = ({ asset, ui }: { asset: MediaAsset; ui: BrowserUi }) =
       <ContextMenu key={asset.id}>
         <ContextMenuTrigger render={card} />
         <ContextMenuContent>
+          {asset.mediaKind === "svg" ? (
+            <ContextMenuItem onClick={() => actions.files.editDrawing(asset.id)}>
+              <PenToolIcon /> Edit vectors
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuItem onClick={() => actions.files.preview(asset.id)}>
             <EyeIcon /> Preview
           </ContextMenuItem>
@@ -350,9 +364,9 @@ export const GraphicCard = ({ graphic, ui }: { graphic: GraphicAsset; ui: Browse
       <ContextMenu key={graphic.id}>
         <ContextMenuTrigger render={card} />
         <ContextMenuContent>
-          {graphic.graphicKind === "drawing" ? (
+          {graphic.graphicKind === "drawing" || graphic.graphicKind === "vector" ? (
             <ContextMenuItem onClick={() => actions.files.editDrawing(graphic.id)}>
-              <PencilIcon /> Edit drawing
+              <PencilIcon /> Edit vectors
             </ContextMenuItem>
           ) : null}
           <ContextMenuItem onClick={() => actions.files.addToTimeline(graphic.id)}>

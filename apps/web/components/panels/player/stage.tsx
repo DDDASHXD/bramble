@@ -23,23 +23,19 @@ import {
 } from "@workspace/ui/components/context-menu";
 import { distributeSpacing } from "@/lib/canvas-align";
 import type { ActiveSnapLines } from "@/lib/canvas-snapping";
-import { ShortcutLabel } from "../../shortcut-label";
-import AppPane from "../../app-pane";
-import type { PlayerTab, Workflow } from "../../media-workflow";
-import { CanvasRulers, RULER_SIZE } from "../canvas-rulers";
 import {
   CanvasGapIndicators,
   CanvasGroupBox,
   CanvasMarqueeOverlay,
-} from "../canvas-selection-overlay";
-import {
-  activeAt,
-  CANVAS_PAN_WHEEL_SCALE,
-  CANVAS_ZOOM_WHEEL_MAX_DELTA,
-  CANVAS_ZOOM_WHEEL_SCALE,
-  normalizeWheelDelta,
-  resizeHandles,
-} from "./geometry";
+  CanvasOrientedBox,
+  CanvasRulers,
+  useCanvasViewport,
+  type CanvasSessionPatch,
+} from "@workspace/canvas";
+import { ShortcutLabel } from "../../shortcut-label";
+import AppPane from "../../app-pane";
+import type { PlayerTab, Workflow } from "../../media-workflow";
+import { activeAt } from "./geometry";
 import type { CanvasGestures, MarqueeBox } from "./gestures";
 import {
   beginDrawing,
@@ -49,9 +45,6 @@ import {
   textPlacementFromDrag,
   type PlacementDraft,
 } from "./placement";
-
-const MIN_CANVAS_ZOOM = 0.05;
-const MAX_CANVAS_ZOOM = 16;
 
 export const Stage = ({
   stageRef,
@@ -116,196 +109,28 @@ export const Stage = ({
   const [hoveredGapKey, setHoveredGapKey] = React.useState<string | null>(null);
   const [editingGapKey, setEditingGapKey] = React.useState<string | null>(null);
   const [gapDraft, setGapDraft] = React.useState("");
-  const [canvasBounds, setCanvasBounds] = React.useState<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null>(null);
-  const [stageSize, setStageSize] = React.useState({ width: 0, height: 0 });
-  const [canvasDisplaySize, setCanvasDisplaySize] = React.useState({
-    width: sequenceWidth,
-    height: sequenceHeight,
-  });
-  const [canvasOffset, setCanvasOffset] = React.useState({ left: 0, top: 0 });
-  const stageLayout = React.useRef({
-    fitScale: 1,
-    scale: 1,
-    availableWidth: 1,
-    availableHeight: 1,
-    baseLeft: 0,
-    baseTop: 0,
-    displayWidth: 1,
-    displayHeight: 1,
-    rulerInset: 0,
-    padding: 12,
-  });
-  const clampCanvasZoom = React.useCallback(
-    (value: number) => Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, value)),
-    [],
+  const updateSession = React.useCallback(
+    (patch: CanvasSessionPatch) => {
+      store.updateSession(patch);
+    },
+    [store],
   );
-  React.useLayoutEffect(() => {
-    const stageElement = stageRef.current;
-    const canvasElement = canvasRef.current;
-    if (!stageElement || !canvasElement) return;
-
-    const updateCanvasBounds = () => {
-      const padding = 12;
-      const rulerInset = showRulers ? RULER_SIZE : 0;
-      const availableWidth = Math.max(
-        1,
-        stageElement.clientWidth - rulerInset - padding * 2,
-      );
-      const availableHeight = Math.max(
-        1,
-        stageElement.clientHeight - rulerInset - padding * 2,
-      );
-      const fitScale = Math.min(
-        1,
-        availableWidth / sequenceWidth,
-        availableHeight / sequenceHeight,
-      );
-      const scale = canvasFit ? fitScale : clampCanvasZoom(canvasZoom);
-      const displayWidth = Math.max(1, sequenceWidth * scale);
-      const displayHeight = Math.max(1, sequenceHeight * scale);
-      const baseLeft = rulerInset + padding + (availableWidth - displayWidth) / 2;
-      const baseTop = rulerInset + padding + (availableHeight - displayHeight) / 2;
-      const left = baseLeft + canvasPan.x;
-      const top = baseTop + canvasPan.y;
-      stageLayout.current = {
-        fitScale,
-        scale,
-        availableWidth,
-        availableHeight,
-        baseLeft,
-        baseTop,
-        displayWidth,
-        displayHeight,
-        rulerInset,
-        padding,
-      };
-      // Set size/position imperatively first so getBoundingClientRect matches this frame.
-      canvasElement.style.width = `${displayWidth}px`;
-      canvasElement.style.height = `${displayHeight}px`;
-      setCanvasDisplaySize((current) =>
-        current.width === displayWidth && current.height === displayHeight
-          ? current
-          : { width: displayWidth, height: displayHeight },
-      );
-      setCanvasOffset((current) =>
-        current.left === left && current.top === top ? current : { left, top },
-      );
-      setStageSize({
-        width: stageElement.clientWidth,
-        height: stageElement.clientHeight,
-      });
-      const stageRect = stageElement.getBoundingClientRect();
-      const canvasRect = canvasElement.getBoundingClientRect();
-      setCanvasBounds({
-        left: canvasRect.left - stageRect.left,
-        top: canvasRect.top - stageRect.top,
-        width: canvasRect.width,
-        height: canvasRect.height,
-      });
-      // Keep canvasZoom aligned with the fitted scale so menu/shortcut zoom
-      // steps from the visible size when leaving fit mode.
-      if (
-        canvasFit &&
-        Math.abs(store.getState().session.canvasZoom - fitScale) > 0.0005
-      ) {
-        store.updateSession({ canvasZoom: fitScale });
-      }
-    };
-
-    updateCanvasBounds();
-    const observer = new ResizeObserver(updateCanvasBounds);
-    observer.observe(stageElement);
-    return () => observer.disconnect();
-  }, [
-    canvasFit,
-    canvasPan.x,
-    canvasPan.y,
-    canvasRef,
-    canvasZoom,
-    clampCanvasZoom,
-    sequenceHeight,
-    sequenceWidth,
-    showRulers,
+  const getSession = React.useCallback(
+    () => store.getState().session,
+    [store],
+  );
+  const { canvasBounds, stageSize, canvasDisplaySize, canvasOffset } = useCanvasViewport({
     stageRef,
-    store,
-  ]);
-  React.useEffect(() => {
-    const stageElement = stageRef.current;
-    if (!stageElement) return;
-    const onWheel = (event: WheelEvent) => {
-      if (playerTab !== "timeline") return;
-      // Block browser back/forward swipe and page overscroll while panning/zooming.
-      event.preventDefault();
-      event.stopPropagation();
-      const layout = stageLayout.current;
-      const pan = store.getState().session.canvasPan;
-      const wheel = normalizeWheelDelta(event);
-      // Cmd/Ctrl+scroll or trackpad pinch (ctrl+wheel) zooms toward the pointer.
-      if (event.ctrlKey || event.metaKey) {
-        const stageRect = stageElement.getBoundingClientRect();
-        const pointerX = event.clientX - stageRect.left;
-        const pointerY = event.clientY - stageRect.top;
-        const currentLeft = layout.baseLeft + pan.x;
-        const currentTop = layout.baseTop + pan.y;
-        const seqX =
-          ((pointerX - currentLeft) / Math.max(1, layout.displayWidth)) * sequenceWidth;
-        const seqY =
-          ((pointerY - currentTop) / Math.max(1, layout.displayHeight)) *
-          sequenceHeight;
-        const zoomDelta = Math.max(
-          -CANVAS_ZOOM_WHEEL_MAX_DELTA,
-          Math.min(CANVAS_ZOOM_WHEEL_MAX_DELTA, wheel.deltaY),
-        );
-        const factor = Math.exp(-zoomDelta * CANVAS_ZOOM_WHEEL_SCALE);
-        const nextScale = clampCanvasZoom(layout.scale * factor);
-        if (Math.abs(nextScale - layout.scale) < 0.0001) return;
-        const nextDisplayWidth = sequenceWidth * nextScale;
-        const nextDisplayHeight = sequenceHeight * nextScale;
-        const nextBaseLeft =
-          layout.rulerInset +
-          layout.padding +
-          (layout.availableWidth - nextDisplayWidth) / 2;
-        const nextBaseTop =
-          layout.rulerInset +
-          layout.padding +
-          (layout.availableHeight - nextDisplayHeight) / 2;
-        const nextLeft = pointerX - (seqX / sequenceWidth) * nextDisplayWidth;
-        const nextTop = pointerY - (seqY / sequenceHeight) * nextDisplayHeight;
-        store.updateSession({
-          canvasFit: false,
-          canvasZoom: nextScale,
-          canvasPan: {
-            x: nextLeft - nextBaseLeft,
-            y: nextTop - nextBaseTop,
-          },
-        });
-        return;
-      }
-      // Two-finger trackpad pans freely on both axes (like a map).
-      // Shift+wheel maps vertical mouse-wheel deltas to horizontal for mice
-      // that only report deltaY.
-      const deltaX = event.shiftKey
-        ? wheel.deltaX !== 0
-          ? wheel.deltaX
-          : wheel.deltaY
-        : wheel.deltaX;
-      const deltaY = event.shiftKey ? 0 : wheel.deltaY;
-      if (deltaX === 0 && deltaY === 0) return;
-      store.updateSession({
-        canvasPan: {
-          x: pan.x - deltaX * CANVAS_PAN_WHEEL_SCALE,
-          y: pan.y - deltaY * CANVAS_PAN_WHEEL_SCALE,
-        },
-      });
-    };
-    stageElement.addEventListener("wheel", onWheel, { passive: false, capture: true });
-    return () => stageElement.removeEventListener("wheel", onWheel, { capture: true });
-  }, [clampCanvasZoom, playerTab, sequenceHeight, sequenceWidth, stageRef, store]);
+    artboardWidth: sequenceWidth,
+    artboardHeight: sequenceHeight,
+    showRulers,
+    canvasFit,
+    canvasZoom,
+    canvasPan,
+    enabled: playerTab === "timeline",
+    updateSession,
+    getSession,
+  });
   const placement = {
     store,
     canvasRef,
@@ -503,48 +328,19 @@ export const Stage = ({
                 const x = focusedAtPlayhead.transform.position.x || sequence.width / 2;
                 const y = focusedAtPlayhead.transform.position.y || sequence.height / 2;
                 return (
-                  <div
-                    className="absolute z-20 touch-none cursor-move border border-primary"
-                    style={{
-                      left:
-                        canvasBounds.left + (x / sequence.width) * canvasBounds.width,
-                      top:
-                        canvasBounds.top + (y / sequence.height) * canvasBounds.height,
-                      width:
-                        ((width * Math.abs(focusedAtPlayhead.transform.scale.x)) /
-                          sequence.width) *
-                        canvasBounds.width,
-                      height:
-                        ((height * Math.abs(focusedAtPlayhead.transform.scale.y)) /
-                          sequence.height) *
-                        canvasBounds.height,
-                      transform: `translate(-50%, -50%) rotate(${focusedAtPlayhead.transform.rotation}deg)`,
-                    }}
-                    onMouseDown={(event) => mouseDown(event, null)}
-                    onPointerDown={(event) => pointerDown(event, null)}
-                  >
-                    {resizeHandles.map((handle) => (
-                      <button
-                        key={handle.id}
-                        type="button"
-                        aria-label={`Resize ${handle.id}`}
-                        className="absolute z-30 size-3 -translate-x-1/2 -translate-y-1/2 border border-primary bg-white"
-                        style={{
-                          left: `${(handle.x + 1) * 50}%`,
-                          top: `${(handle.y + 1) * 50}%`,
-                          cursor: handle.cursor,
-                        }}
-                        onMouseDown={(event) => {
-                          event.stopPropagation();
-                          mouseDown(event, handle.id);
-                        }}
-                        onPointerDown={(event) => {
-                          event.stopPropagation();
-                          pointerDown(event, handle.id);
-                        }}
-                      />
-                    ))}
-                  </div>
+                  <CanvasOrientedBox
+                    centerX={x}
+                    centerY={y}
+                    width={width * Math.abs(focusedAtPlayhead.transform.scale.x)}
+                    height={height * Math.abs(focusedAtPlayhead.transform.scale.y)}
+                    rotation={focusedAtPlayhead.transform.rotation}
+                    canvasBounds={canvasBounds}
+                    sequence={sequence}
+                    onBoxMouseDown={(event) => mouseDown(event, null)}
+                    onBoxPointerDown={(event) => pointerDown(event, null)}
+                    onHandleMouseDown={(event, handle) => mouseDown(event, handle)}
+                    onHandlePointerDown={(event, handle) => pointerDown(event, handle)}
+                  />
                 );
               })()}
             {marquee && sequence && canvasBounds ? (

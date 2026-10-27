@@ -57,6 +57,11 @@ export interface MediaAsset {
   artifacts: DerivedArtifact[];
   status: "pending" | "ready" | "missing" | "failed";
   error?: string;
+  /**
+   * Editable vector document for an SVG. Present after the file is opened in
+   * the vector workspace. Playback still uses the rewritten SVG blob.
+   */
+  vectorScene?: VectorScene;
 }
 /**
  * Shared text/shape/drawing definition shown in the media browser.
@@ -68,10 +73,11 @@ export interface GraphicAsset {
   parentId: AssetId | null;
   name: string;
   order: number;
-  graphicKind: "text" | "shape" | "drawing";
+  graphicKind: "text" | "shape" | "drawing" | "vector";
   text?: TextContent;
   shape?: ShapeGeometry;
   drawing?: PenPath;
+  vector?: VectorScene;
 }
 /**
  * Browser entry for a project sequence. Timeline composition items reference the
@@ -169,6 +175,8 @@ export interface PenPoint {
   handleIn?: { x: number; y: number };
   /** Independent handles (corner) instead of mirrored smooth. */
   corner?: boolean;
+  /** Close the subpath that ends on this anchor. */
+  closeSubpath?: boolean;
 }
 export type BrushKind = "round" | "square" | "soft";
 export interface PenPath {
@@ -178,9 +186,94 @@ export interface PenPath {
   width?: number;
   brush?: BrushKind;
 }
+
+export type VectorStrokeCap = "butt" | "round" | "square";
+export type VectorStrokeJoin = "miter" | "round" | "bevel";
+
+export interface VectorStroke {
+  paint: Paint;
+  width: number;
+  cap: VectorStrokeCap;
+  join: VectorStrokeJoin;
+  dash?: number[];
+}
+
+export interface VectorNodeBase {
+  id: string;
+  name: string;
+  parentId: string | null;
+  order: number;
+  visible: boolean;
+  locked: boolean;
+  opacity: number;
+  transform: Transform2D;
+  fill: Paint | null;
+  stroke: VectorStroke | null;
+}
+
+export interface VectorPathNode extends VectorNodeBase {
+  type: "path";
+  points: PenPoint[];
+  closed: boolean;
+  fillRule?: "nonzero" | "evenodd";
+}
+export interface VectorRectNode extends VectorNodeBase {
+  type: "rectangle";
+  width: number;
+  height: number;
+  cornerRadius: number;
+}
+export interface VectorEllipseNode extends VectorNodeBase {
+  type: "ellipse";
+  width: number;
+  height: number;
+}
+export interface VectorPolygonNode extends VectorNodeBase {
+  type: "polygon";
+  width: number;
+  height: number;
+  sides: number;
+}
+export interface VectorLineNode extends VectorNodeBase {
+  type: "line";
+  x2: number;
+  y2: number;
+}
+export interface VectorTextNode extends VectorNodeBase {
+  type: "text";
+  text: TextContent;
+  width: number;
+  height: number;
+}
+export interface VectorImageNode extends VectorNodeBase {
+  type: "image";
+  assetId: string;
+  width: number;
+  height: number;
+}
+export interface VectorGroupNode extends VectorNodeBase {
+  type: "group";
+}
+
+export type VectorNode =
+  | VectorPathNode
+  | VectorRectNode
+  | VectorEllipseNode
+  | VectorPolygonNode
+  | VectorLineNode
+  | VectorTextNode
+  | VectorImageNode
+  | VectorGroupNode;
+
+export interface VectorScene {
+  width: number;
+  height: number;
+  nodes: VectorNode[];
+}
+
 export interface TimelineItem {
   id: ItemId;
-  kind: "clip" | "shape" | "text" | "drawing" | "adjustment" | "composition" | "transition";
+  kind: "clip" | "shape" | "text" | "drawing" | "vector" | "adjustment" | "composition" | "transition";
   name: string;
   range: TimeRange;
   sourceRange?: TimeRange;
@@ -199,6 +292,7 @@ export interface TimelineItem {
   text?: TextContent;
   shape?: ShapeGeometry;
   drawing?: PenPath;
+  vector?: VectorScene;
   /** Property paths map to clip-relative keyframes. */
   keyframes?: Record<string, Keyframe[]>;
 }

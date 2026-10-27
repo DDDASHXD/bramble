@@ -234,6 +234,7 @@ export const shortcutOverlayCategory = (
   if (action.category === "File") return "File";
   if (action.category === "Edit" || action.category === "Clip") return "Edit";
   if (action.category === "Tools") return "Tools";
+  if (action.category === "Vector") return action.group === "Tools" ? "Tools" : "Edit";
   if (action.category === "Sequence") return "Sequence";
   if (action.category === "View") return "View";
   if (action.category === "Playback") return "Playback";

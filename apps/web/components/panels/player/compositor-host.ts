@@ -14,7 +14,7 @@ import {
   VideoElementPreview,
   type CompositorAsset,
 } from "@workspace/renderer";
-import type { PlayerTab, RuntimeAsset, Workflow } from "../../media-workflow";
+import type { RuntimeAsset, Workflow } from "../../media-workflow";
 
 export const useCompositorHost = ({
   canvasRef,
@@ -25,8 +25,6 @@ export const useCompositorHost = ({
   projectBackground,
   exporting,
   sessionPlaybackResolution,
-  playerTab,
-  vectorAssetId,
   playhead,
   playing,
   registerCanvas,
@@ -43,8 +41,6 @@ export const useCompositorHost = ({
   projectBackground: string;
   exporting: boolean;
   sessionPlaybackResolution: number;
-  playerTab: PlayerTab;
-  vectorAssetId: string | null;
   playhead: number;
   playing: boolean;
   registerCanvas: Workflow["registerCanvas"];
@@ -261,12 +257,7 @@ export const useCompositorHost = ({
       background: paintBackground,
       resolution:
         exportLockedRef.current || exporting || exportLocked ? 1 : playbackResolution,
-      hideDrawingAssetId:
-        exportLockedRef.current || exporting || exportLocked
-          ? null
-          : playerTab === "vector" && vectorAssetId
-            ? vectorAssetId
-            : null,
+      hideDrawingAssetId: null,
     });
   }, [
     background,
@@ -275,11 +266,9 @@ export const useCompositorHost = ({
     exportLocked,
     exporting,
     playbackResolution,
-    playerTab,
     projectBackground,
     projectSequences,
     rootSequence,
-    vectorAssetId,
   ]);
   React.useEffect(() => {
     compositor.current?.setPlayhead(playhead, playing ? "play" : "scrub");

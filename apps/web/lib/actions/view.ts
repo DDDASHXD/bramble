@@ -145,6 +145,28 @@ export const canvasZoom100 = defineAction({
     }),
 });
 
+export const editorWorkspace = defineAction({
+  id: "view.editorWorkspace",
+  name: "Editor Workspace",
+  description: "timeline editor canvas playback",
+  category: "View",
+  shortcut: [{ key: "e", primary: true, alt: true }],
+  enabled: (ctx) => ctx.workflow.workspace !== "edit",
+  hint: (ctx) => (ctx.workflow.workspace === "edit" ? "Current" : undefined),
+  run: (ctx) => ctx.workflow.setWorkspace("edit"),
+});
+
+export const vectorWorkspace = defineAction({
+  id: "view.vectorWorkspace",
+  name: "Vector Workspace",
+  description: "vector svg artboard pen",
+  category: "View",
+  shortcut: [{ key: "v", primary: true, alt: true }],
+  enabled: (ctx) => ctx.workflow.workspace !== "vector",
+  hint: (ctx) => (ctx.workflow.workspace === "vector" ? "Current" : undefined),
+  run: (ctx) => ctx.workflow.setWorkspace("vector"),
+});
+
 export const canvasFit = defineAction({
   id: "view.canvasFit",
   name: "Fit Canvas to View",

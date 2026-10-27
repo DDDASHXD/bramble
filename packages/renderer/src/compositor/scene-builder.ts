@@ -8,6 +8,7 @@ import {
   rasterizeDrawingItem,
   rasterizeShapeItem,
   rasterizeTextItem,
+  rasterizeVectorItem,
 } from "./layer-raster";
 import type {
   CropRect,
@@ -166,6 +167,29 @@ export const buildSceneFrame = (input: SceneBuildInput): SceneFrame => {
 
       if (item.kind === "shape" && item.shape) {
         const raster = rasterizeShapeItem(item);
+        if (!raster) continue;
+        commands.push({
+          kind: "graphics",
+          itemId: item.id,
+          source: raster,
+          width: raster.width,
+          height: raster.height,
+          centerX: center.x,
+          centerY: center.y,
+          rotation,
+          scaleX,
+          scaleY,
+          opacity,
+          effects: item.effects,
+        });
+        continue;
+      }
+
+      if (item.kind === "vector" && item.vector) {
+        const raster = rasterizeVectorItem(item, (assetId) => {
+          const source = assets.get(assetId);
+          return source?.stillImage ?? null;
+        });
         if (!raster) continue;
         commands.push({
           kind: "graphics",

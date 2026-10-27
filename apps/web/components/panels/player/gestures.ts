@@ -3,6 +3,7 @@
 import React from "react";
 import {
   drawingSize,
+  vectorSceneSize,
   evaluateTimelineItem,
   isPathAnimated,
   selectActiveSequence,
@@ -28,9 +29,9 @@ import {
   guidesFromItemBounds,
   mergeGuideSets,
   snapMovePosition,
-  snapResize,
   type ActiveSnapLines,
 } from "@/lib/canvas-snapping";
+import { resizeOrientedBox, snappedMoveDelta } from "@workspace/canvas";
 import {
   alignColumnPositions,
   alignRowPositions,
@@ -151,6 +152,7 @@ export const useCanvasGestures = ({
         | { width?: number; height?: number }
         | undefined;
       const drawn = item.kind === "drawing" ? drawingSize(item.drawing) : null;
+      const vector = item.kind === "vector" ? vectorSceneSize(item.vector) : null;
       if (item.kind === "composition" && item.sequenceId) {
         const nested = projectSequences.find(
           (candidate) => candidate.id === item.sequenceId,
@@ -162,21 +164,25 @@ export const useCanvasGestures = ({
       }
       return {
         width:
-          item.kind === "text"
-            ? textItemSize(item).width
-            : item.kind === "shape"
-              ? (shapeData?.width ?? 340)
-              : item.kind === "drawing"
-                ? drawn!.width
-                : asset?.width || 400,
+          item.kind === "vector"
+            ? vector!.width
+            : item.kind === "text"
+              ? textItemSize(item).width
+              : item.kind === "shape"
+                ? (shapeData?.width ?? 340)
+                : item.kind === "drawing"
+                  ? drawn!.width
+                  : asset?.width || 400,
         height:
-          item.kind === "text"
-            ? textItemSize(item).height
-            : item.kind === "shape"
-              ? (shapeData?.height ?? 340)
-              : item.kind === "drawing"
-                ? drawn!.height
-                : asset?.height || 225,
+          item.kind === "vector"
+            ? vector!.height
+            : item.kind === "text"
+              ? textItemSize(item).height
+              : item.kind === "shape"
+                ? (shapeData?.height ?? 340)
+                : item.kind === "drawing"
+                  ? drawn!.height
+                  : asset?.height || 225,
       };
     },
     [assets, projectSequences, sequence?.height, sequence?.width],
@@ -630,106 +636,57 @@ export const useCanvasGestures = ({
     const thresholdX = (8 * g.sequenceSize.width) / rect.width;
     const thresholdY = (8 * g.sequenceSize.height) / rect.height;
 
-    if (!g.handle && snappingEnabled) {
+    if (!g.handle) {
       const aabb = itemBounds(g.size, g.scale, g.rotation);
-      const snapped = snapMovePosition(
-        transform.position,
-        { width: aabb.width, height: aabb.height },
-        collectSnapGuides(g.itemId),
+      const moved = snappedMoveDelta({
+        origin: { x: g.x, y: g.y },
+        current: { x, y },
+        center: g.position,
+        size: { width: aabb.width, height: aabb.height },
+        guides: collectSnapGuides(g.itemId),
         thresholdX,
         thresholdY,
-      );
+        snapping: snappingEnabled,
+      });
       transform = {
         ...transform,
-        position: snapped.position,
+        position: { x: g.position.x + moved.dx, y: g.position.y + moved.dy },
       };
-      snapLines = snapped.lines;
+      snapLines = moved.lines;
     }
     let resizedBox: { width: number; height: number } | null = null;
     if (g.handle) {
-      const handle = resizeHandles.find((candidate) => candidate.id === g.handle)!;
-      const angle = (g.rotation * Math.PI) / 180,
-        cos = Math.cos(angle),
-        sin = Math.sin(angle),
-        worldDx = x - g.x,
-        worldDy = y - g.y,
-        localDx = (worldDx * cos + worldDy * sin) * (fromCenter ? 2 : 1),
-        localDy = (-worldDx * sin + worldDy * cos) * (fromCenter ? 2 : 1),
-        scaleSignX = Math.sign(g.scale.x) || 1,
-        scaleSignY = Math.sign(g.scale.y) || 1,
-        oldWidth = g.size.width * Math.abs(g.scale.x),
-        oldHeight = g.size.height * Math.abs(g.scale.y),
-        minWidth = g.size.width * 0.05,
-        minHeight = g.size.height * 0.05,
-        unconstrainedWidth =
-          handle.x === 0 ? oldWidth : Math.max(minWidth, oldWidth + handle.x * localDx),
-        unconstrainedHeight =
-          handle.y === 0
-            ? oldHeight
-            : Math.max(minHeight, oldHeight + handle.y * localDy),
-        widthFactor = unconstrainedWidth / oldWidth,
-        heightFactor = unconstrainedHeight / oldHeight,
-        factor =
-          handle.x === 0
-            ? heightFactor
-            : handle.y === 0
-              ? widthFactor
-              : Math.abs(widthFactor - 1) >= Math.abs(heightFactor - 1)
-                ? widthFactor
-                : heightFactor;
-      let newWidth = allowFreeAspect ? unconstrainedWidth : oldWidth * factor;
-      let newHeight = allowFreeAspect ? unconstrainedHeight : oldHeight * factor;
-      const centerLocalX = handle.x === 0 ? 0 : (handle.x * (newWidth - oldWidth)) / 2;
-      const centerLocalY =
-        handle.y === 0 ? 0 : (handle.y * (newHeight - oldHeight)) / 2;
-      let nextPosition = {
-        x: g.position.x + (fromCenter ? 0 : centerLocalX * cos - centerLocalY * sin),
-        y: g.position.y + (fromCenter ? 0 : centerLocalX * sin + centerLocalY * cos),
-      };
-
-      if (snappingEnabled) {
-        const snapped = snapResize({
-          handleX: handle.x,
-          handleY: handle.y,
-          position: nextPosition,
-          width: newWidth,
-          height: newHeight,
-          minWidth,
-          minHeight,
-          rotation: g.rotation,
-          freeAspect: allowFreeAspect,
-          fromCenter,
-          aspectWidth: oldWidth,
-          aspectHeight: oldHeight,
-          guides: collectSnapGuides(g.itemId),
-          thresholdX: (10 * g.sequenceSize.width) / rect.width,
-          thresholdY: (10 * g.sequenceSize.height) / rect.height,
-          pointer: { x, y },
-        });
-        nextPosition = snapped.position;
-        newWidth = snapped.width;
-        newHeight = snapped.height;
-        snapLines = snapped.lines;
-      }
-
+      const resized = resizeOrientedBox({
+        handle: g.handle,
+        pointer: { x, y },
+        origin: { x: g.x, y: g.y },
+        position: g.position,
+        size: g.size,
+        scale: g.scale,
+        rotation: g.rotation,
+        freeAspect: allowFreeAspect,
+        fromCenter,
+        snapping: snappingEnabled,
+        guides: collectSnapGuides(g.itemId),
+        thresholdX: (10 * g.sequenceSize.width) / rect.width,
+        thresholdY: (10 * g.sequenceSize.height) / rect.height,
+      });
+      snapLines = resized.lines;
       if (textBoxMode) {
         resizedBox = {
-          width: Math.max(8, newWidth / (Math.abs(g.scale.x) || 1)),
-          height: Math.max(8, newHeight / (Math.abs(g.scale.y) || 1)),
+          width: Math.max(8, resized.width / (Math.abs(g.scale.x) || 1)),
+          height: Math.max(8, resized.height / (Math.abs(g.scale.y) || 1)),
         };
         transform = {
           ...g.transform,
-          position: nextPosition,
+          position: resized.position,
           scale: { ...g.scale },
         };
       } else {
         transform = {
           ...g.transform,
-          position: nextPosition,
-          scale: {
-            x: (newWidth / g.size.width) * scaleSignX,
-            y: (newHeight / g.size.height) * scaleSignY,
-          },
+          position: resized.position,
+          scale: resized.scale,
         };
       }
     }

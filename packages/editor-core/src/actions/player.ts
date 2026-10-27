@@ -95,6 +95,7 @@ export const loopPlayback = defineAction({
   name: "Loop Playback",
   category: "Playback",
   shortcut: [{ key: "l" }],
+  enabled: (ctx) => ctx.workflow.workspace !== "vector",
   label: (ctx) =>
     ctx.store.getState().session.loopPlayback
       ? "Disable Loop Playback"

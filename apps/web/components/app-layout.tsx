@@ -7,6 +7,8 @@ import Properties from "./panels/properties";
 import Timeline from "./panels/timeline";
 import { useEditorSelector, useEditorStore } from "@workspace/editor-core/react";
 import { AppChrome, AppProviders } from "./app-chrome";
+import { useMediaWorkflow } from "./media-workflow";
+import { VectorWorkspace } from "./vector-workspace/workspace";
 
 const STORAGE_KEY = "skxedit:panel-layout:v1";
 const HANDLE_SIZE = 4;
@@ -198,6 +200,8 @@ const AppLayoutWorkspace = () => {
   };
 
   const playerSize = Math.max(0, 1 - layout.browser - layout.properties);
+  const { workspace } = useMediaWorkflow();
+  if (workspace === "vector") return <VectorWorkspace />;
 
   return (
     <div ref={workspaceRef} className="flex min-h-0 flex-1 flex-col">

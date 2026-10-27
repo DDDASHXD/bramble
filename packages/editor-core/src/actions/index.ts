@@ -8,6 +8,7 @@ export * as project from "./project";
 export * as sequence from "./sequence";
 export * as timeline from "./timeline";
 export * as tools from "./tools";
+export * as vector from "./vector";
 
 export { defineAction, ephemeralAction, listActions } from "./define";
 export {
@@ -45,6 +46,9 @@ export type {
   ActionWorkflow,
   CanvasAlignMode,
   ExportProjectOptions,
+  VectorBooleanOp,
+  VectorLayerApi,
+  VectorToolName,
   PaletteCategory,
   PaletteChoice,
   PaletteConfirmIcon,

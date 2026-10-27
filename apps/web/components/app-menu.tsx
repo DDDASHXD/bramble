@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { ClapperboardIcon, PenToolIcon } from "lucide-react";
 import { useEditorSelector } from "@workspace/editor-core/react";
 import {
   Menubar,
@@ -18,11 +19,21 @@ import {
 } from "@workspace/ui/components/menubar";
 import { actions } from "@/lib/actions";
 import type { Action } from "@workspace/editor-core";
-import { effectiveBindings } from "@workspace/editor-core";
+import { effectiveBindings, getActionHost } from "@workspace/editor-core";
 import AppPane from "./app-pane";
 import { useMediaWorkflow } from "./media-workflow";
 import { BrambleMark } from "./bramble-mark";
 import { ShortcutLabel } from "./shortcut-label";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@workspace/ui/components/segmented-control";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip";
 
 const ActionShortcut = ({ action }: { action: Action<any, any> }) =>
   effectiveBindings(action).length ? (
@@ -43,6 +54,21 @@ const Item = ({
   <MenubarItem
     disabled={disabled ?? !action.enabled()}
     onClick={() => {
+      const ctx = getActionHost();
+      if (action.prompt && ctx) {
+        ctx.ui.prompt({
+          title: action.displayName(),
+          placeholder: action.prompt.placeholder,
+          value: action.prompt.initialValue?.(ctx) ?? "",
+          select: Boolean(action.prompt.initialValue),
+          preview: action.prompt.preview?.(ctx),
+          icon: action.prompt.icon,
+          submit: (value) => {
+            void action(value);
+          },
+        });
+        return;
+      }
       void action();
     }}
   >
@@ -59,7 +85,9 @@ const AppMenu = ({ children }: { children?: React.ReactNode }) => {
   const snapping = useEditorSelector((snapshot) => snapshot.session.snapping);
   const showRulers = useEditorSelector((snapshot) => snapshot.session.showRulers);
   const loopPlayback = useEditorSelector((snapshot) => snapshot.session.loopPlayback);
-  const { recentProjects, exporting, exportProgress } = useMediaWorkflow();
+  const { recentProjects, exporting, exportProgress, workspace, vectorSelectionVersion } =
+    useMediaWorkflow();
+  void vectorSelectionVersion;
 
   React.useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
@@ -85,6 +113,7 @@ const AppMenu = ({ children }: { children?: React.ReactNode }) => {
           <MenubarContent className="w-64">
             <MenubarGroup>
               <Item action={actions.project.new} />
+              <Item action={actions.files.createVector} />
               <Item action={actions.project.open} />
               <MenubarSub>
                 <MenubarSubTrigger disabled={!recentProjects.length}>
@@ -144,6 +173,27 @@ const AppMenu = ({ children }: { children?: React.ReactNode }) => {
             <Item action={actions.edit.selectAll} />
           </MenubarContent>
         </MenubarMenu>
+        {workspace === "vector" ? (
+          <MenubarMenu>
+            <MenubarTrigger>Vector</MenubarTrigger>
+            <MenubarContent className="w-56">
+              <Item action={actions.vector.rename} />
+              <Item action={actions.vector.group} />
+              <Item action={actions.vector.ungroup} />
+              <MenubarSeparator />
+              <Item action={actions.vector.toggleVisible} />
+              <Item action={actions.vector.toggleLocked} />
+              <MenubarSeparator />
+              <Item action={actions.vector.union} />
+              <Item action={actions.vector.subtract} />
+              <Item action={actions.vector.intersect} />
+              <MenubarSeparator />
+              <Item action={actions.timeline.clips.alignColumn} />
+              <Item action={actions.timeline.clips.alignRow} />
+              <Item action={actions.timeline.clips.distribute} />
+            </MenubarContent>
+          </MenubarMenu>
+        ) : null}
         <MenubarMenu>
           <MenubarTrigger>Clip</MenubarTrigger>
           <MenubarContent className="w-60">
@@ -204,6 +254,9 @@ const AppMenu = ({ children }: { children?: React.ReactNode }) => {
             <Item action={actions.view.canvasZoomOut} />
             <Item action={actions.view.canvasZoom100} />
             <Item action={actions.view.canvasFit} />
+            <MenubarSeparator />
+            <Item action={actions.view.editorWorkspace} />
+            <Item action={actions.view.vectorWorkspace} />
           </MenubarContent>
         </MenubarMenu>
         <MenubarMenu>
@@ -245,6 +298,38 @@ const AppMenu = ({ children }: { children?: React.ReactNode }) => {
           </MenubarContent>
         </MenubarMenu>
       </Menubar>
+      <TooltipProvider>
+        <div className="pointer-events-auto absolute top-1/2 right-1.5 z-[140] -translate-y-1/2">
+          <SegmentedControl
+            value={workspace}
+            onValueChange={(value) => {
+              if (value === "vector") void actions.view.vectorWorkspace();
+              else void actions.view.editorWorkspace();
+            }}
+          >
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <SegmentedControlItem value="edit" label="Editor">
+                    <ClapperboardIcon />
+                  </SegmentedControlItem>
+                }
+              />
+              <TooltipContent side="bottom">Editor</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <SegmentedControlItem value="vector" label="Vector">
+                    <PenToolIcon />
+                  </SegmentedControlItem>
+                }
+              />
+              <TooltipContent side="bottom">Vector</TooltipContent>
+            </Tooltip>
+          </SegmentedControl>
+        </div>
+      </TooltipProvider>
       {children}
     </AppPane>
   );

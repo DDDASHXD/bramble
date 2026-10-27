@@ -1,5 +1,5 @@
 import type { Paint, TimelineItem } from "@workspace/editor-core";
-import { drawingSize, strokePenPath } from "@workspace/editor-core";
+import { drawingSize, renderVectorScene, strokePenPath, vectorSceneSize } from "@workspace/editor-core";
 import { applyPaint } from "../paint";
 import { drawTextContent, textItemSize } from "../text-layout";
 
@@ -130,6 +130,22 @@ export const rasterizeDrawingItem = (
   ctx.translate(canvas.width / 2, canvas.height / 2);
   strokePenPath(ctx, item.drawing);
   ctx.restore();
+  return canvas;
+};
+
+export const rasterizeVectorItem = (
+  item: TimelineItem,
+  images?: (assetId: string) => CanvasImageSource | null,
+): HTMLCanvasElement | null => {
+  if (!item.vector || typeof document === "undefined") return null;
+  const size = vectorSceneSize(item.vector);
+  const signature = JSON.stringify(item.vector);
+  const canvas = getCanvas(`vector:${item.id}`, size.width, size.height, signature);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  renderVectorScene(ctx, item.vector, images);
   return canvas;
 };
 

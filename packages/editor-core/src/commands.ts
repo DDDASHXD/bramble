@@ -4,6 +4,7 @@ import type {
   EffectInstance,
   GraphicAsset,
   Marker,
+  VectorScene,
   ProjectSettings,
   Sequence,
   TimelineItem,
@@ -32,9 +33,10 @@ export type ProjectCommand =
       type: "asset/update-graphic";
       assetId: AssetId;
       patch: Partial<
-        Pick<GraphicAsset, "name" | "text" | "shape" | "drawing" | "graphicKind">
+        Pick<GraphicAsset, "name" | "text" | "shape" | "drawing" | "graphicKind" | "vector">
       >;
     }
+  | { type: "vector/set-scene"; assetId: AssetId; scene: VectorScene }
   | { type: "sequence/add"; sequence: Sequence }
   | { type: "sequence/remove"; sequenceId: SequenceId }
   | {
@@ -287,6 +289,33 @@ export const executeCommand = (
             : a,
         ),
       };
+      ids = [command.assetId];
+      break;
+    }
+    case "vector/set-scene": {
+      const asset = p.assets.find((candidate) => candidate.id === command.assetId);
+      if (!asset) return missing("Asset not found");
+      if (asset.kind === "graphic") {
+        project = {
+          ...p,
+          assets: p.assets.map((candidate) =>
+            candidate.id === command.assetId && candidate.kind === "graphic"
+              ? { ...candidate, graphicKind: "vector", vector: command.scene }
+              : candidate,
+          ),
+        };
+      } else if (asset.kind === "media" && asset.mediaKind === "svg") {
+        project = {
+          ...p,
+          assets: p.assets.map((candidate) =>
+            candidate.id === command.assetId && candidate.kind === "media"
+              ? { ...candidate, vectorScene: command.scene }
+              : candidate,
+          ),
+        };
+      } else {
+        return err(editorError("INVALID_ARGUMENT", "Asset cannot store a vector scene"));
+      }
       ids = [command.assetId];
       break;
     }

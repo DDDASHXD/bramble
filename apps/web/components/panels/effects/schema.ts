@@ -13,17 +13,9 @@ export const TRANSITIONS_HEIGHT = 160;
 export const KEYFRAME_ZOOM_MIN = 1;
 export const KEYFRAME_ZOOM_MAX = 32;
 
-export const TEXT_WEIGHTS = [
-  { value: 100, label: "Thin" },
-  { value: 200, label: "Extra light" },
-  { value: 300, label: "Light" },
-  { value: 400, label: "Regular" },
-  { value: 500, label: "Medium" },
-  { value: 600, label: "Semi bold" },
-  { value: 700, label: "Bold" },
-  { value: 800, label: "Extra bold" },
-  { value: 900, label: "Black" },
-] as const;
+import { TEXT_WEIGHTS } from "@workspace/canvas";
+
+export { TEXT_WEIGHTS };
 
 export type SelectOption = { value: string; label: string };
 
@@ -461,6 +453,7 @@ export const buildEffectTree = (
       item.kind === "composition" ||
       item.kind === "shape" ||
       item.kind === "drawing" ||
+      item.kind === "vector" ||
       item.kind === "text") &&
     !isTransitionItem(item);
 

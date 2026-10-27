@@ -1,5 +1,6 @@
 import type { ProjectCommand } from "../../commands";
 import { drawingSize } from "../../drawing-path";
+import { vectorSceneSize } from "../../vector";
 import { canFlipTimelineItem, flippedScalePatch, type FlipAxis } from "../../item-flip";
 import { evaluateTimelineItem, isPathAnimated, upsertKeyframeAtTime } from "../../keyframes";
 import type { TimelineItem } from "../../model";
@@ -166,7 +167,8 @@ export const staggerClips = defineAction({
   description: "offset cascade",
   category: "Clip",
   shortcut: [{ key: "g", primary: true, shift: true }],
-  enabled: (ctx) => selectedItems(ctx).length >= 2,
+  enabled: (ctx) =>
+    ctx.workflow.workspace !== "vector" && selectedItems(ctx).length >= 2,
   run: (ctx) => ctx.workflow.openStaggerClips(),
 });
 
@@ -410,23 +412,28 @@ const itemFrameSize = (
   if (size) return size;
   const shapeData = item.shape?.data as { width?: number; height?: number } | undefined;
   const drawn = item.kind === "drawing" ? drawingSize(item.drawing) : null;
+  const vector = item.kind === "vector" ? vectorSceneSize(item.vector) : null;
   const asset = item.assetId ? ctx.workflow.assets.get(item.assetId) : undefined;
   const width =
-    item.kind === "text"
-      ? 400
-      : item.kind === "shape"
-        ? (shapeData?.width ?? 340)
-        : item.kind === "drawing"
-          ? (drawn?.width ?? 340)
-          : (asset?.width ?? 400);
+    item.kind === "vector"
+      ? (vector?.width ?? 1920)
+      : item.kind === "text"
+        ? 400
+        : item.kind === "shape"
+          ? (shapeData?.width ?? 340)
+          : item.kind === "drawing"
+            ? (drawn?.width ?? 340)
+            : (asset?.width ?? 400);
   const height =
-    item.kind === "text"
-      ? 225
-      : item.kind === "shape"
-        ? (shapeData?.height ?? 340)
-        : item.kind === "drawing"
-          ? (drawn?.height ?? 225)
-          : (asset?.height ?? 225);
+    item.kind === "vector"
+      ? (vector?.height ?? 1080)
+      : item.kind === "text"
+        ? 225
+        : item.kind === "shape"
+          ? (shapeData?.height ?? 340)
+          : item.kind === "drawing"
+            ? (drawn?.height ?? 225)
+            : (asset?.height ?? 225);
   return { width, height };
 };
 

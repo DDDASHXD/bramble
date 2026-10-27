@@ -91,6 +91,7 @@ type BlitProgram = {
 };
 
 type SvgRasterState = {
+  sourceUrl: string | null;
   text: string | null;
   textFailed: boolean;
   width: number;
@@ -136,7 +137,7 @@ export class SequenceCompositor {
   private renderQueued = false;
   private rendering = false;
   private onFrameReady: (() => void) | null = null;
-  private stillCache = new Map<string, HTMLImageElement>();
+  private stillCache = new Map<string, { url: string; image: HTMLImageElement }>();
   private svgRasters = new Map<string, SvgRasterState>();
 
   attach(canvas: HTMLCanvasElement | null) {
@@ -292,13 +293,14 @@ export class SequenceCompositor {
     for (const [id, asset] of assets) {
       if (asset.frameSource) continue;
       if (!asset.fileType.startsWith("image/")) continue;
-      let image = this.stillCache.get(id) ?? asset.stillImage ?? null;
+      const cached = this.stillCache.get(id);
+      let image = cached?.url === asset.url ? cached.image : null;
       if (!image) {
         image = new Image();
         image.src = asset.url;
         image.decode?.().then(() => this.onFrameReady?.()).catch(() => undefined);
         image.onload = () => this.onFrameReady?.();
-        this.stillCache.set(id, image);
+        this.stillCache.set(id, { url: asset.url, image });
       }
       asset.stillImage = image;
     }
@@ -893,6 +895,7 @@ export class SequenceCompositor {
     let state = this.svgRasters.get(id);
     if (!state) {
       state = {
+        sourceUrl: null,
         text: null,
         textFailed: false,
         width: 0,
@@ -915,6 +918,15 @@ export class SequenceCompositor {
     height: number,
   ): HTMLImageElement | null {
     const state = this.svgStateFor(asset.id);
+    if (state.sourceUrl !== asset.url) {
+      state.sourceUrl = asset.url;
+      state.text = null;
+      state.textFailed = false;
+      state.image = null;
+      state.width = 0;
+      state.height = 0;
+      state.failedSize = null;
+    }
     state.wanted = { width, height };
     if (state.image && state.width === width && state.height === height) {
       return state.image;

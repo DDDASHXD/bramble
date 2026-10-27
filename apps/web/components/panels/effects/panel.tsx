@@ -4,6 +4,7 @@ import React from "react";
 import {
   disablePathAnimation,
   drawingSize,
+  vectorSceneSize,
   enablePathAnimation,
   evaluateTimelineItem,
   isPathAnimated,
@@ -349,26 +350,31 @@ export const EffectsPanel = ({
       | undefined;
     const drawnSize =
       item.kind === "drawing" ? drawingSize(displayedItem.drawing) : null;
+    const vectorSize = item.kind === "vector" ? vectorSceneSize(displayedItem.vector) : null;
     const clipWidth =
-      item.kind === "text"
-        ? textSize.width
-        : item.kind === "shape"
-          ? (shapeData?.width ?? 340)
-          : item.kind === "drawing"
-            ? drawnSize!.width
-            : focusedAsset?.kind === "media"
-              ? (focusedAsset.metadata?.width ?? 400)
-              : 400;
+      item.kind === "vector"
+        ? vectorSize!.width
+        : item.kind === "text"
+          ? textSize.width
+          : item.kind === "shape"
+            ? (shapeData?.width ?? 340)
+            : item.kind === "drawing"
+              ? drawnSize!.width
+              : focusedAsset?.kind === "media"
+                ? (focusedAsset.metadata?.width ?? 400)
+                : 400;
     const clipHeight =
-      item.kind === "text"
-        ? textSize.height
-        : item.kind === "shape"
-          ? (shapeData?.height ?? 340)
-          : item.kind === "drawing"
-            ? drawnSize!.height
-            : focusedAsset?.kind === "media"
-              ? (focusedAsset.metadata?.height ?? 225)
-              : 225;
+      item.kind === "vector"
+        ? vectorSize!.height
+        : item.kind === "text"
+          ? textSize.height
+          : item.kind === "shape"
+            ? (shapeData?.height ?? 340)
+            : item.kind === "drawing"
+              ? drawnSize!.height
+              : focusedAsset?.kind === "media"
+                ? (focusedAsset.metadata?.height ?? 225)
+                : 225;
     const align =
       axis === "horizontal"
         ? alignment === "start"

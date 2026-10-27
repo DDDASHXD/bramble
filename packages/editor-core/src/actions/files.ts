@@ -168,6 +168,17 @@ export const previewFile = defineAction({
   },
 });
 
+export const createVectorFile = defineAction({
+  id: "files.createVector",
+  name: "New Vector",
+  description: "create vector document svg artboard",
+  category: "File",
+  enabled: (ctx) => Boolean(ctx.store.getState().project),
+  run: (ctx) => {
+    ctx.workflow.createVectorDocument();
+  },
+});
+
 export const editDrawing = defineAction({
   id: "files.editDrawing",
   name: "Edit Drawing",

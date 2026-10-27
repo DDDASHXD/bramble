@@ -18,7 +18,6 @@ import {
   TabsTrigger,
 } from "@workspace/ui/components/tabs";
 import { useMediaWorkflow, type PlayerTab } from "../../media-workflow";
-import { VectorEditor } from "../vector-editor";
 import { useCompositorHost } from "./compositor-host";
 import { useCanvasGestures } from "./gestures";
 import { usePlaybackAudio } from "./playback-audio";
@@ -26,7 +25,7 @@ import { Stage } from "./stage";
 import { Transport } from "./transport";
 
 const resolvePlayerTab = (value: string): PlayerTab =>
-  value === "preview" ? "preview" : value === "vector" ? "vector" : "timeline";
+  value === "preview" ? "preview" : "timeline";
 
 const Player = () => {
   const store = useEditorStore();
@@ -42,10 +41,8 @@ const Player = () => {
   const {
     assets,
     previewAssetId,
-    vectorAssetId,
     playerTab,
     setPlayerTab,
-    openVectorEditor,
     registerCanvas,
     registerCompositeSnapshot,
     registerFrameRenderer,
@@ -104,8 +101,6 @@ const Player = () => {
     projectBackground,
     exporting,
     sessionPlaybackResolution: session.playbackResolution,
-    playerTab,
-    vectorAssetId,
     playhead,
     playing: session.playing,
     registerCanvas,
@@ -170,12 +165,6 @@ const Player = () => {
     setActiveSnap,
     setMarquee,
   });
-  React.useEffect(() => {
-    if (focused?.kind === "drawing" && focused.assetId) {
-      openVectorEditor(focused.assetId);
-    }
-  }, [focused?.assetId, focused?.id, focused?.kind, openVectorEditor]);
-
   return (
     <Tabs
       value={playerTab}
@@ -185,7 +174,6 @@ const Player = () => {
       <TabsList className="shrink-0">
         <TabsTrigger value="timeline">Timeline</TabsTrigger>
         <TabsTrigger value="preview">Preview</TabsTrigger>
-        <TabsTrigger value="vector">Vector</TabsTrigger>
       </TabsList>
       <TabsContent
         value="timeline"
@@ -272,13 +260,6 @@ const Player = () => {
             )
           ) : null}
         </div>
-      </TabsContent>
-      <TabsContent
-        value="vector"
-        keepMounted
-        className="min-h-0 overflow-hidden rounded-sm rounded-tl-none"
-      >
-        <VectorEditor />
       </TabsContent>
     </Tabs>
   );
