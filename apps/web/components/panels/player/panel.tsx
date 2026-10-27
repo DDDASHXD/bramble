@@ -205,6 +205,7 @@ const Player = () => {
             addShape={addShape}
             addText={addText}
             addDrawing={addDrawing}
+            patchItem={patchItem}
             gestures={gestures}
             focusedAtPlayhead={focusedAtPlayhead}
             playhead={playhead}

@@ -402,14 +402,17 @@ export const usePlacement = ({
   }, [store]);
 
   const addText = React.useCallback(
-    (placement?: {
-      position: { x: number; y: number };
-      width?: number;
-      height?: number;
-      sizing?: "auto" | "fixed";
-      trackId?: TrackId;
-      start?: number;
-    }) => {
+    (
+      placement?: {
+        position: { x: number; y: number };
+        width?: number;
+        height?: number;
+        sizing?: "auto" | "fixed";
+        trackId?: TrackId;
+        start?: number;
+      },
+      options?: { mergeKey?: string },
+    ) => {
       const state = store.getState();
       const sequence = state.project?.sequences.find(
         (candidate) => candidate.id === state.session.activeSequenceId,
@@ -438,8 +441,8 @@ export const usePlacement = ({
         sizing,
         ...(sizing === "fixed"
           ? {
-              boxWidth: Math.max(8, placement?.width ?? 320),
-              boxHeight: Math.max(8, placement?.height ?? 120),
+              boxWidth: Math.max(1, placement?.width ?? 320),
+              boxHeight: Math.max(1, placement?.height ?? 120),
             }
           : {}),
         style: {
@@ -495,7 +498,7 @@ export const usePlacement = ({
             item,
           },
         ],
-        { label: "Add text" },
+        { label: options?.mergeKey ? "Draw text" : "Add text", mergeKey: options?.mergeKey },
       );
       store.updateSession({
         selectedItemIds: [item.id],
@@ -503,6 +506,11 @@ export const usePlacement = ({
         focusedTrackId: destination.trackId,
         activeTool: "select",
       });
+      return {
+        sequenceId: sequence.id,
+        trackId: destination.trackId,
+        itemId: item.id,
+      };
     },
     [nextAssetOrder, resolveOverlayDestination, store],
   );
@@ -517,6 +525,7 @@ export const usePlacement = ({
         trackId?: TrackId;
         start?: number;
       },
+      options?: { mergeKey?: string },
     ) => {
       const state = store.getState();
       const sequence = state.project?.sequences.find(
@@ -535,8 +544,8 @@ export const usePlacement = ({
       const dimensions =
         placement?.width !== undefined && placement?.height !== undefined
           ? {
-              width: Math.max(8, placement.width),
-              height: Math.max(8, placement.height),
+              width: Math.max(1, placement.width),
+              height: Math.max(1, placement.height),
             }
           : defaultShapeSize(preset);
       const position = placement?.position ?? {
@@ -617,7 +626,7 @@ export const usePlacement = ({
             item,
           },
         ],
-        { label: "Add shape" },
+        { label: options?.mergeKey ? "Draw shape" : "Add shape", mergeKey: options?.mergeKey },
       );
       setShapeToolPreset(null);
       store.updateSession({
@@ -626,6 +635,11 @@ export const usePlacement = ({
         focusedTrackId: destination.trackId,
         activeTool: "select",
       });
+      return {
+        sequenceId: sequence.id,
+        trackId: destination.trackId,
+        itemId: item.id,
+      };
     },
     [nextAssetOrder, resolveOverlayDestination, setShapeToolPreset, store],
   );

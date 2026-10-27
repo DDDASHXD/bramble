@@ -1,30 +1,26 @@
 import React from "react";
+import { dragBounds } from "@workspace/canvas";
 import {
   defaultShapeSize,
   type EditorStore,
   type Sequence,
   type ShapePreset,
+  type TimelineItem,
 } from "@workspace/editor-core";
 import type { Workflow } from "../../media-workflow";
 
-export type PlacementDraft = {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-};
-
 type Point = { x: number; y: number };
+type Placed = NonNullable<ReturnType<Workflow["addShape"]>>;
 
 export type PlacementContext = {
   store: EditorStore;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   sequence: Sequence | null;
   shapeToolPreset: ShapePreset | null;
-  setPlacementDraft: (draft: PlacementDraft | null) => void;
   addShape: Workflow["addShape"];
   addText: Workflow["addText"];
   addDrawing: Workflow["addDrawing"];
+  patchItem: Workflow["patchItem"];
 };
 
 const canvasPoint = (
@@ -41,43 +37,70 @@ const canvasPoint = (
   };
 };
 
-export const shapePlacementFromDrag = (
-  preset: ShapePreset,
-  origin: Point,
-  end: Point,
-) => {
-  const dx = end.x - origin.x;
-  const dy = end.y - origin.y;
-  if (Math.hypot(dx, dy) < 4) {
-    const size = defaultShapeSize(preset);
-    return {
-      position: origin,
-      width: size.width,
-      height: size.height,
-    };
-  }
-  return {
-    position: { x: (origin.x + end.x) / 2, y: (origin.y + end.y) / 2 },
-    width: Math.max(8, Math.abs(dx)),
-    height: Math.max(8, Math.abs(dy)),
-  };
+const placedItem = (store: EditorStore, placed: Placed) => {
+  const sequence = store
+    .getState()
+    .project?.sequences.find((entry) => entry.id === placed.sequenceId);
+  const track = sequence?.tracks.find((entry) => entry.id === placed.trackId);
+  return track?.items.find((entry) => entry.id === placed.itemId);
 };
 
-export const textPlacementFromDrag = (origin: Point, end: Point) => {
-  const dx = end.x - origin.x;
-  const dy = end.y - origin.y;
-  if (Math.hypot(dx, dy) < 4) {
-    return {
-      position: origin,
-      sizing: "auto" as const,
-    };
-  }
-  return {
-    position: { x: (origin.x + end.x) / 2, y: (origin.y + end.y) / 2 },
-    width: Math.max(8, Math.abs(dx)),
-    height: Math.max(8, Math.abs(dy)),
-    sizing: "fixed" as const,
-  };
+const shapeData = (item: TimelineItem) => {
+  const data = item.shape?.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  return data;
+};
+
+const patchShapeBox = (
+  ctx: PlacementContext,
+  placed: Placed,
+  mergeKey: string,
+  position: Point,
+  width: number,
+  height: number,
+) => {
+  const item = placedItem(ctx.store, placed);
+  const data = item?.shape ? shapeData(item) : null;
+  if (!item?.shape || !data) return;
+  ctx.patchItem(
+    placed.sequenceId,
+    placed.trackId,
+    placed.itemId,
+    {
+      transform: { ...item.transform, position },
+      shape: { ...item.shape, data: { ...data, width, height } },
+    },
+    { mergeKey, label: "Draw shape" },
+  );
+};
+
+const patchTextBox = (
+  ctx: PlacementContext,
+  placed: Placed,
+  mergeKey: string,
+  position: Point,
+  box: { sizing: "auto" } | { sizing: "fixed"; width: number; height: number },
+) => {
+  const item = placedItem(ctx.store, placed);
+  if (!item?.text) return;
+  ctx.patchItem(
+    placed.sequenceId,
+    placed.trackId,
+    placed.itemId,
+    {
+      transform: { ...item.transform, position },
+      text:
+        box.sizing === "auto"
+          ? { ...item.text, sizing: "auto", boxWidth: undefined, boxHeight: undefined }
+          : {
+              ...item.text,
+              sizing: "fixed",
+              boxWidth: box.width,
+              boxHeight: box.height,
+            },
+    },
+    { mergeKey, label: "Draw text" },
+  );
 };
 
 export const beginShapePlacement = (
@@ -94,36 +117,30 @@ export const beginShapePlacement = (
   event.preventDefault();
   const preset = ctx.shapeToolPreset;
   const sequence = ctx.sequence;
-  const origin = canvasPoint(
-    ctx.canvasRef.current,
-    sequence,
-    event.clientX,
-    event.clientY,
+  const origin = canvasPoint(ctx.canvasRef.current, sequence, event.clientX, event.clientY);
+  const mergeKey = `shape-draw:${crypto.randomUUID()}`;
+  const placed = ctx.addShape(
+    preset,
+    { position: origin, width: 1, height: 1 },
+    { mergeKey },
   );
+  if (!placed) return true;
   let current = origin;
-  ctx.setPlacementDraft({ x0: origin.x, y0: origin.y, x1: origin.x, y1: origin.y });
   const move = (moveEvent: PointerEvent) => {
     if (moveEvent.pointerId !== event.pointerId) return;
-    current = canvasPoint(
-      ctx.canvasRef.current,
-      sequence,
-      moveEvent.clientX,
-      moveEvent.clientY,
-    );
-    ctx.setPlacementDraft({
-      x0: origin.x,
-      y0: origin.y,
-      x1: current.x,
-      y1: current.y,
-    });
+    current = canvasPoint(ctx.canvasRef.current, sequence, moveEvent.clientX, moveEvent.clientY);
+    const box = dragBounds(origin, current);
+    patchShapeBox(ctx, placed, mergeKey, { x: box.x + box.width / 2, y: box.y + box.height / 2 }, box.width, box.height);
   };
   const end = (endEvent: PointerEvent) => {
     if (endEvent.pointerId !== event.pointerId) return;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
-    ctx.setPlacementDraft(null);
-    ctx.addShape(preset, shapePlacementFromDrag(preset, origin, current));
+    if (Math.hypot(current.x - origin.x, current.y - origin.y) < 4) {
+      const size = defaultShapeSize(preset);
+      patchShapeBox(ctx, placed, mergeKey, origin, size.width, size.height);
+    }
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
@@ -143,36 +160,34 @@ export const beginTextPlacement = (
     return false;
   event.preventDefault();
   const sequence = ctx.sequence;
-  const origin = canvasPoint(
-    ctx.canvasRef.current,
-    sequence,
-    event.clientX,
-    event.clientY,
+  const origin = canvasPoint(ctx.canvasRef.current, sequence, event.clientX, event.clientY);
+  const mergeKey = `text-draw:${crypto.randomUUID()}`;
+  const placed = ctx.addText(
+    { position: origin, width: 1, height: 1, sizing: "fixed" },
+    { mergeKey },
   );
+  if (!placed) return true;
   let current = origin;
-  ctx.setPlacementDraft({ x0: origin.x, y0: origin.y, x1: origin.x, y1: origin.y });
   const move = (moveEvent: PointerEvent) => {
     if (moveEvent.pointerId !== event.pointerId) return;
-    current = canvasPoint(
-      ctx.canvasRef.current,
-      sequence,
-      moveEvent.clientX,
-      moveEvent.clientY,
+    current = canvasPoint(ctx.canvasRef.current, sequence, moveEvent.clientX, moveEvent.clientY);
+    const box = dragBounds(origin, current);
+    patchTextBox(
+      ctx,
+      placed,
+      mergeKey,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+      { sizing: "fixed", width: box.width, height: box.height },
     );
-    ctx.setPlacementDraft({
-      x0: origin.x,
-      y0: origin.y,
-      x1: current.x,
-      y1: current.y,
-    });
   };
   const end = (endEvent: PointerEvent) => {
     if (endEvent.pointerId !== event.pointerId) return;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
-    ctx.setPlacementDraft(null);
-    ctx.addText(textPlacementFromDrag(origin, current));
+    if (Math.hypot(current.x - origin.x, current.y - origin.y) < 4) {
+      patchTextBox(ctx, placed, mergeKey, origin, { sizing: "auto" });
+    }
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);

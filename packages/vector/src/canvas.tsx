@@ -40,6 +40,9 @@ import {
   CanvasMarqueeOverlay,
   CanvasOrientedBox,
   CanvasRulers,
+  dragBounds,
+  resizeHandleById,
+  rotationFromPointer,
   scaleAboutFixed,
   ShortcutLabel,
   snappedMoveDelta,
@@ -55,6 +58,7 @@ import {
   type ActiveSnapLines,
   type AxisBox,
   type CanvasLayoutItem,
+  type ResizeHandle,
 } from "@workspace/canvas";
 import type { VectorToolName } from "@workspace/editor-core";
 import {
@@ -91,13 +95,6 @@ const screenToArtboard = (view: View, rect: DOMRect, clientX: number, clientY: n
   y: (clientY - rect.top - view.y) / view.scale,
 });
 
-const localCorners = (bounds: { x: number; y: number; width: number; height: number }) => [
-  { x: bounds.x, y: bounds.y },
-  { x: bounds.x + bounds.width, y: bounds.y },
-  { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
-  { x: bounds.x, y: bounds.y + bounds.height },
-];
-
 const parentPoint = (scene: VectorScene, node: VectorNode, x: number, y: number) => {
   if (!node.parentId) return { x, y };
   return applyMatrix(invertMatrix(worldMatrix(scene, node.parentId)), x, y);
@@ -106,17 +103,21 @@ const parentPoint = (scene: VectorScene, node: VectorNode, x: number, y: number)
 const scaledNode = (
   scene: VectorScene,
   node: VectorNode,
-  cornerIndex: number,
+  handle: ResizeHandle,
   pointer: { x: number; y: number },
 ): VectorNode => {
+  const spec = resizeHandleById(handle);
   const bounds = nodeLocalBounds(scene, node);
-  const corners = localCorners(bounds);
-  const dragged = corners[cornerIndex];
-  const opposite = corners[(cornerIndex + 2) % 4];
-  if (!dragged || !opposite) return node;
+  const dragged = {
+    x: bounds.x + (spec.x === -1 ? 0 : spec.x === 1 ? bounds.width : bounds.width / 2),
+    y: bounds.y + (spec.y === -1 ? 0 : spec.y === 1 ? bounds.height : bounds.height / 2),
+  };
+  const opposite = {
+    x: bounds.x + (spec.x === 1 ? 0 : spec.x === -1 ? bounds.width : bounds.width / 2),
+    y: bounds.y + (spec.y === 1 ? 0 : spec.y === -1 ? bounds.height : bounds.height / 2),
+  };
   const spanX = dragged.x - opposite.x;
   const spanY = dragged.y - opposite.y;
-  if (Math.abs(spanX) < 0.001 || Math.abs(spanY) < 0.001) return node;
   const fixedWorld = applyMatrix(worldMatrix(scene, node.id), opposite.x, opposite.y);
   const fixed = parentPoint(scene, node, fixedWorld.x, fixedWorld.y);
   const next = parentPoint(scene, node, pointer.x, pointer.y);
@@ -125,8 +126,8 @@ const scaledNode = (
   const sin = Math.sin(rad);
   const vx = next.x - fixed.x;
   const vy = next.y - fixed.y;
-  const scaleX = (vx * cos + vy * sin) / spanX;
-  const scaleY = (vx * -sin + vy * cos) / spanY;
+  const scaleX = spec.x === 0 || Math.abs(spanX) < 0.001 ? 1 : (vx * cos + vy * sin) / spanX;
+  const scaleY = spec.y === 0 || Math.abs(spanY) < 0.001 ? 1 : (vx * -sin + vy * cos) / spanY;
   if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || Math.abs(scaleX) < 0.01 || Math.abs(scaleY) < 0.01) {
     return node;
   }
@@ -154,8 +155,7 @@ const rotatedNode = (
   const bounds = nodeLocalBounds(scene, node);
   const parentPointer = parentPoint(scene, node, pointer.x, pointer.y);
   const parentCenter = parentPoint(scene, node, center.x, center.y);
-  const angle = Math.atan2(parentPointer.y - parentCenter.y, parentPointer.x - parentCenter.x);
-  const rotation = (angle * 180) / Math.PI + 90;
+  const rotation = rotationFromPointer(parentPointer, parentCenter);
   const rad = (rotation * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
@@ -542,22 +542,19 @@ export const VectorCanvas = ({
             y2: current.y - point.y,
           };
         }
-        const x = Math.min(point.x, current.x);
-        const y = Math.min(point.y, current.y);
-        const width = Math.max(1, Math.abs(current.x - point.x));
-        const height = Math.max(1, Math.abs(current.y - point.y));
+        const box = dragBounds(point, current);
         if (tool === "ellipse") {
-          return { ...base, type: "ellipse", transform: vectorTransform(x, y), width, height };
+          return { ...base, type: "ellipse", transform: vectorTransform(box.x, box.y), width: box.width, height: box.height };
         }
         if (tool === "polygon") {
-          return { ...base, type: "polygon", transform: vectorTransform(x, y), width, height, sides: 5 };
+          return { ...base, type: "polygon", transform: vectorTransform(box.x, box.y), width: box.width, height: box.height, sides: 5 };
         }
         return {
           ...base,
           type: "rectangle",
-          transform: vectorTransform(x, y),
-          width,
-          height,
+          transform: vectorTransform(box.x, box.y),
+          width: box.width,
+          height: box.height,
           cornerRadius: 0,
         };
       };
@@ -580,94 +577,6 @@ export const VectorCanvas = ({
       return;
     }
     const currentScene = sceneRef.current;
-    if (tool === "select" && selectionRef.current.length === 1) {
-      const selectedNode = findNode(currentScene, selectionRef.current[0] ?? "");
-      if (selectedNode && !selectedNode.locked) {
-        const bounds = nodeLocalBounds(currentScene, selectedNode);
-        const matrix = worldMatrix(currentScene, selectedNode.id);
-        const sx = event.clientX - rect.left;
-        const sy = event.clientY - rect.top;
-        const screens = localCorners(bounds).map((corner) => {
-          const world = applyMatrix(matrix, corner.x, corner.y);
-          return { x: world.x * viewRef.current.scale + viewRef.current.x, y: world.y * viewRef.current.scale + viewRef.current.y };
-        });
-        const cornerIndex = screens.findIndex((handle) => Math.hypot(handle.x - sx, handle.y - sy) <= 8);
-        const top = applyMatrix(matrix, bounds.x + bounds.width / 2, bounds.y - 18 / viewRef.current.scale);
-        const rotateHit = Math.hypot(
-          top.x * viewRef.current.scale + viewRef.current.x - sx,
-          top.y * viewRef.current.scale + viewRef.current.y - sy,
-        ) <= 8;
-        if (cornerIndex >= 0 || rotateHit) {
-          const center = applyMatrix(matrix, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-          const move = (moveEvent: PointerEvent) => {
-            const current = screenToArtboard(viewRef.current, rect, moveEvent.clientX, moveEvent.clientY);
-            const latest = findNode(sceneRef.current, selectedNode.id);
-            if (!latest) return;
-            let next = rotateHit
-              ? rotatedNode(sceneRef.current, latest, current, center)
-              : scaledNode(sceneRef.current, latest, cornerIndex, current);
-            const handle = [
-              { x: -1 as const, y: -1 as const },
-              { x: 1 as const, y: -1 as const },
-              { x: 1 as const, y: 1 as const },
-              { x: -1 as const, y: 1 as const },
-            ][cornerIndex];
-            if (!rotateHit && snapping && handle) {
-              const painted = {
-                ...sceneRef.current,
-                nodes: sceneRef.current.nodes.map((node) => (node.id === next.id ? next : node)),
-              };
-              const box = worldBounds(painted, next);
-              const snapped = snapResize({
-                handleX: handle.x,
-                handleY: handle.y,
-                position: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
-                width: Math.max(1, box.width),
-                height: Math.max(1, box.height),
-                minWidth: 1,
-                minHeight: 1,
-                rotation: latest.transform.rotation,
-                freeAspect: moveEvent.shiftKey,
-                fromCenter: moveEvent.altKey,
-                aspectWidth: Math.max(1, box.width),
-                aspectHeight: Math.max(1, box.height),
-                guides: snapGuides(new Set([latest.id])),
-                thresholdX: 8 / viewRef.current.scale,
-                thresholdY: 8 / viewRef.current.scale,
-                pointer: current,
-              });
-              const sx = box.width > 0.001 ? snapped.width / box.width : 1;
-              const sy = box.height > 0.001 ? snapped.height / box.height : 1;
-              next = {
-                ...next,
-                transform: {
-                  ...next.transform,
-                  scale: { x: next.transform.scale.x * sx, y: next.transform.scale.y * sy },
-                  position: {
-                    x: next.transform.position.x + snapped.position.x - (box.x + box.width / 2),
-                    y: next.transform.position.y + snapped.position.y - (box.y + box.height / 2),
-                  },
-                },
-              };
-              setActiveSnap(snapped.lines);
-            }
-            onScene(
-              { ...sceneRef.current, nodes: sceneRef.current.nodes.map((node) => (node.id === latest.id ? next : node)) },
-              rotateHit ? "Rotate" : "Scale",
-              `vector-xform:${latest.id}`,
-            );
-          };
-          const end = () => {
-            setActiveSnap(null);
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", end);
-          };
-          window.addEventListener("pointermove", move);
-          window.addEventListener("pointerup", end);
-          return;
-        }
-      }
-    }
     const hit = hitNode(currentScene, point.x, point.y);
     if (tool === "node" && selectionRef.current.length === 1) {
       const node = findNode(currentScene, selectionRef.current[0] ?? "");
@@ -1057,8 +966,6 @@ export const VectorCanvas = ({
           rotation={singleFrame.rotation}
           canvasBounds={artboard}
           sequence={frame}
-          showRotate
-          handles={["nw", "ne", "se", "sw"]}
           onBoxMouseDown={() => undefined}
           onBoxPointerDown={(event) => {
             event.stopPropagation();
@@ -1068,7 +975,8 @@ export const VectorCanvas = ({
           }}
           onHandleMouseDown={() => undefined}
           onHandlePointerDown={(event, handle) => {
-            const cornerIndex = handle === "nw" ? 0 : handle === "ne" ? 1 : handle === "se" ? 2 : 3;
+            event.stopPropagation();
+            const spec = resizeHandleById(handle);
             const bounds = canvasRef.current?.getBoundingClientRect();
             const node = findNode(scene, single.id);
             if (!bounds || !node) return;
@@ -1076,14 +984,8 @@ export const VectorCanvas = ({
               const current = screenToArtboard(viewRef.current, bounds, moveEvent.clientX, moveEvent.clientY);
               const latest = findNode(sceneRef.current, node.id);
               if (!latest) return;
-              let next = scaledNode(sceneRef.current, latest, cornerIndex, current);
-              const spec = [
-                { x: -1 as const, y: -1 as const },
-                { x: 1 as const, y: -1 as const },
-                { x: 1 as const, y: 1 as const },
-                { x: -1 as const, y: 1 as const },
-              ][cornerIndex];
-              if (snapping && spec) {
+              let next = scaledNode(sceneRef.current, latest, handle, current);
+              if (snapping) {
                 const painted = {
                   ...sceneRef.current,
                   nodes: sceneRef.current.nodes.map((item) => (item.id === next.id ? next : item)),

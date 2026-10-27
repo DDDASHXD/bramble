@@ -41,9 +41,6 @@ import {
   beginDrawing,
   beginShapePlacement,
   beginTextPlacement,
-  shapePlacementFromDrag,
-  textPlacementFromDrag,
-  type PlacementDraft,
 } from "./placement";
 
 export const Stage = ({
@@ -70,6 +67,7 @@ export const Stage = ({
   addShape,
   addText,
   addDrawing,
+  patchItem,
   gestures,
   focusedAtPlayhead,
   playhead,
@@ -98,14 +96,12 @@ export const Stage = ({
   addShape: Workflow["addShape"];
   addText: Workflow["addText"];
   addDrawing: Workflow["addDrawing"];
+  patchItem: Workflow["patchItem"];
   gestures: CanvasGestures;
   focusedAtPlayhead: TimelineItem | undefined;
   playhead: number;
   marquee: MarqueeBox | null;
 }) => {
-  const [placementDraft, setPlacementDraft] = React.useState<PlacementDraft | null>(
-    null,
-  );
   const [hoveredGapKey, setHoveredGapKey] = React.useState<string | null>(null);
   const [editingGapKey, setEditingGapKey] = React.useState<string | null>(null);
   const [gapDraft, setGapDraft] = React.useState("");
@@ -136,14 +132,15 @@ export const Stage = ({
     canvasRef,
     sequence,
     shapeToolPreset,
-    setPlacementDraft,
     addShape,
     addText,
     addDrawing,
+    patchItem,
   };
   const {
     mouseDown,
     pointerDown,
+    rotatePointerDown,
     itemSize,
     isAudioOnly,
     selectedCanvasItems,
@@ -207,61 +204,6 @@ export const Stage = ({
                 onGuidesChange={(next) => store.updateSession({ canvasGuides: next })}
               />
             ) : null}
-            {placementDraft && sequence && canvasBounds && (
-              <div
-                className="pointer-events-none absolute z-20 border border-dashed border-primary bg-primary/10"
-                style={(() => {
-                  const origin = {
-                    x: placementDraft.x0,
-                    y: placementDraft.y0,
-                  };
-                  const end = {
-                    x: placementDraft.x1,
-                    y: placementDraft.y1,
-                  };
-                  const placed =
-                    activeTool === "shape" && shapeToolPreset
-                      ? shapePlacementFromDrag(shapeToolPreset, origin, end)
-                      : activeTool === "text"
-                        ? (() => {
-                            const text = textPlacementFromDrag(origin, end);
-                            if (text.sizing === "auto") {
-                              return {
-                                position: text.position,
-                                width: 24,
-                                height: 24,
-                              };
-                            }
-                            return {
-                              position: text.position,
-                              width: text.width ?? 8,
-                              height: text.height ?? 8,
-                            };
-                          })()
-                        : {
-                            position: {
-                              x: (origin.x + end.x) / 2,
-                              y: (origin.y + end.y) / 2,
-                            },
-                            width: Math.abs(end.x - origin.x),
-                            height: Math.abs(end.y - origin.y),
-                          };
-                  return {
-                    left:
-                      canvasBounds.left +
-                      ((placed.position.x - placed.width / 2) / sequence.width) *
-                        canvasBounds.width,
-                    top:
-                      canvasBounds.top +
-                      ((placed.position.y - placed.height / 2) / sequence.height) *
-                        canvasBounds.height,
-                    width: (placed.width / sequence.width) * canvasBounds.width,
-                    height: (placed.height / sequence.height) * canvasBounds.height,
-                    borderRadius: shapeToolPreset === "circle" ? "9999px" : undefined,
-                  };
-                })()}
-              />
-            )}
             {sequence &&
               canvasBounds &&
               !placing &&
@@ -340,6 +282,7 @@ export const Stage = ({
                     onBoxPointerDown={(event) => pointerDown(event, null)}
                     onHandleMouseDown={(event, handle) => mouseDown(event, handle)}
                     onHandlePointerDown={(event, handle) => pointerDown(event, handle)}
+                    onRotatePointerDown={(event) => rotatePointerDown(event)}
                   />
                 );
               })()}

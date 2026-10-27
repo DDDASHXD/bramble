@@ -150,14 +150,17 @@ export type Workflow = {
   openRecentProject(projectId: string): Promise<void>;
   armTextTool(): void;
   armPenTool(): void;
-  addText(placement?: {
-    position: { x: number; y: number };
-    width?: number;
-    height?: number;
-    sizing?: "auto" | "fixed";
-    trackId?: TrackId;
-    start?: number;
-  }): void;
+  addText(
+    placement?: {
+      position: { x: number; y: number };
+      width?: number;
+      height?: number;
+      sizing?: "auto" | "fixed";
+      trackId?: TrackId;
+      start?: number;
+    },
+    options?: { mergeKey?: string },
+  ): { sequenceId: SequenceId; trackId: TrackId; itemId: ItemId } | undefined;
   shapeToolPreset: ShapePreset | null;
   armShapeTool(preset: ShapePreset): void;
   addShape(
@@ -169,7 +172,8 @@ export type Workflow = {
       trackId?: TrackId;
       start?: number;
     },
-  ): void;
+    options?: { mergeKey?: string },
+  ): { sequenceId: SequenceId; trackId: TrackId; itemId: ItemId } | undefined;
   addDrawing(placement?: {
     trackId?: TrackId;
     start?: number;

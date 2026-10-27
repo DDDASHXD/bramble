@@ -31,7 +31,7 @@ import {
   snapMovePosition,
   type ActiveSnapLines,
 } from "@/lib/canvas-snapping";
-import { resizeOrientedBox, snappedMoveDelta } from "@workspace/canvas";
+import { resizeOrientedBox, rotationFromPointer, snappedMoveDelta } from "@workspace/canvas";
 import {
   alignColumnPositions,
   alignRowPositions,
@@ -76,6 +76,7 @@ type Gesture = {
   rotation: number;
   transform: Transform2D;
   handle: ResizeHandle | null;
+  rotating: boolean;
   historyKey: string;
 };
 
@@ -504,6 +505,7 @@ export const useCanvasGestures = ({
     clientX: number,
     clientY: number,
     forcedHandle: ResizeHandle | null,
+    rotating = false,
   ) => {
     const state = store.getState();
     const currentSequence = selectActiveSequence(state);
@@ -545,7 +547,8 @@ export const useCanvasGestures = ({
       size: itemSize(currentItem),
       rotation: currentItem.transform.rotation,
       transform: currentItem.transform,
-      handle: forcedHandle ?? resizeHandleAt(clientX, clientY)?.id ?? null,
+      handle: rotating ? null : (forcedHandle ?? resizeHandleAt(clientX, clientY)?.id ?? null),
+      rotating,
       historyKey: `canvas:${currentItem.id}:${crypto.randomUUID()}`,
     };
     return true;
@@ -636,7 +639,13 @@ export const useCanvasGestures = ({
     const thresholdX = (8 * g.sequenceSize.width) / rect.width;
     const thresholdY = (8 * g.sequenceSize.height) / rect.height;
 
-    if (!g.handle) {
+    if (g.rotating) {
+      transform = {
+        ...g.transform,
+        position: g.position,
+        rotation: rotationFromPointer({ x, y }, g.position),
+      };
+    } else if (!g.handle) {
       const aabb = itemBounds(g.size, g.scale, g.rotation);
       const moved = snappedMoveDelta({
         origin: { x: g.x, y: g.y },
@@ -721,6 +730,7 @@ export const useCanvasGestures = ({
           ["transform.scale.y", transform.scale.y],
         );
       }
+      if (g.rotating) values.push(["transform.rotation", transform.rotation]);
       for (const [path, value] of values) {
         if (!isPathAnimated(currentItem, path)) continue;
         keyframes = upsertKeyframeAtTime(
@@ -1154,9 +1164,30 @@ export const useCanvasGestures = ({
     window.addEventListener("pointerup", end);
     window.addEventListener("pointercancel", end);
   };
+  const rotatePointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!beginGesture(event.clientX, event.clientY, null, true)) return;
+    event.preventDefault();
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId === event.pointerId)
+        applyGesture(moveEvent.clientX, moveEvent.clientY, moveEvent.shiftKey, moveEvent.altKey);
+    };
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== event.pointerId) return;
+      gesture.current = null;
+      setActiveSnap(null);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
   return {
     mouseDown,
     pointerDown,
+    rotatePointerDown,
     itemSize,
     isAudioOnly,
     selectedCanvasItems,

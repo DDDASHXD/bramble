@@ -106,7 +106,7 @@ const worldPointStyle = (
   transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
 });
 
-/** Oriented selection box. Rotation handle is optional so both editors share the chrome. */
+/** Oriented selection box. Both editors use the eight handles and the rotate handle. */
 export const CanvasOrientedBox = ({
   centerX,
   centerY,
@@ -115,7 +115,6 @@ export const CanvasOrientedBox = ({
   rotation,
   canvasBounds,
   sequence,
-  showRotate = false,
   handles = resizeHandles,
   onBoxMouseDown,
   onBoxPointerDown,
@@ -130,7 +129,6 @@ export const CanvasOrientedBox = ({
   rotation: number;
   canvasBounds: { left: number; top: number; width: number; height: number };
   sequence: { width: number; height: number };
-  showRotate?: boolean;
   handles?: Array<(typeof resizeHandles)[number] | ResizeHandle>;
   onBoxMouseDown: (event: React.MouseEvent<HTMLElement>) => void;
   onBoxPointerDown: (event: React.PointerEvent<HTMLElement>) => void;
@@ -168,17 +166,16 @@ export const CanvasOrientedBox = ({
       />
       );
     })}
-    {showRotate ? (
-      <button
-        type="button"
-        aria-label="Rotate"
-        className="absolute top-0 left-1/2 z-30 size-2.5 -translate-x-1/2 -translate-y-5 rounded-full border border-primary bg-white"
-        onPointerDown={(event) => {
-          event.stopPropagation();
-          onRotatePointerDown?.(event);
-        }}
-      />
-    ) : null}
+    <button
+      type="button"
+      aria-label="Rotate"
+      className="absolute top-0 left-1/2 z-30 size-2.5 -translate-x-1/2 -translate-y-5 rounded-full border border-primary bg-white"
+      onMouseDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        onRotatePointerDown?.(event);
+      }}
+    />
   </div>
 );
 

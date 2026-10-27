@@ -56,10 +56,12 @@ apps/web/app/
   favicon.ico / icon.svg       Orange Bramble mark (browser tab icon)
   page.tsx                     Renders AppLayout
   example/page.tsx             Component gallery with the shared app menubar
+  canvas/page.tsx              Plain `@workspace/canvas` playground (no project)
 apps/web/components/
   app-layout.tsx               Editor panes, resizing, and AppChrome usage
   app-chrome.tsx               Shared providers, menubar, overlays, and command palette
   example-gallery.tsx          Interactive samples of custom UI on `/example`
+  canvas-playground.tsx        `/canvas` artboard: viewport, rulers, tool dock, selection box
   app-menu.tsx                 Menus; each item calls an action
   action-host.tsx              Binds the action host and the shortcut listener
   bramble-mark.tsx             Shared Bramble symbol (`currentColor` SVG)
@@ -217,7 +219,9 @@ Classic is the default. Dark schemes are included in the Tailwind `dark` variant
 ## Runtime composition
 
 `app/page.tsx` renders `AppLayout`. `/example` renders the same chrome around a
-component gallery. Provider order is:
+component gallery. `/canvas` does not. It renders `CanvasPlayground` only: the shared
+viewport, rulers, tool dock, and selection box, with local rectangles instead of a
+project. Provider order for the editor is:
 
 ```text
 EditorProvider
@@ -959,7 +963,7 @@ URLs) back through `storeMediaFile`, and the compositor reloads still and SVG ca
 the blob URL changes.
 
 Canvas tools, bottom-center, icon buttons with tooltips: Select (move, scale and rotate
-on the corner and top handles, marquee, multi-select; locked and hidden nodes are skipped),
+on the same eight handles and rotate handle as the player, marquee, multi-select; locked and hidden nodes are skipped),
 Node (drag anchors and handles, Alt for a corner, drag a curve to bend it, double-click a
 segment to insert a point, Delete removes the active point), Pen (click anchors, drag
 handles, click the first point or Enter to close, double-click to finish, Escape cancels),
@@ -976,8 +980,12 @@ dark card as the player, with the checkerboard only on the artboard itself. Rule
 and snap lines are `CanvasRulers` (`session.showRulers`, `session.canvasGuides`,
 `session.snapping`). Move and scale snap through `@workspace/canvas` (frame edges, centers,
 other nodes or clips, and guides; threshold 8 screen pixels). Marquee and the multi-select
-box are `CanvasMarqueeOverlay` and `CanvasGroupBox`. A single selection is `CanvasOrientedBox`
-(the player clip box, and the vector node box with a rotate handle). The timeline tool rail
+box are `CanvasMarqueeOverlay` and `CanvasGroupBox`. A single selection on either artboard
+is `CanvasOrientedBox`: eight resize handles and a rotate handle. Drawing a rectangle,
+ellipse, polygon, or line on the vector artboard, or a shape or text box on the player,
+creates the real object on pointer down and resizes it with the pointer. A click with
+almost no movement uses the default shape size, or auto-sized text. The player does not
+draw a dashed placement ghost. The timeline tool rail
 and the vector tool dock are both `ToolDock`. Right-click aligns in a column, in a row, or
 equalizes spacing via the shared align helpers, writing a position delta rather than
 replacing `transform.position` with the box center. Dropping from the media browser copies the
@@ -1047,7 +1055,9 @@ Playback uses `requestAnimationFrame`, quantized to sequence frame rate, with lo
 resolution in session state. If the playhead is moved while playback is running (ruler
 scrub, empty-track seek, or a marker click), the clock rebases to that time and
 continues playing from there instead of snapping back to the pre-drag position. The stage
-also selects, moves, resizes, rotates, and draws, committing via commands. Interactive
+also selects, moves, resizes, and rotates with the shared eight-handle box. Shape and text
+tools create the real item on pointer down and resize it with the pointer, as one undo
+step. A click places the default shape size, or auto-sized text. Interactive
 preview and export both go through `SequenceCompositor`; the core `RenderPlan` pipeline
 is not used. Export calls `compositor.renderExact(time)` (headless, no React playhead /
 double-`rAF` bridge) so missing interactive frames cannot bake into the MP4. The Play

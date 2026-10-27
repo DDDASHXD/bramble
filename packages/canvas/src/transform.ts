@@ -29,6 +29,23 @@ export const snappedMoveDelta = (input: {
   };
 };
 
+/** Axis-aligned box from a pointer drag. Size is the pointer span, at least 1. */
+export const dragBounds = (
+  origin: { x: number; y: number },
+  current: { x: number; y: number },
+) => ({
+  x: Math.min(origin.x, current.x),
+  y: Math.min(origin.y, current.y),
+  width: Math.max(1, Math.abs(current.x - origin.x)),
+  height: Math.max(1, Math.abs(current.y - origin.y)),
+});
+
+/** Degrees for a rotate handle. 0 points up, matching the vector artboard. */
+export const rotationFromPointer = (
+  pointer: { x: number; y: number },
+  center: { x: number; y: number },
+) => (Math.atan2(pointer.y - center.y, pointer.x - center.x) * 180) / Math.PI + 90;
+
 /** Scale factors for an axis-aligned box dragged from a fixed opposite edge. */
 export const scaleAboutFixed = (input: {
   origin: { x: number; y: number };

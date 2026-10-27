@@ -62,7 +62,13 @@ export {
   zoomAtPointer,
   type CanvasLayout,
 } from "./viewport";
-export { resizeOrientedBox, scaleAboutFixed, snappedMoveDelta } from "./transform";
+export {
+  dragBounds,
+  resizeOrientedBox,
+  rotationFromPointer,
+  scaleAboutFixed,
+  snappedMoveDelta,
+} from "./transform";
 export { CanvasRulers } from "./rulers";
 export {
   CanvasGapIndicators,
